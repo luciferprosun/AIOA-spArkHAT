@@ -148,7 +148,13 @@ class OperatorPlan:
         host.require(
             type(budget) is dict
             and set(budget)
-            == {"max_calls", "seconds", "max_total_nano_usd", "max_output_tokens"}
+            == {
+                "max_calls",
+                "seconds",
+                "max_total_nano_usd",
+                "max_output_tokens",
+                "max_total_input_units",
+            }
             and all(type(v) is int for v in budget.values())
             and 1 <= budget["max_calls"] <= 3
             and 60 <= budget["seconds"] <= 300
