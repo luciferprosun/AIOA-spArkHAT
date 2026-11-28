@@ -183,9 +183,16 @@ def _strict_object(raw: bytes | str) -> dict:
 
 def _git_value(root: Path, *arguments: str) -> str:
     """Read repository metadata through a fixed production-owned Git command."""
+    command = (_GIT_BINARY,)
+    if root.parent == Path("/opt/aioa/native-qualification") and _SHA.fullmatch(root.name):
+        for path in (root, root / ".git", *root.parents):
+            info = path.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                raise ValueError("AUTHORITATIVE_GIT_STATE_UNAVAILABLE")
+        command += ("-c", "safe.directory=" + str(root))
     try:
         completed = subprocess.run(
-            (_GIT_BINARY, "-C", str(root), *arguments),
+            (*command, "-C", str(root), *arguments),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

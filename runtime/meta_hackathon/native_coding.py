@@ -353,8 +353,12 @@ class NativeCodingHost:
 
         port = self.qualification_port
         if port is None:
+            if self.spec.qualification_target is not None and self.owner._qualification_gate is not None:
+                return 'AWAITING_REVIEWED_CAPSULE'
             return 'UNBOUND'
-        if (type(port) is NativeQualificationPort and port.issued_at <= time.time() < port.expires_at
+        if (type(port) is NativeQualificationPort and port.storage is not None
+                and self.spec.qualification_target == port.storage.core_target().pre_capsule()
+                and port.issued_at <= time.time() < port.expires_at
                 and not port.enrollment.revoked and getattr(self.foundation.runner, 'execution_gate', None) is port.gate
                 and getattr(self.foundation.core, 'execution_gate', None) is port.gate):
             return 'SHARED_DISPOSABLE_PORT_OBSERVED'
@@ -405,7 +409,8 @@ class NativeCodingHost:
         validator = CoreSandboxValidation(self.foundation.intent_journal, stage_preparer=preparer,
             profile=self.profile, cancel=cancel, sandbox_jobs=True)
         target = 'sha256:' + sha256(canonical({'repository_id': self.source_snapshot.repository_id,
-            'target_identity': _git_target_identity(self.git_target_repository), 'profile': 'DISPOSABLE_BARE_PATCH_V1'}))
+            'target_identity': _git_target_identity(self.git_target_repository, shared_reader=self.spec.qualification_reader(self.owner)),
+            'profile': 'DISPOSABLE_BARE_PATCH_V1'}))
         run = CodingRun(producer, validator, self.base_root, self.spec.project_source, target,
                         'git-' + self.source_snapshot.source_base_sha, task.deadline_at)
         self.runs[task.task_id] = run
@@ -473,6 +478,11 @@ class NativeCodingHost:
                 source=self.spec.project_source, task=task,
                 worker_session_id=capsule.worker_session_id, capsule_digest=capsule.digest)
             port = self.qualification_port
+            target = self.spec.qualification_target
+            if target is not None:
+                require(port is not None and port.storage is not None
+                        and port.storage.core_target() == target.with_ref("refs/heads/aioa/nz11-" + capsule_digest[:32]),
+                        'NATIVE_CORE_STORAGE_REF')
             with self.authority(Capability.COMMIT) as principal:
                 route = CoreRemoteGitRoute.for_local_patch(principal, f.intent_journal,
                     capsules=tasks.capsules, preparation=preparation, profile=self.profile,

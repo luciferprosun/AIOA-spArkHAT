@@ -8,7 +8,7 @@ Use the existing nonproduction host composition, a previously enrolled local ope
 
 Use `aioa.native-host-composition.v2` with `profile=OWNED_LOCAL_CODING_V1`. Populate its single `coding_profiles` entry with the result of `runtime.mission.coding_advice.selected_profile(host_source, selection_id, revision, billing).to_dict()`. Supply the same account review used by the existing worker qualification. Its private inputs are `worker-model/billing.json`, `worker-model/account-review.bin` and the host's provider credential handle. The worker rechecks those inputs when preparing a call. Profile construction performs no inference.
 
-A local commit on this host also requires a separately authorized disposable Git port. The ordinary listener initializes its port as `UNBOUND`. This revision has no selected-model launcher that attaches the disposable port. The role supervisor in PR #84 supplies a guarded publication service for a different host composition. The selected-model supervisor must join the model-produced capsule to that service, the existing device enrollment, independent verifier and shared sequencer on the same Core and broker. Credentials alone cannot supply that integration. Git review and readback still verify the exact effect. If the port is absent, hold local-commit acceptance. An operator considering a model-only diagnostic can inspect this limitation in the exact spend review.
+The ordinary selected-model listener leaves the local publication port unbound. The disposable qualification launcher below prebinds the role services and attaches the Git port after Core verifies the selected model's signed response and the capsule.
 
 Start the existing Native listener with the reviewed composition and the existing-profile option on the disposable host. Obtain execution capacity through its normal operator review. Use the authenticated local coding console API. Write requests use the existing console cookie, CSRF token, same-origin protection and exact `coding-<action>-v1` intent.
 
@@ -28,3 +28,38 @@ After restart, use the existing authenticated `recover` action to classify an in
 ## GitHub publication
 
 The local target uses `LOCAL_PATCH_FIXTURE`. Publication requires a reviewed binding from the same signed patch capsule to the existing GitHub route, an approved repository and disposable branch, an authorized GitHub App installation, a distinct remote warrant, observed CI and independent commit/tree/PR readback. Carry the task digest, source SHA, capsule digest and local commit into this binding. Reconcile ambiguous remote outcomes by observation before any future action. Keep the separate production activation gate and historical Native69 hold.
+
+## Disposable qualification launcher
+
+The integrated branch reuses the canonical Core and the cross-UID role supervisor. The selected-model launch prepares its sandbox seed from the original failing tree. It takes no synthetic candidate. After the paid turn and all three validation stages, the foreground Core binds the settled model observation, audited materialization, signed capsule, target repository and exact ref to the existing one-shot publisher. A cold Core reads the original START after writer closure. The separate verifier observes the commit and provides the only evidence that can settle the original Git intent. The supervisor independently checks the commit, tree, original parent, unchanged base ref and Git object integrity.
+
+Install the exact integration revision with the existing reviewed Noble operator kit. Confirm the VM, source tree, runtime snapshots, public TLS roots and manifest over the approved management channel. The Core alone needs managed egress to the approved Nebius TLS endpoint and its resolver. The existing offline S1/S2 modes preserve their own network and authority contracts. The external network operator must verify the restriction for the actual boot. A local file cannot establish that the network policy was enforced.
+
+Copy the prepared workload and its source bundle to a private root-controlled input directory. The workload contains exactly three test cases and a pinned base SHA, tree and bundle digest. Add these private inputs through the operator's existing provisioning channel.
+
+- `operator-plan.json` uses schema `aioa.acg.operator-plan.v1`. Its keys are `schema`, `workload_sha256`, `egress_sha256` and `budget`. The budget specifies `max_calls` (1–3), `seconds` (60–300), `max_output_tokens` (32–256), `max_total_input_units` and `max_total_nano_usd`. The current fixed adapter reserves 2048 input units and 184320 nano-USD per permitted call. The task's output bound must fit the operator's budget.
+- `egress.json` uses schema `aioa.acg.provider-egress.v1`. Its fields are `schema`, `source_sha`, `image_sha256`, `boot_sha256`, `endpoint` and `restriction`. Bind the exact boot and image from the approved management receipt. The endpoint is `https://api.tokenfactory.nebius.com/v1/chat/completions` and the attested restriction is `CORE_NEBIUS_ONLY`.
+- Supply the existing private `billing.json`, `account-review.bin` and provider handle as `provider-handle`, with mode 0600. The handle is passed only to the foreground Core and is omitted from evidence, Git operations and the independent verifier. Install the host's accepted test evidence for the exact source revision using the existing live-gate format.
+
+From the authorized local Noble seat, use the installed supervisor.
+
+~~~sh
+sudo /usr/local/libexec/aioa-native-s1 run-coding \
+  --manifest-sha256 "$reviewed_manifest_sha256" \
+  --plan "$private_plan" --plan-sha256 "$reviewed_plan_sha256"
+~~~
+
+Use a fresh run for each repository. The terminal displays the exact inert target, capacity, model and Git reviews. Enter each reviewed digest to approve its operation. Use `STOP` to request cancellation while the supervisor is waiting or showing a review. A STOP after a send or a missing response leaves uncertain effects held. The local role report contains the provider and test receipts, independent Git readback and separate publication and settlement counts. Retain the output privately. A report with missing or ambiguous evidence cannot qualify the trial.
+
+## Integration dependencies
+
+~~~mermaid
+graph LR
+    Main["Protected main"] --> Advice["#89 Selected model and test feedback"]
+    Main --> Roles["#84 Qualified cross-UID publisher"]
+    Roles --> Continuity["#86 Verification and recovery"]
+    Advice --> Integration["Local first-positive integration"]
+    Continuity --> Integration
+~~~
+
+PR #83 is a separate diagnosis of watcher delivery. Its filesystem observations do not establish publication or settlement. This branch's disposable execution scope requires independent review and verification of both actual model-produced commits before acceptance. Production activation and historical incident reconciliation use their own gates.

@@ -537,6 +537,8 @@ class CoreRepositoryMaterializer:
             "profile_digest": self.profile.digest,
             "source_base_sha": task.source_base_sha,
             "source_readback_digest": self.source_snapshot.digest,
+            "candidate_digest": candidate.digest,
+            "worker_session_id": session.session_id,
             "evidence_digest": hashlib.sha256(raw).hexdigest(),
             "warrant_digest": warrant.digest(),
             "warrant": warrant.to_dict(),

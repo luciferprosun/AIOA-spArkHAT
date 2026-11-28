@@ -286,6 +286,85 @@ def retained_model_turn(tx, journal, identity, task, binding, attempt, *, settle
     }
 
 
+def publication_model_evidence(tx, journal, identity, task, capsule):
+    """Verify the paid proposal that the governed materializer actually used."""
+    from runtime.memory_patch.audit import decode_audit
+    from runtime.memory_patch.persistence.idempotency import OperationBinding
+    from runtime.mission.coding_tasks import decode_coding_backend_binding_row
+    from runtime.mission.warrant import require as core_require
+
+    row = tx.get(RecordKind.OPERATION, "coding-backend-" + task.digest)
+    core_require(row is not None, "CODING_PUBLICATION_MODEL_BINDING")
+    binding = decode_coding_backend_binding_row(row, task, journal.ledger.scope)
+    selected = binding.to_dict()
+    core_require(
+        selected["selection"]["backend"] == "NEBIUS"
+        and (
+            capsule.task_id,
+            capsule.task_digest,
+            capsule.source_base_sha,
+            capsule.repository_id,
+            capsule.workspace_id,
+        )
+        == (
+            task.task_id,
+            task.digest,
+            task.source_base_sha,
+            task.repository_id,
+            task.workspace_id,
+        ),
+        "CODING_PUBLICATION_MODEL_BINDING",
+    )
+    key = canonical_sha256(["aioa.materialization.v1", capsule.patchset_sha256])
+    material = tx.get(RecordKind.OPERATION, key)
+    audit = tx.get(RecordKind.AUDIT, "materialize-audit-" + key)
+    core_require(
+        material is not None and audit is not None, "CODING_PUBLICATION_MATERIALIZATION"
+    )
+    material.verify()
+    audit.verify()
+    data = material.payload
+    event = decode_audit(audit)
+    operation = OperationBinding.bind(
+        "materialize-" + key,
+        "CODING_MATERIALIZATION",
+        {"record_digest": material.payload_digest},
+    )
+    core_require(
+        event.event_type == operation.operation_kind
+        and event.resource_id == key
+        and event.state_after == data.get("state") == "MATERIALIZED"
+        and event.content_hashes
+        == {"content": material.payload_digest, "operation": operation.payload_digest}
+        and data.get("schema") == "aioa.materialization.v1"
+        and data.get("task_digest") == task.digest
+        and data.get("source_base_sha") == capsule.source_base_sha
+        and data.get("worker_session_id") == capsule.worker_session_id
+        and data.get("patchset_sha256") == capsule.patchset_sha256
+        and data.get("final_tree_sha256") == capsule.final_tree_sha256
+        and data.get("profile_digest") == capsule.test_profile_digest
+        and type(data.get("candidate_digest")) is str
+        and wire.HEX64.fullmatch(data["candidate_digest"]),
+        "CODING_PUBLICATION_MATERIALIZATION",
+    )
+    matches = []
+    for attempt in range(min(3, selected["run_policy"]["max_model_calls"])):
+        view = retained_model_turn(tx, journal, identity, task, binding, attempt)
+        if view is None or view["state"] != "SETTLED":
+            continue
+        receipt = view["observation"]["receipt"]
+        if receipt["worker_session_id"] == capsule.worker_session_id:
+            matches.append(view)
+    core_require(len(matches) == 1, "CODING_PUBLICATION_MODEL_RECEIPT")
+    evidence = matches[0]["observation"]["receipt"]
+    core_require(
+        evidence["mailbox_status"] == "SUCCEEDED"
+        and evidence["candidate_digest"] == data["candidate_digest"],
+        "CODING_PUBLICATION_CANDIDATE_BINDING",
+    )
+    return matches[0]
+
+
 @dataclass(slots=True)
 class _Turn:
     worker: QualifiedModelWorker
