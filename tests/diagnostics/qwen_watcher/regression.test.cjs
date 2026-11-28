@@ -9,7 +9,10 @@ const path = require('node:path');
 const { test } = require('node:test');
 
 test('each arm observes a full interval following an independently confirmed delayed mkdir', (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'watcher-window-regression-'));
+  // Use the filesystem measured by the paired workflow and its canonical long
+  // path. The Windows short TEMP alias can abort libuv before it emits a trace.
+  const tmp = fs.realpathSync.native(process.env.RUNNER_TEMP || os.tmpdir());
+  const root = fs.mkdtempSync(path.join(tmp, 'watcher-window-regression-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const preload = path.join(root, 'delay.cjs');
   fs.writeFileSync(preload, `
@@ -24,7 +27,7 @@ test('each arm observes a full interval following an independently confirmed del
   `);
   const output = path.join(root, 'result.json');
   execFileSync(process.execPath, ['--require', preload, path.join(__dirname, 'probe.cjs'),
-    '--output', output, '--window-ms', '1000', '--pairs', '1'], { timeout: 45000 });
+    '--output', output, '--window-ms', '1000', '--pairs', '1'], { timeout: 45000, env: { ...process.env, TEMP: tmp, TMP: tmp, TMPDIR: tmp } });
   const summary = JSON.parse(fs.readFileSync(output, 'utf8'));
   const trace = fs.readFileSync(path.join(root, 'result.trace.jsonl'));
   assert.equal(createHash('sha256').update(trace).digest('hex'), summary.artifacts.raw_trace_sha256);
