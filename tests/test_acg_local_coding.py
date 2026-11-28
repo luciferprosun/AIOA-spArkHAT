@@ -101,7 +101,7 @@ class LocalCodingTests(unittest.TestCase):
             "expires_at": self.now + 180,
         }
 
-    def binding(self, **changes):
+    def binding(self, *, selected_by=None, **changes):
         policy = {**self.policy, **changes}
         return CodingBackendBindingV1(
             {
@@ -111,7 +111,7 @@ class LocalCodingTests(unittest.TestCase):
                 "task_digest": self.task.digest,
                 "run_policy": policy,
                 "run_policy_digest": canonical_sha256(policy),
-                "selected_by_session_digest": "e" * 64,
+                "selected_by_session_digest": selected_by or "e" * 64,
                 "selected_at": self.now,
             }
         )
@@ -159,9 +159,6 @@ class LocalCodingTests(unittest.TestCase):
         )
 
     def test_original_tree_feedback_reaches_exact_request_without_hidden_oracles(self):
-        from test_qualified_model_worker import QualifiedWorkerTests
-        from runtime.mission.qualified_worker import worker_lease_digest
-        from runtime.mission.warrant import approval_digest
 
         marker, observation = self.baseline()
         advisory = CodingAdviceContext.from_observation(
@@ -175,42 +172,7 @@ class LocalCodingTests(unittest.TestCase):
         self.assertNotIn("tests/private.py", advisory.prompt())
         with self.assertRaises(ValueError):
             self.recipe.context("FINAL_TESTS", marker)
-        case = QualifiedWorkerTests(
-            "test_one_post_yields_inert_advice_and_separate_usage"
-        )
-        self.addCleanup(case.doCleanups)
-        case.setUp()
-        worker = QualifiedModelWorker.loopback(
-            self.task,
-            port=int(case.worker.connection.base_url.split(":")[-1].split("/")[0]),
-            gate=case.gate,
-            capsule_digest="c" * 64,
-            lease_digest=worker_lease_digest(case.principal, 1),
-            price_checked_at=self.now,
-            coding_context=advisory,
-        )
-        # TEST scope exercises the original journal and HTTP loopback; no provider is contacted.
-        case.worker = worker
-        op = worker.operation(case.principal, 1)
-        w = case.fx.warrant
-        scope = replace(
-            w.authority_scope,
-            target_scope=op["target_fingerprint"],
-            task_scope=self.task.task_id,
-        )
-        w = replace(
-            w,
-            task_id=self.task.task_id,
-            operation_hash="sha256:" + canonical_sha256(op),
-            authority_scope=scope,
-            target_fingerprint=op["target_fingerprint"],
-        )
-        case.fx.warrant = replace(w, approval_digest=approval_digest(w))
-        reservation = replace(
-            case.request, task_id=self.task.task_id, request_digest=canonical_sha256(op)
-        )
-        worker.bind(case.fx.journal, case.principal, case.fx.warrant, reservation)
-        case.fx.init()
+        case, worker = self.loopback(advisory)
         session = worker.start(self.task)
         worker.poll(session)
         worker.poll(session)
@@ -283,6 +245,7 @@ class LocalCodingTests(unittest.TestCase):
 
     def test_host_must_select_single_matching_profile_and_already_be_enrolled(self):
         from nz13_native_foundation_support import config_data
+
         from runtime.meta_hackathon.runtime_adapter import NativeMobileComposition
 
         body = config_data(self.root)
@@ -344,3 +307,449 @@ class LocalCodingTests(unittest.TestCase):
             )
         self.assertEqual(case.task_state(), "QUEUED")
         self.assertEqual(case.factory.calls, 0)
+
+    def test_exact_approval_and_test_transport_cannot_settle_a_live_turn(self):
+        """Exercise the selected supervisor while confining all HTTP to a test listener."""
+        import os
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from test_qualified_model_worker import QualifiedWorkerTests
+
+        from runtime.core_admission import Capability
+        from runtime.meta_hackathon import selected_coding
+        from runtime.mission.worker import WorkerOutcomeUnknown
+        from runtime.mobile_gateway.wire import Identity
+
+        _, observation = self.baseline()
+        case = QualifiedWorkerTests(
+            "test_one_post_yields_inert_advice_and_separate_usage"
+        )
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        fx = case.fx
+        fx.gov.start_epoch(fx.p(Capability.MANAGE))
+        foundation = SimpleNamespace(
+            governor=fx.gov,
+            core=fx.core,
+            ledger=fx.ledger,
+            intent_journal=fx.journal,
+            lifecycle=SimpleNamespace(require_execution=lambda: None),
+        )
+        instance = SimpleNamespace(
+            source=("a" * 40, "b" * 64),
+            instance_id=fx.p().actor_session_id,
+            ledger=fx.ledger,
+            missions=SimpleNamespace(scope=fx.ledger.scope),
+            _auth_deadline=time.monotonic() + 300,
+            _require_qualified_operator=lambda: None,
+            identity=Identity(ec.generate_private_key(ec.SECP256R1())),
+        )
+        host = SimpleNamespace(
+            owner=instance,
+            foundation=foundation,
+            spec=SimpleNamespace(digest="f" * 64),
+            source_snapshot=self.snapshot,
+            profile=self.recipe,
+            project_probe=lambda: None,
+            local_git_port_status=lambda: "UNBOUND",
+            test_source=lambda task, cancel: observation,
+            authority=lambda purpose: nullcontext(fx.p(purpose)),
+        )
+        sw = SelectedCodingWorker(
+            host,
+            self.task,
+            self.binding(selected_by=canonical_sha256(fx.p().actor_session_id)),
+            CancellationToken(),
+        )
+        self.addCleanup(sw.close)
+        port = int(case.worker.connection.base_url.split(":")[-1].split("/")[0])
+
+        def offline_worker(task, *, api_key, **pins):
+            case.worker = QualifiedModelWorker.loopback(task, port=port, **pins)
+            return case.worker
+
+        billing = {
+            "account_evidence_sha256": "c" * 64,
+            "input_nano_per_token": 60,
+            "output_nano_per_token": 240,
+            "reviewed_at": self.now - 5,
+        }
+        with (
+            patch.dict(os.environ, {"NEBIUS_API_KEY": ""}),
+            self.assertRaisesRegex(ValueError, "PROVIDER_HANDLE_UNAVAILABLE"),
+        ):
+            sw.start(self.task)
+        with (
+            patch.dict(os.environ, {"NEBIUS_API_KEY": "TEST_ONLY"}),
+            patch.object(selected_coding, "_billing", return_value=billing),
+            patch.object(
+                selected_coding,
+                "one_call_gate",
+                return_value=(case.gate, None, "b" * 64),
+            ),
+            patch.object(QualifiedModelWorker, "live", side_effect=offline_worker),
+        ):
+            session = sw.start(self.task)
+            review = sw.review()
+            self.assertEqual(
+                review["review_digest"], canonical_sha256(review["review"])
+            )
+            self.assertEqual(review["review"]["local_git_port"], "UNBOUND")
+            self.assertEqual(sw.poll(session), ())
+            with self.assertRaisesRegex(ValueError, "EXACT_REVIEW_REQUIRED"):
+                sw.approve(fx.p(Capability.OWNER_APPROVAL), "0" * 64)
+            with self.assertRaises(ValueError):
+                sw.approve(fx.p(Capability.READ), review["review_digest"])
+            self.assertEqual(case.calls, [])
+            sw.approve(fx.p(Capability.OWNER_APPROVAL), review["review_digest"])
+            with self.assertRaisesRegex(ValueError, "EXACT_REVIEW_REQUIRED"):
+                sw.approve(fx.p(Capability.OWNER_APPROVAL), review["review_digest"])
+
+            def read_turn(tx):
+                return selected_coding.retained_model_turn(
+                    tx, fx.journal, instance.identity, self.task, sw.binding, 0
+                )
+
+            approved = fx.journal._run(
+                fx.p(Capability.READ), Capability.READ, read_turn
+            )
+            self.assertEqual(
+                (approved["state"], approved["review_digest"], approved["readback"]),
+                ("OWNER_APPROVED", review["review_digest"], None),
+            )
+            for _ in range(2):
+                with self.assertRaises(WorkerOutcomeUnknown):
+                    sw.poll(session)
+            self.assertEqual(len(case.calls), 1)
+            self.assertEqual(
+                sw.current.worker.provider_receipt["receipt"]["scope"], "TEST"
+            )
+            self.assertIsNone(sw.previous)
+            self.assertFalse(sw.current.settled)
+            held = fx.journal._run(fx.p(Capability.READ), Capability.READ, read_turn)
+            self.assertEqual(
+                (held["state"], held["readback"]), ("STARTED_OUTCOME_UNKNOWN", None)
+            )
+
+    def test_credentials_in_decoded_proposals_are_rejected_and_deletions_are_valid(
+        self,
+    ):
+        from runtime.mission.qualified_worker import _check_candidate_key
+
+        sentinel = "private-fixture-handle"
+        _check_candidate_key(
+            CandidatePatch((CandidateFile("src/count.py", None),)), sentinel
+        )
+        for item in (
+            CandidateFile("src/" + sentinel, None),
+            CandidateFile("src/count.py", "return " + sentinel),
+        ):
+            with (
+                self.subTest(path=item.path),
+                self.assertRaisesRegex(ValueError, "CREDENTIAL_IN_RESPONSE"),
+            ):
+                _check_candidate_key(CandidatePatch((item,)), sentinel)
+
+    def loopback(self, advisory):
+        from test_qualified_model_worker import QualifiedWorkerTests
+
+        from runtime.mission.qualified_worker import worker_lease_digest
+        from runtime.mission.warrant import approval_digest
+
+        case = QualifiedWorkerTests(
+            "test_one_post_yields_inert_advice_and_separate_usage"
+        )
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        worker = QualifiedModelWorker.loopback(
+            self.task,
+            port=int(case.worker.connection.base_url.split(":")[-1].split("/")[0]),
+            gate=case.gate,
+            capsule_digest="c" * 64,
+            lease_digest=worker_lease_digest(case.principal, 1),
+            price_checked_at=self.now,
+            coding_context=advisory,
+        )
+        # TEST scope exercises the original journal and HTTP loopback; no provider is contacted.
+        case.worker = worker
+        op = worker.operation(case.principal, 1)
+        w = case.fx.warrant
+        scope = replace(
+            w.authority_scope,
+            target_scope=op["target_fingerprint"],
+            task_scope=self.task.task_id,
+        )
+        w = replace(
+            w,
+            task_id=self.task.task_id,
+            operation_hash="sha256:" + canonical_sha256(op),
+            authority_scope=scope,
+            target_fingerprint=op["target_fingerprint"],
+        )
+        case.fx.warrant = replace(w, approval_digest=approval_digest(w))
+        reservation = replace(
+            case.request, task_id=self.task.task_id, request_digest=canonical_sha256(op)
+        )
+        worker.bind(case.fx.journal, case.principal, case.fx.warrant, reservation)
+        case.fx.init()
+        return case, worker
+
+    def test_complete_truncation_retains_usage_without_a_patch_or_retry(self):
+        _, obs = self.baseline()
+        advisory = CodingAdviceContext.from_observation(
+            self.task, self.binding(), self.snapshot, self.recipe, obs, None, 0
+        )
+        for mode in ("length", "length_inconsistent"):
+            with self.subTest(mode=mode):
+                fixture, worker = self.loopback(advisory)
+                fixture.response = mode
+                session = worker.start(self.task)
+                worker.poll(session)
+                worker.poll(session)
+                self.assertEqual(len(fixture.calls), 1)
+                if mode == "length":
+                    receipt = worker.provider_receipt["receipt"]
+                    self.assertIsNone(receipt["candidate_digest"])
+                    self.assertEqual(
+                        (
+                            receipt["finish_reason"],
+                            receipt["usage"]["total_tokens"],
+                            worker.result(session).status,
+                        ),
+                        ("length", 180, "FAILED"),
+                    )
+                else:
+                    self.assertIsNone(worker.provider_receipt)
+                    self.assertEqual(worker.result(session).status, "UNKNOWN")
+
+    def test_native_binding_publishes_with_the_same_captured_principal_in_sql(self):
+        from test_nz13_coding_backend_binding import CodingBackendBindingTests
+
+        from runtime.mission.coding_tasks import CoreCodingTasks
+
+        case = CodingBackendBindingTests(
+            "test_exact_idempotence_preserves_record_revision_time_and_digest"
+        )
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        access = case.owner.foundation.access
+        controller = CoreCodingTasks(
+            case.journal,
+            case.capsules,
+            native_access=access,
+            coding_access=access,
+            coding_backend_registry=case.registry,
+            run_factory=case.factory,
+        )
+        self.addCleanup(controller.close)
+        args = (
+            case.owner_manage,
+            case.task.task_id,
+            case.choice(case.profiles[0]),
+            case.policy(),
+        )
+        bound = controller.bind_coding_backend(*args)
+        self.assertEqual(
+            bound.digest,
+            controller.read_coding_backend(case.owner_read, case.task.task_id).digest,
+        )
+        self.assertEqual(controller.bind_coding_backend(*args), bound)
+        self.assertEqual(case.factory.calls, 0)
+        self.assertEqual(access._originals, {})
+
+    def test_cold_readback_settles_only_signed_terminal_records_once(self):
+        """Synthetic signed journal fixture. No worker transport or Git effect is invoked."""
+        from types import SimpleNamespace
+
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from test_qualified_model_worker import QualifiedWorkerTests
+
+        from runtime.core_admission import Capability
+        from runtime.memory_patch.persistence.ports import RecordKind, StoredRecord
+        from runtime.meta_hackathon import selected_coding as selected
+        from runtime.mission.governor import ReservationRequest
+        from runtime.mobile_gateway.wire import Identity
+
+        case = QualifiedWorkerTests(
+            "test_one_post_yields_inert_advice_and_separate_usage"
+        )
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        fx = case.fx
+        fx.gov.start_epoch(fx.p(Capability.MANAGE))
+        principal = fx.p()
+        identity = Identity(ec.generate_private_key(ec.SECP256R1()))
+        binding = self.binding(selected_by=canonical_sha256(principal.actor_session_id))
+        call_id = selected._call_id(self.task, binding, 0)
+        task = self.task
+        operation = case.worker.operation(principal, 1)
+        payload = operation["payload"]
+        payload.update(
+            scope="LIVE",
+            endpoint=selected.BASE_URL + "/chat/completions",
+            repository_id=task.repository_id,
+            workspace_id=task.workspace_id,
+            source_sha=task.source_base_sha,
+            task_id=task.task_id,
+            task_digest=task.digest,
+            deadline_at=task.deadline_at,
+        )
+        operation["target_fingerprint"] = "sha256:" + canonical_sha256(payload)
+        host = SimpleNamespace(
+            ledger=fx.ledger,
+            missions=SimpleNamespace(scope=fx.ledger.scope),
+            _auth_deadline=time.monotonic() + 200,
+        )
+        refs = {
+            "binding": binding.digest,
+            "observation": "2" * 64,
+            "suite": "3" * 64,
+            "workspace": "4" * 64,
+            "recipe": "5" * 64,
+            "billing": "6" * 64,
+        }
+        warrant = selected._warrant(
+            host,
+            task,
+            operation,
+            1,
+            refs,
+            call_id=call_id,
+            nonce=canonical_sha256(["coding-turn", call_id])[:32],
+        )
+        reserve = ReservationRequest(
+            warrant.money_reservation_id,
+            task.task_id,
+            "nebius",
+            selected.MODEL,
+            canonical_sha256(operation),
+            MAX_COST_NANO,
+            1,
+        )
+        release = {
+            "schema": "aioa.worker-owner-release.v1",
+            "warrant_digest": warrant.digest(),
+            "operation": operation,
+            "reservation_digest": canonical_sha256(reserve),
+        }
+        approval = {
+            "schema": "aioa.coding-model-approval.v1",
+            "attempt": 0,
+            "task_digest": task.digest,
+            "binding_digest": binding.digest,
+            "test_observation": refs["observation"],
+            "billing": refs["billing"],
+            "source_snapshot": refs["workspace"],
+            "composition": "8" * 64,
+            "git_port": "UNBOUND",
+            "review_digest": "7" * 64,
+            "release": release,
+            "warrant": warrant.to_dict(),
+        }
+
+        def record(kind, key, field, value):
+            return StoredRecord(
+                kind,
+                key,
+                fx.ledger.scope,
+                1,
+                {field: value, "signature": identity.sign(value)},
+            )
+
+        def approve(tx):
+            fx.ledger.approve_in_transaction(tx, warrant)
+            tx.insert(
+                record(
+                    RecordKind.APPROVAL,
+                    "coding-approval-" + call_id,
+                    "approval",
+                    approval,
+                )
+            )
+
+        fx.ledger._run(
+            fx.p(Capability.OWNER_APPROVAL), Capability.OWNER_APPROVAL, approve
+        )
+
+        def view(settle=False, purpose=Capability.READ):
+            return fx.journal._run(
+                fx.p(purpose),
+                purpose,
+                lambda tx: selected.retained_model_turn(
+                    tx, fx.journal, identity, task, binding, 0, settle=settle
+                ),
+            )
+
+        self.assertEqual(view()["state"], "OWNER_APPROVED")
+        fx.journal.start_paid_worker(principal, warrant, operation, reserve)
+        ref = canonical_sha256(warrant.digest())
+        self.assertEqual(
+            view(True, Capability.COMMIT)["state"], "STARTED_OUTCOME_UNKNOWN"
+        )
+        fx.journal._run(
+            principal,
+            Capability.COMMIT,
+            lambda tx: tx.insert(
+                record(RecordKind.RECEIPT, "worker-release-" + ref, "proof", release)
+            ),
+        )
+        self.assertEqual(
+            view(True, Capability.COMMIT)["state"], "STARTED_OUTCOME_UNKNOWN"
+        )
+        receipt = {
+            "schema": "aioa.qualified-worker-observation.v1",
+            "authority": "NONE",
+            "scope": "LIVE",
+            "task_digest": task.digest,
+            "worker_session_id": payload["worker_session_id"],
+            "model": selected.MODEL,
+            "request_id_sha256": "9" * 64,
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 80,
+                "total_tokens": 180,
+            },
+            "candidate_digest": None,
+            "mailbox_status": "FAILED",
+            "finish_reason": "length",
+            "permit_digest": payload["permit_digest"],
+            "warrant_digest": warrant.digest(),
+            "operation_hash": warrant.operation_hash,
+            "reservation_digest": canonical_sha256(reserve),
+        }
+        fx.journal._run(
+            principal,
+            Capability.COMMIT,
+            lambda tx: tx.insert(
+                record(RecordKind.RECEIPT, "worker-" + ref, "receipt", receipt)
+            ),
+        )
+        self.assertEqual(view()["state"], "RECEIPT_AWAITING_RECONCILIATION")
+        self.assertEqual(
+            fx.gov.inspect(fx.p(Capability.READ))["reservations"][reserve.request_id][
+                "state"
+            ],
+            "UNKNOWN",
+        )
+        with self.assertRaises(ValueError):
+            view(True, Capability.READ)
+        # The original epoch remains in the consumed intent, while cold settlement runs on a new epoch.
+        fx.gov.start_epoch(fx.p(Capability.MANAGE))
+        settled = view(True, Capability.COMMIT)
+        self.assertEqual(settled["state"], "SETTLED")
+        proof = settled["readback"]["proof"]
+        self.assertEqual(
+            (
+                proof["mailbox_status"],
+                proof["usage"]["total_tokens"],
+                proof["estimated_nano_usd"],
+                proof["candidate"],
+            ),
+            ("FAILED", 180, 25200, None),
+        )
+        self.assertEqual(view(), settled)
+        self.assertEqual(view(True, Capability.COMMIT), settled)
+        self.assertEqual(case.calls, [])

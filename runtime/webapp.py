@@ -272,7 +272,7 @@ class WebRuntimeService:
 
     def coding_request(self,action,payload,*,intent=None):
         purpose={'read_status':'READ','get_receipts':'READ','review_effect':'READ','runtime_status':'READ',
-            'create_task':'MANAGE','bind_backend':'MANAGE','review_model':'READ','approve_model':'OWNER_APPROVAL','start':'MANAGE','cancel':'MANAGE','stop':'MANAGE','recover':'MANAGE',
+            'create_task':'MANAGE','bind_backend':'MANAGE','review_model':'READ','approve_model':'OWNER_APPROVAL','reconcile_model':'COMMIT','start':'MANAGE','cancel':'MANAGE','stop':'MANAGE','recover':'MANAGE',
             'approve':'OWNER_APPROVAL','deny':'OWNER_APPROVAL','apply':'COMMIT','reconcile':'COMMIT'}.get(action)
         if (self._coding_principals is None and not self.native_coding) or purpose is None:
             raise ValueError('CODING_WEB_BINDING_REQUIRED')
@@ -289,7 +289,7 @@ class WebRuntimeService:
         # controller's registered historical child may obtain SETTLEMENT COMMIT.
         reader = Capability.READ if action == 'reconcile' else capability
         capture = self.native_access.capture(reader,
-            use=(NativeAccessUse.CONTROL if action == 'recover' else
+            use=(NativeAccessUse.CONTROL if action in ('recover', 'reconcile_model') else
                  NativeAccessUse.READ if reader is Capability.READ else NativeAccessUse.EXECUTION))
         try:
             self.native_access.require_capture(capture, reader)
@@ -431,7 +431,7 @@ def _native_coding_route(method, path):
         return (path in ('/coding', '/api/agent/coding/runtime')
                 or re.fullmatch(r'/api/agent/coding/(?:tasks|receipts|review|model-review)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}', path) is not None)
     return method == 'POST' and path in frozenset('/api/agent/coding/' + action for action in (
-        'create_task','bind_backend','approve_model','start','cancel','stop','recover','approve','deny','apply','reconcile'))
+        'create_task','bind_backend','approve_model','reconcile_model','start','cancel','stop','recover','approve','deny','apply','reconcile'))
 
 
 class AOIAWebHandler(SimpleHTTPRequestHandler):
@@ -717,7 +717,7 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                 '/api/agent/reconcile':'agent-readback-v2'}
             if parsed.path.startswith('/api/agent/coding/'):
                 action=parsed.path.removeprefix('/api/agent/coding/')
-                if action in ('create_task','bind_backend','approve_model','start','cancel','stop','recover','approve','deny','apply','reconcile'):
+                if action in ('create_task','bind_backend','approve_model','reconcile_model','start','cancel','stop','recover','approve','deny','apply','reconcile'):
                     intents[parsed.path]='coding-'+action+'-v1'
             expected=intents.get(parsed.path)
             if expected is None or self.headers.get_all('X-AIOA-Intent',[]) != [expected]:

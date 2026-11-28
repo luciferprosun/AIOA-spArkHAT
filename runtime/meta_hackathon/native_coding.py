@@ -347,6 +347,19 @@ class NativeCodingHost:
         require(status == 'FAIL' and not cancel.cancelled, 'CODING_RED_BASELINE_REQUIRED')
         return observed_failure(task, self.profile, 'FAST_TESTS', failures, data['evidence'], warrant)
 
+    def local_git_port_status(self):
+        """Only describe the supervisor's observed disposable port. The publisher verifies the exact effect."""
+        from runtime.red_hat.native_qualification import NativeQualificationPort
+
+        port = self.qualification_port
+        if port is None:
+            return 'UNBOUND'
+        if (type(port) is NativeQualificationPort and port.issued_at <= time.time() < port.expires_at
+                and not port.enrollment.revoked and getattr(self.foundation.runner, 'execution_gate', None) is port.gate
+                and getattr(self.foundation.core, 'execution_gate', None) is port.gate):
+            return 'SHARED_DISPOSABLE_PORT_OBSERVED'
+        return 'UNAVAILABLE'
+
     def require_model_call(self, worker, warrant, reservation):
         from .selected_coding import SelectedCodingWorker
         run = self.runs.get(worker.mailbox.task.task_id)
@@ -452,6 +465,9 @@ class NativeCodingHost:
 
             with self.authority(Capability.READ) as principal:
                 capsule, task, coding_state, governor, existing = tasks._run(principal, Capability.READ, read)
+            if self.spec.selected_coding:
+                require(self.local_git_port_status() == 'SHARED_DISPOSABLE_PORT_OBSERVED',
+                        'CODING_QUALIFIED_LOCAL_PUBLISHER_UNBOUND')
             preparation = CoreRemoteGitRoute.prepare_patchset(self.base_root,
                 self.candidate_root / ('candidate-' + capsule.worker_session_id),
                 source=self.spec.project_source, task=task,
@@ -569,6 +585,7 @@ def require_native_graph(owner):
                            (owner.sandbox_route.probe, NativeCodingHost.sandbox_probe),
                            (h.test_source, NativeCodingHost.test_source),
                            (h.require_model_call, NativeCodingHost.require_model_call),
+                           (h.local_git_port_status, NativeCodingHost.local_git_port_status),
                            (h.local_git_binding, NativeCodingHost.local_git_binding),
                            (h.git_target_guard, NativeCodingHost.git_target_guard)):
         require(type(actual) is MethodType and actual.__self__ is h and actual.__func__ is method,

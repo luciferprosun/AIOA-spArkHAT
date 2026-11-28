@@ -530,7 +530,14 @@ class CoreCodingTasks:
             with self._active_lock:
                 # The existing runner retries proven rollback 40001 only. An
                 # unknown commit acknowledgment propagates without caller replay.
-                return self._run(capture.principal, Capability.MANAGE, publish)
+                def captured_publish(tx):
+                    # Native requires identity with the principal that opened
+                    # this transaction. Recheck that same capture on exit.
+                    try:
+                        return publish(tx)
+                    finally:
+                        access.require_capture(capture, Capability.MANAGE, tx=tx)
+                return self.journal._run(capture.principal, Capability.MANAGE, captured_publish)
         finally:
             capture.close()
 
@@ -1677,7 +1684,7 @@ class CoreCodingTasks:
         return self._request(principal, action, payload)
 
     def _request(self, principal, action, payload):
-        if self.native_access is not None and action not in ('runtime_status','read_status','get_receipts','review_effect','reconcile','recover'):
+        if self.native_access is not None and action not in ('runtime_status','read_status','get_receipts','review_effect','reconcile','recover','reconcile_model'):
             self.native_access.foundation.lifecycle.require_execution()
         if action == 'runtime_status':
             require(type(payload) is dict and not payload, 'CODING_REQUEST_SCHEMA')
@@ -1691,6 +1698,41 @@ class CoreCodingTasks:
                 CodingRunPolicyV1.from_dict(payload['run_policy']))
             return {'task_id': payload['task_id'], 'binding_digest': binding.digest,
                     'selection_digest': binding.to_dict()['selection_digest']}
+        if action == 'reconcile_model':
+            from runtime.meta_hackathon.selected_coding import retained_model_turn
+            require(self.native_access is not None and self.native_access is self.coding_access
+                    and principal is not None and not self.closed and type(payload) is dict
+                    and set(payload) == {'task_id', 'attempt'}, 'CODING_MODEL_RECONCILE_DENIED')
+            self._require_principal(principal, Capability.COMMIT, scope=self.scope)
+            task_id = logical_id(payload['task_id'])
+
+            def reconcile_turn(tx):
+                with lifecycle.lock:
+                    require(lifecycle.phase is NativePhase.CAPACITY_ADMIN and lifecycle._fence is None
+                            and not lifecycle._handles, 'CODING_MODEL_RECOVERY_STATE')
+                _, data, task = self._load(tx, task_id)
+                require(data['receipts'][-1]['receipt']['state'] in ('UNKNOWN', 'CANCELLED', 'FAILED'),
+                        'CODING_MODEL_RECOVERY_STATE')
+                row = tx.get(RecordKind.OPERATION, 'coding-backend-' + task.digest)
+                require(row is not None, 'CODING_MODEL_BINDING')
+                binding = decode_coding_backend_binding_row(row, task, self.scope)
+                body = binding.to_dict()
+                attempt = payload['attempt']
+                require(body['selection']['backend'] == 'NEBIUS' and type(attempt) is int
+                        and 0 <= attempt < min(3, body['run_policy']['max_model_calls']), 'CODING_MODEL_ATTEMPT_BOUND')
+                view = retained_model_turn(tx, self.journal, self.capsules.identity, task, binding, attempt, settle=True)
+                require(view is not None and view['state'] == 'SETTLED', 'CODING_MODEL_EVIDENCE_HELD')
+                return view
+
+            from runtime.meta_hackathon.native_authority import NativePhase
+            lifecycle = self.native_access.foundation.lifecycle
+            gate = getattr(self.journal.ledger.runner, 'execution_gate', None)
+            with gate.hold() if gate is not None else nullcontext(), self._active_lock:
+                with lifecycle.lock:
+                    require(lifecycle.phase is NativePhase.CAPACITY_ADMIN and lifecycle._fence is None
+                            and not lifecycle._handles and not self._active and not self._effects
+                            and self.native_access.foundation.spec.selected_coding, 'CODING_MODEL_RECOVERY_STATE')
+                return self._run(principal, Capability.COMMIT, reconcile_turn)
         if action in ('review_model', 'approve_model'):
             from runtime.meta_hackathon.selected_coding import SelectedCodingWorker
             approval = action == 'approve_model'
@@ -1773,6 +1815,14 @@ class CoreCodingTasks:
                 result = self._view(data)
                 if action == "get_receipts":
                     result["receipts"] = data["receipts"]
+                    retained = tx.get(RecordKind.OPERATION, "coding-backend-" + task.digest)
+                    if retained is not None:
+                        binding = decode_coding_backend_binding_row(retained, task, self.scope)
+                        body = binding.to_dict()
+                        if body["selection"]["backend"] == "NEBIUS":
+                            from runtime.meta_hackathon.selected_coding import retained_model_turn
+                            result["model_turns"] = [view for attempt in range(min(3, body["run_policy"]["max_model_calls"]))
+                                if (view := retained_model_turn(tx, self.journal, self.capsules.identity, task, binding, attempt)) is not None]
                     row = tx.get(
                         RecordKind.OPERATION,
                         canonical_sha256([LOOP_KIND, task.digest]),
@@ -1915,6 +1965,7 @@ def run_coding_cli(argv, *, runtime, principal):
             "bind_backend",
             "review_model",
             "approve_model",
+            "reconcile_model",
             "read_status",
             "cancel",
             "stop",
@@ -1950,6 +2001,7 @@ def coding_http_request(connection_file, action, payload):
             "bind_backend",
             "review_model",
             "approve_model",
+            "reconcile_model",
             "read_status",
             "get_receipts",
             "cancel",
@@ -2043,6 +2095,7 @@ def run_coding_http_cli(argv):
             "bind_backend",
             "review_model",
             "approve_model",
+            "reconcile_model",
             "read_status",
             "get_receipts",
             "cancel",

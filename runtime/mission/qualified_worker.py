@@ -30,6 +30,7 @@ from runtime.mission.worker import (
 )
 from runtime.providers.exact import (
     CancellationToken,
+    ExactCallError,
     ExactRequest,
     exact_request_body,
     generate_http_exact,
@@ -53,6 +54,11 @@ class _Connection:
     api_key: str = field(repr=False)
     provider: str = "nebius"
     model: str = MODEL
+
+
+def _check_candidate_key(candidate, key):
+    require(all(key not in (item.text or "") and key not in item.path for item in candidate.files),
+            "WORKER_CREDENTIAL_IN_RESPONSE")
 
 
 def worker_lease_digest(principal, epoch):
@@ -475,20 +481,19 @@ class QualifiedModelWorker:
                         if self.scope == "LIVE":
                             require(handle is not None, "NATIVE_WORKER_HANDLE_REQUIRED")
                             self._token = handle.cancel
-                    result = generate_http_exact(
-                        self.connection,
-                        self.request,
-                        self._token,
-                        deadline,
-                        fixture=self.scope == "TEST",
-                        before_send=self._release,
-                    )
-                    with self._lock:
-                        require(
-                            not self._closed and not self._token.cancelled,
-                            "WORKER_CLOSED",
+                    try:
+                        result = generate_http_exact(
+                            self.connection, self.request, self._token, deadline,
+                            fixture=self.scope == "TEST", before_send=self._release,
                         )
-                        self._accept_result(session, result)
+                    except ExactCallError as error:
+                        with self._lock:
+                            require(not self._closed and not self._token.cancelled, "WORKER_CLOSED")
+                            self._accept_incomplete(session, error)
+                    else:
+                        with self._lock:
+                            require(not self._closed and not self._token.cancelled, "WORKER_CLOSED")
+                            self._accept_result(session, result)
             except Exception:
                 with self._lock:
                     self._receipt_failure = WorkerFailure(
@@ -513,12 +518,23 @@ class QualifiedModelWorker:
                 )
             return events
 
-    def _accept_result(self, session, result):
-        usage = result.usage
+    def _accept_incomplete(self, session, error):
+        metadata = error.safe_metadata
+        require(self.coding_context is not None and error.code == "INCOMPLETE_COMPLETION"
+                and metadata.get("http_status") == 200 and metadata.get("provider") == "nebius"
+                and metadata.get("requested_model") == metadata.get("reported_model") == MODEL
+                and metadata.get("finish_reason") == "length", "WORKER_TERMINAL_UNVERIFIED")
+        request_id, usage = metadata.get("request_id"), metadata.get("usage")
+        self._check_usage(request_id, usage)
+        self.mailbox.fail(session, "PROTOCOL")
+        self._store_observation(session, self.mailbox.result(session), MODEL, request_id, usage, "length")
+
+    def _check_usage(self, request_id, usage):
         require(
-            result.request_id
-            and usage
+            type(request_id) is str and 0 < len(request_id) <= 256
+            and type(usage) is dict
             and set(usage) == {"prompt_tokens", "completion_tokens", "total_tokens"}
+            and all(type(value) is int for value in usage.values())
             and usage["prompt_tokens"] > 0
             and usage["completion_tokens"] > 0
             and usage["total_tokens"]
@@ -528,6 +544,10 @@ class QualifiedModelWorker:
         if self.coding_context is not None:
             require(usage['prompt_tokens'] <= self.request.max_input_tokens
                     and usage['completion_tokens'] <= self.request.max_output_tokens, 'WORKER_USAGE_BOUND')
+
+    def _accept_result(self, session, result):
+        usage = result.usage
+        self._check_usage(result.request_id, usage)
         if self.coding_context is not None and self.scope == "LIVE":
             require(self.connection.api_key not in result.content, "WORKER_CREDENTIAL_IN_RESPONSE")
         self.mailbox.complete_json(
@@ -537,16 +557,18 @@ class QualifiedModelWorker:
         )
         candidate = self.mailbox.result(session)
         if self.coding_context is not None and self.scope == "LIVE" and type(candidate) is WorkerResult:
-            require(all(self.connection.api_key not in item.text and self.connection.api_key not in item.path
-                        for item in candidate.candidate.files), "WORKER_CREDENTIAL_IN_RESPONSE")
+            _check_candidate_key(candidate.candidate, self.connection.api_key)
+        self._store_observation(session, candidate, result.reported_model, result.request_id, usage, "stop")
+
+    def _store_observation(self, session, candidate, model, request_id, usage, finish_reason):
         receipt = {
             "schema": "aioa.qualified-worker-observation.v1",
             "authority": "NONE",
             "scope": self.scope,
             "task_digest": session.task_digest,
             "worker_session_id": session.session_id,
-            "model": result.reported_model,
-            "request_id_sha256": hashlib.sha256(result.request_id.encode()).hexdigest(),
+            "model": model,
+            "request_id_sha256": hashlib.sha256(request_id.encode()).hexdigest(),
             "usage": usage,
             "candidate_digest": candidate.candidate.digest
             if type(candidate) is WorkerResult
@@ -555,6 +577,8 @@ class QualifiedModelWorker:
             "permit_digest": self.gate.permit.permit_digest,
         }
         journal, principal, warrant, reservation = self._bound
+        if self.coding_context is not None:
+            receipt["finish_reason"] = finish_reason
         receipt.update(
             warrant_digest=warrant.digest(),
             operation_hash=warrant.operation_hash,
