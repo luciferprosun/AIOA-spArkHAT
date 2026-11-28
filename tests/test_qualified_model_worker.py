@@ -58,6 +58,8 @@ class QualifiedWorkerTests(unittest.TestCase):
         fx.journal = CoreIntentJournal(fx.ledger, fx.gov)
         self.calls = []
         self.response = "valid"
+        self.request_seen = threading.Event()
+        self.release_response = threading.Event()
         test = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -67,7 +69,10 @@ class QualifiedWorkerTests(unittest.TestCase):
             def do_POST(self):
                 data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 test.calls.append((self.path, data))
-                if test.response == "lost":
+                if test.response in ("lost","hold_for_stop"):
+                    if test.response == "hold_for_stop":
+                        test.request_seen.set()
+                        test.release_response.wait(5)
                     self.close_connection = True
                     return
                 s = test.worker.mailbox.session
@@ -96,6 +101,12 @@ class QualifiedWorkerTests(unittest.TestCase):
                         "total_tokens": 180,
                     },
                 }
+                if test.response in ("length", "length_inconsistent"):
+                    response["id"] = "req-loopback-truncated"
+                    response["choices"][0]["finish_reason"] = "length"
+                    response["choices"][0]["message"]["content"] = "{"
+                    if test.response == "length_inconsistent":
+                        response["usage"]["total_tokens"] += 1
                 if test.response == "no_usage":
                     del response["usage"]
                 body = json.dumps(response).encode()
@@ -293,6 +304,27 @@ class QualifiedWorkerTests(unittest.TestCase):
         self.worker.poll(s)
         self.assertEqual("UNKNOWN", self.worker.result(s).status)
         self.assertEqual(0, len(self.calls))
+
+    def test_stop_interrupts_an_active_loopback_request_without_retry(self):
+        """Real socket I/O with an explicitly TEST-scope upstream."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.fx.init()
+        self.response = "hold_for_stop"
+        session = self.worker.start(self.task)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.worker.poll,session)
+            try:
+                self.assertTrue(self.request_seen.wait(2))
+                self.worker.cancel(session)
+                pending.result(timeout=3)
+            finally:
+                self.release_response.set()
+        self.worker.poll(session)
+        self.assertEqual(1,len(self.calls))
+        self.assertEqual("UNKNOWN",self.worker.result(session).status)
+        self.assertEqual("Unknown",self.fx.inspect()["outcome"]["contract_type"])
+        self.assertIsNone(self.worker.provider_receipt)
 
     def test_cannot_promote_test_permit_to_live(self):
         with self.assertRaisesRegex(WorkerError, "WORKER_PERMIT_BINDING"):

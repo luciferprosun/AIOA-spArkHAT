@@ -257,6 +257,8 @@ class CoreCodingTasks:
             "EXISTING_CORE_REQUIRED",
         )
         self.journal, self.capsules = journal, capsules
+        require(journal.recovery_task_id is None or (run_factory is None and effect_factory is None
+                and native_access is None and coding_access is None), 'NATIVE_RECOVERY_EFFECT_DENIED')
         self.native_access = native_access
         require(native_witness_recovery_port is None or callable(
                     getattr(native_witness_recovery_port, "recover_native_task", None)),
@@ -462,7 +464,7 @@ class CoreCodingTasks:
 
         require(not self.closed, "CODING_CONTROLLER_CLOSED")
         self._require_principal(principal, Capability.MANAGE, scope=self.scope)
-        require(principal.actor is CoreActor.OWNER_HUMAN, "CODING_BACKEND_OWNER_REQUIRED")
+        require(principal is not None and principal.actor is CoreActor.OWNER_HUMAN, "CODING_BACKEND_OWNER_REQUIRED")
         require(type(choice) is CodingBackendChoiceV1 and type(run_policy) is CodingRunPolicyV1,
                 "CODING_BACKEND_DATA_REQUIRED")
         logical_id(task_id)
@@ -494,6 +496,10 @@ class CoreCodingTasks:
                 _, data, task = self._load(tx, task_id)
                 require(data["receipts"][-1]["receipt"]["state"] == "QUEUED",
                         "CODING_BACKEND_TASK_NOT_QUEUED")
+                source = access.foundation.spec.project_source
+                require((task.repository_id, task.workspace_id, task.source_base_sha) ==
+                        (source.repository_id, source.workspace_id, source.source_base_sha),
+                        "CODING_BACKEND_REPOSITORY_BINDING")
                 now, monotonic_now = time.time(), time.monotonic()
                 require(policy["task_digest"] == task.digest
                         and policy["selection_digest"] == profile.selection_digest,
@@ -526,7 +532,14 @@ class CoreCodingTasks:
             with self._active_lock:
                 # The existing runner retries proven rollback 40001 only. An
                 # unknown commit acknowledgment propagates without caller replay.
-                return self._run(capture.principal, Capability.MANAGE, publish)
+                def captured_publish(tx):
+                    # Native requires identity with the principal that opened
+                    # this transaction. Recheck that same capture on exit.
+                    try:
+                        return publish(tx)
+                    finally:
+                        access.require_capture(capture, Capability.MANAGE, tx=tx)
+                return self.journal._run(capture.principal, Capability.MANAGE, captured_publish)
         finally:
             capture.close()
 
@@ -542,12 +555,27 @@ class CoreCodingTasks:
 
         return self._run(principal, Capability.READ, read)
 
-    def _require_legacy_coding_task(self, tx, task_id):
+    def _require_runnable_task(self, tx, task_id):
         task = self._load(tx, task_id)[2]
         row = tx.get(RecordKind.OPERATION, "coding-backend-" + task.digest)
         if row is not None:
-            decode_coding_backend_binding_row(row, task, self.scope)
-            require(False, "CODING_MODEL_WORKER_NOT_READY")
+            binding = decode_coding_backend_binding_row(row, task, self.scope).to_dict()
+            from runtime.meta_hackathon.native_coding import NativeCodingHost
+            from types import MethodType
+            access = self.native_access
+            require(access is not None and self.coding_access is access
+                    and self.coding_backend_registry is access.foundation.coding_backend_registry
+                    and access.foundation.spec.selected_coding
+                    and type(self.run_factory) is MethodType and self.run_factory.__func__ is NativeCodingHost.run_factory
+                    and self.run_factory.__self__ is access.foundation.owner._native_coding
+                    and access.foundation.owner.coding_tasks is self, 'CODING_MODEL_WORKER_NOT_READY')
+            policy = binding['run_policy']
+            require(policy['issued_at'] <= self.clock() < policy['expires_at'] <= task.deadline_at,
+                    'CODING_MODEL_POLICY_EXPIRED')
+            require(binding['selected_by_session_digest'] == canonical_sha256(self.journal.ledger.core._session)
+                    and binding['selection']['model_id'] in self.journal.ledger.core._assignment.model_binding_ids,
+                    'CODING_MODEL_SESSION_CHANGED')
+            return task
         require(self.coding_backend_registry is None, "CODING_BACKEND_BINDING_REQUIRED")
         return task
 
@@ -663,7 +691,7 @@ class CoreCodingTasks:
                 require(self._active.get(task_id) is owned_active and not self.closed
                         and not owned_active['cancel'].cancelled, "CODING_CANCELLED")
             if admission:
-                self._require_legacy_coding_task(tx, task_id)
+                self._require_runnable_task(tx, task_id)
                 # This is the SAME Core transaction as QUEUED -> RUNNING.
                 # A restart must inspect prior claims, not reset local capacity.
                 rows = self._complete_history(tx)
@@ -752,7 +780,7 @@ class CoreCodingTasks:
                 def require_ready(tx):
                     view = self._view(self._load(tx, task_id)[1])
                     require(view["state"] == "QUEUED", "CODING_TRANSITION_DENIED")
-                    self._require_legacy_coding_task(tx, task_id)
+                    self._require_runnable_task(tx, task_id)
 
                 # A definite admission refusal requires no worker or recovery slot.
                 # The durable transition repeats its own checks.
@@ -857,7 +885,7 @@ class CoreCodingTasks:
                 task = self._run(
                     principal,
                     Capability.COMMIT,
-                    lambda tx: self._require_legacy_coding_task(tx, task_id),
+                    lambda tx: self._require_runnable_task(tx, task_id),
                 )
                 run = self.run_factory(task, active["cancel"])
                 require(
@@ -887,6 +915,7 @@ class CoreCodingTasks:
                     base_root=run.base_root,
                     producer=run.producer,
                     validator=run.validator,
+                    max_repairs=run.producer.repair_limit,
                     cancelled=lambda: active["cancel"].cancelled,
                     on_state=observe,
                 )
@@ -1339,9 +1368,10 @@ class CoreCodingTasks:
                 and binding.published_inode is not None
                 and binding.published_ctime_ns is not None,
                 "NATIVE_WITNESS_START_OR_EPOCH_CHANGED")
-        self.journal.apply_resolution_in_transaction(
-            tx, warrant, core_binding.settlement_epoch, resolution
-        )
+        if self.journal.recovery_task_id is None:
+            self.journal.apply_resolution_in_transaction(tx, warrant, core_binding.settlement_epoch, resolution)
+        else:
+            self.journal._apply_cold_native_resolution(tx, warrant, binding)
         return self._append_transition(
             tx, task_id, ("APPLYING", "UNKNOWN", "VERIFIED"), "VERIFIED",
             capsule_digest=capsule_digest, idempotent=True,
@@ -1657,11 +1687,85 @@ class CoreCodingTasks:
         return self._request(principal, action, payload)
 
     def _request(self, principal, action, payload):
-        if self.native_access is not None and action not in ('runtime_status','read_status','get_receipts','review_effect','reconcile','recover'):
+        original = self.journal.recovery_task_id
+        if original is not None:
+            from runtime.red_hat.authenticated_boundary import DurableRoleRecoveryPort
+
+            require(type(payload) is dict and payload == {'task_id': original}
+                    and action in ('read_status', 'get_receipts', 'reconcile'), 'NATIVE_RECOVERY_REQUEST_DENIED')
+            require(action != 'reconcile' or (type(self.native_witness_recovery_port) is DurableRoleRecoveryPort
+                    and self.native_witness_recovery_port.task_id == original), 'NATIVE_RECOVERY_PORT_REQUIRED')
+        if self.native_access is not None and action not in ('runtime_status','read_status','get_receipts','review_effect','reconcile','recover','reconcile_model'):
             self.native_access.foundation.lifecycle.require_execution()
         if action == 'runtime_status':
             require(type(payload) is dict and not payload, 'CODING_REQUEST_SCHEMA')
             return self.runtime_view(principal)
+        if action == 'bind_backend':
+            self._require_principal(principal, Capability.MANAGE, scope=self.scope)
+            require(type(payload) is dict and set(payload) == {'task_id', 'choice', 'run_policy'},
+                    'CODING_REQUEST_SCHEMA')
+            binding = self.bind_coding_backend(principal, payload['task_id'],
+                CodingBackendChoiceV1.from_dict(payload['choice']),
+                CodingRunPolicyV1.from_dict(payload['run_policy']))
+            return {'task_id': payload['task_id'], 'binding_digest': binding.digest,
+                    'selection_digest': binding.to_dict()['selection_digest']}
+        if action == 'reconcile_model':
+            from runtime.meta_hackathon.selected_coding import retained_model_turn
+            require(self.native_access is not None and self.native_access is self.coding_access
+                    and principal is not None and not self.closed and type(payload) is dict
+                    and set(payload) == {'task_id', 'attempt'}, 'CODING_MODEL_RECONCILE_DENIED')
+            self._require_principal(principal, Capability.COMMIT, scope=self.scope)
+            task_id = logical_id(payload['task_id'])
+
+            def reconcile_turn(tx):
+                with lifecycle.lock:
+                    require(lifecycle.phase is NativePhase.CAPACITY_ADMIN and lifecycle._fence is None
+                            and not lifecycle._handles, 'CODING_MODEL_RECOVERY_STATE')
+                _, data, task = self._load(tx, task_id)
+                require(data['receipts'][-1]['receipt']['state'] in ('UNKNOWN', 'CANCELLED', 'FAILED'),
+                        'CODING_MODEL_RECOVERY_STATE')
+                row = tx.get(RecordKind.OPERATION, 'coding-backend-' + task.digest)
+                require(row is not None, 'CODING_MODEL_BINDING')
+                binding = decode_coding_backend_binding_row(row, task, self.scope)
+                body = binding.to_dict()
+                attempt = payload['attempt']
+                require(body['selection']['backend'] == 'NEBIUS' and type(attempt) is int
+                        and 0 <= attempt < min(3, body['run_policy']['max_model_calls']), 'CODING_MODEL_ATTEMPT_BOUND')
+                view = retained_model_turn(tx, self.journal, self.capsules.identity, task, binding, attempt, settle=True)
+                require(view is not None and view['state'] == 'SETTLED', 'CODING_MODEL_EVIDENCE_HELD')
+                return view
+
+            from runtime.meta_hackathon.native_authority import NativePhase
+            lifecycle = self.native_access.foundation.lifecycle
+            gate = getattr(self.journal.ledger.runner, 'execution_gate', None)
+            with gate.hold() if gate is not None else nullcontext():
+                # A concurrent status read may be invalidating admission through
+                # the same sequencer. It owns the controller lock in that path.
+                require(self._active_lock.acquire(blocking=False), 'CODING_MODEL_RECOVERY_BUSY')
+                try:
+                    with lifecycle.lock:
+                        require(lifecycle.phase is NativePhase.CAPACITY_ADMIN and lifecycle._fence is None
+                                and not lifecycle._handles and not self._active and not self._effects
+                                and self.native_access.foundation.spec.selected_coding, 'CODING_MODEL_RECOVERY_STATE')
+                    return self._run(principal, Capability.COMMIT, reconcile_turn)
+                finally:
+                    self._active_lock.release()
+        if action in ('review_model', 'approve_model'):
+            from runtime.meta_hackathon.selected_coding import SelectedCodingWorker
+            approval = action == 'approve_model'
+            purpose = Capability.OWNER_APPROVAL if approval else Capability.READ
+            self._require_principal(principal, purpose, scope=self.scope)
+            require(not self.closed and type(payload) is dict
+                    and set(payload) == ({'task_id', 'review_digest'} if approval else {'task_id'}), 'CODING_REQUEST_SCHEMA')
+            task_id = logical_id(payload['task_id'])
+            with self._active_lock:
+                slot = self._active.get(task_id)
+                producer = slot.get('producer') if slot is not None else None
+                worker = getattr(producer, 'worker', None)
+            require(type(worker) is SelectedCodingWorker and not slot['cancel'].cancelled, 'CODING_MODEL_REVIEW_UNAVAILABLE')
+            if approval:
+                return worker.approve(principal, payload['review_digest'])
+            return worker.review()
         if action in (
             "start",
             "recover",
@@ -1697,6 +1801,11 @@ class CoreCodingTasks:
                 "CODING_REQUEST_SCHEMA",
             )
             task = Task(**payload["task"])
+            if self.coding_access is not None:
+                source = self.coding_access.foundation.spec.project_source
+                require((task.repository_id, task.workspace_id, task.source_base_sha) ==
+                        (source.repository_id, source.workspace_id, source.source_base_sha),
+                        'CODING_BACKEND_REPOSITORY_BINDING')
             signed = self._signed(task, "QUEUED", [])
 
             def create(tx):
@@ -1723,6 +1832,14 @@ class CoreCodingTasks:
                 result = self._view(data)
                 if action == "get_receipts":
                     result["receipts"] = data["receipts"]
+                    retained = tx.get(RecordKind.OPERATION, "coding-backend-" + task.digest)
+                    if retained is not None:
+                        binding = decode_coding_backend_binding_row(retained, task, self.scope)
+                        body = binding.to_dict()
+                        if body["selection"]["backend"] == "NEBIUS":
+                            from runtime.meta_hackathon.selected_coding import retained_model_turn
+                            result["model_turns"] = [view for attempt in range(min(3, body["run_policy"]["max_model_calls"]))
+                                if (view := retained_model_turn(tx, self.journal, self.capsules.identity, task, binding, attempt)) is not None]
                     row = tx.get(
                         RecordKind.OPERATION,
                         canonical_sha256([LOOP_KIND, task.digest]),
@@ -1792,6 +1909,7 @@ class CoreCodingTasks:
         return self._run(principal, purpose, cancel)
 
     def attach_review(self, principal, task_id, capsule_digest):
+        require(self.journal.recovery_task_id is None, "NATIVE_RECOVERY_REQUEST_DENIED")
         with self._active_lock:
             require(not self.closed, "CODING_CONTROLLER_CLOSED")
             active = self._active.get(task_id)
@@ -1862,6 +1980,10 @@ def run_coding_cli(argv, *, runtime, principal):
         "action",
         choices=(
             "create_task",
+            "bind_backend",
+            "review_model",
+            "approve_model",
+            "reconcile_model",
             "read_status",
             "cancel",
             "stop",
@@ -1894,6 +2016,10 @@ def coding_http_request(connection_file, action, payload):
         action
         in (
             "create_task",
+            "bind_backend",
+            "review_model",
+            "approve_model",
+            "reconcile_model",
             "read_status",
             "get_receipts",
             "cancel",
@@ -1939,6 +2065,7 @@ def coding_http_request(connection_file, action, payload):
         "read_status": "tasks",
         "get_receipts": "receipts",
         "review_effect": "review",
+        "review_model": "model-review",
     }
     headers = {
         "X-AIOA-Session-Token": config["csrf_token"],
@@ -1983,6 +2110,10 @@ def run_coding_http_cli(argv):
         "action",
         choices=(
             "create_task",
+            "bind_backend",
+            "review_model",
+            "approve_model",
+            "reconcile_model",
             "read_status",
             "get_receipts",
             "cancel",
