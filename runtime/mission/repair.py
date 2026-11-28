@@ -419,6 +419,8 @@ class BoundedRepairLoopCoordinator:
                                 if stopped is not None:
                                     attempt_status, attempt_failure = stopped
                                     break
+                                if observed.status == "FAIL" and type(producer) is SandboxedCandidateProducer:
+                                    producer.observe_test_failure(session, observed, result)
                                 if observed.status != "PASS":
                                     attempt_status, attempt_failure = (
                                         observed.status,
@@ -689,6 +691,20 @@ class SandboxedCandidateProducer:
                 raise WorkerOutcomeUnknown()
         return result
 
+    @property
+    def repair_limit(self):
+        from runtime.meta_hackathon.selected_coding import SelectedCodingWorker
+
+        return self.worker.policy["max_repairs"] if type(self.worker) is SelectedCodingWorker else 2
+
+    def observe_test_failure(self, validation_session, step, result):
+        from runtime.meta_hackathon.selected_coding import SelectedCodingWorker
+        from runtime.mission.repair_validation import _CoreValidationSession
+
+        if type(self.worker) is SelectedCodingWorker:
+            require(type(validation_session) is _CoreValidationSession, "CODING_MODEL_FEEDBACK_BINDING")
+            self.worker.validation_feedback(step, validation_session.case_failures, result.candidate)
+
     def produce(self, attempt_number, feedback_code):
         self._check_cancel_uncertainty()
         with self._cancel_lock:
@@ -708,7 +724,10 @@ class SandboxedCandidateProducer:
             not self._stopped() and self.clock() < self.task.deadline_at, "CANCELLED"
         )
         self._start_worker()
-        deadline = self.monotonic() + min(20, self.task.deadline_at - self.clock())
+        from runtime.meta_hackathon.selected_coding import SelectedCodingWorker
+
+        wait_seconds = 60 if type(self.worker) is SelectedCodingWorker else 20
+        deadline = self.monotonic() + min(wait_seconds, self.task.deadline_at - self.clock())
         while True:
             if (
                 self._stopped()

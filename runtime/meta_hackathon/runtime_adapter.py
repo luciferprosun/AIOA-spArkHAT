@@ -213,7 +213,8 @@ SOURCE_FILES += (
 
 # Exact inert coding-profile codec; no host graph or transport activation.
 SOURCE_FILES += ('runtime/providers/coding_contracts.py','runtime/meta_hackathon/model_qualification.py',
-                 'runtime/mission/qualified_worker.py')
+                 'runtime/mission/qualified_worker.py', 'runtime/mission/coding_advice.py',
+                 'runtime/meta_hackathon/selected_coding.py', 'runtime/tools/memory_hats.py')
 
 def sealed_source_path(relative, *, root=None):
     """Fixed source list only; reject links before any source content read."""
@@ -391,6 +392,8 @@ class NativeMobileComposition:
         )
         if type(existing_profile) is not bool:raise AdmissionError()
         self._existing_profile=validate_existing_profile(root) if existing_profile else None
+        if host_composition is not None and host_composition.selected_coding and self._existing_profile is None:
+            raise AdmissionError()
         self._existing_host_key=signing_key_identity(root) if existing_profile else None
         self.uid,self.operator_authentication=_desktop_operator_uid()
         if self._existing_profile is not None and (validate_existing_profile(root)!=self._existing_profile
@@ -522,13 +525,13 @@ class NativeMobileComposition:
         if self._host_composition is not None:
             from .native_authority import NativeAuthorityFoundation
             foundation = NativeAuthorityFoundation.bind_owner(self,self._host_composition)
-            if self._offline_candidates is not None:
+            if self._offline_candidates is not None or self._host_composition.selected_coding:
                 from .native_coding import bind_native_coding
                 bind_native_coding(self, self._offline_candidates)
             self.runtime=create_runtime(inspection_only=True, coding_tasks=getattr(self, 'coding_tasks', None),
                                         borrowed_admission=self.core)
             foundation.finish_owner(self.runtime)
-            if self._offline_candidates is not None:
+            if self._offline_candidates is not None or self._host_composition.selected_coding:
                 self.runner._factory.bind_native_history(foundation.access)
 
     def readiness(self, reader_capture):

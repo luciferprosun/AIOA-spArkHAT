@@ -36,8 +36,9 @@ from runtime.providers.exact import (
 )
 from runtime.providers.live_gate import LiveCallGate, require_transport_authorization
 from runtime.providers.messages import ChatMessage
+from runtime.providers.coding_contracts import NEBIUS_CODING_MODEL
 
-MODEL = "nvidia/Nemotron-3_5-Lightning"
+MODEL = NEBIUS_CODING_MODEL
 BASE_URL = "https://api.tokenfactory.nebius.com/v1"
 OP_CLASS = "MODEL_WORKER_ADVICE_V1"
 # USD per million tokens: input 0.06, output (including reasoning) 0.24.
@@ -149,6 +150,7 @@ class QualifiedModelWorker:
         price_checked_at,
         connection,
         scope,
+        coding_context=None,
     ):
         require(
             type(task) is Task
@@ -185,6 +187,7 @@ class QualifiedModelWorker:
             ),
             "WORKER_HOST_BINDING",
         )
+        self.coding_context = coding_context
         self.mailbox = WorkerMailbox(task, worker_id="nebius-worker")
         self.connection, self.scope, self.gate = connection, scope, gate
         self.pins = {
@@ -201,6 +204,15 @@ class QualifiedModelWorker:
             "task_digest": s.task_digest,
             "files": [{"path": "...", "text": "..."}],
         }
+        prompt = task.instruction
+        timeout, input_limit, response_limit = 20, 2048, 16384
+        if coding_context is not None:
+            from runtime.mission.coding_advice import CodingAdviceContext
+            require(type(coding_context) is CodingAdviceContext and coding_context.task == task,
+                    'WORKER_CONTEXT_BINDING')
+            prompt = coding_context.prompt()
+            require(scope != "LIVE" or connection.api_key not in prompt, "WORKER_CREDENTIAL_IN_CONTEXT")
+            timeout, input_limit, response_limit = coding_context.request_limits
         self.request = ExactRequest(
             "nebius",
             MODEL,
@@ -210,12 +222,12 @@ class QualifiedModelWorker:
                     "Return only a JSON candidate with these exact bindings and proposed files: "
                     + json.dumps(envelope, separators=(",", ":")),
                 ),
-                ChatMessage("user", task.instruction),
+                ChatMessage("user", prompt),
             ),
             task.max_output_tokens,
-            max_input_tokens=2048,
-            max_response_bytes=16384,
-            timeout_seconds=20,
+            max_input_tokens=input_limit,
+            max_response_bytes=response_limit,
+            timeout_seconds=timeout,
             transport_scope=scope,
             bound_reasoning_tokens=True,
         )
@@ -266,7 +278,7 @@ class QualifiedModelWorker:
             "provider": "nebius",
             "model": MODEL,
             "max_cost_nano": MAX_COST_NANO,
-            "deadline_at": task.deadline_at,
+            "deadline_at": self.coding_context.expires_at if self.coding_context is not None else task.deadline_at,
         }
         return {
             "operation_class": OP_CLASS,
@@ -298,12 +310,15 @@ class QualifiedModelWorker:
             and host.core is journal.ledger.core
             and host.missions.runner is journal.ledger.runner
             and host.missions.scope == journal.ledger.scope
-            and host.foundation.spec.to_dict()["profile"] == "OWNED_WORKER_MODEL_B_V1",
+            and (host.foundation.spec.selected_coding if self.coding_context is not None else
+                 host.foundation.spec.to_dict()["profile"] == "OWNED_WORKER_MODEL_B_V1"),
             "QUALIFIED_WORKER_HOST_REQUIRED",
         )
         host.foundation.require_bindings()
         host.missions._native_execution_gate()
         host._require_qualified_operator()
+        if self.coding_context is not None:
+            host._native_coding.require_model_call(self, warrant, reservation)
         require(
             host.source == (self.gate.permit.git_sha, self.pins["capsule_digest"])
             and host.operator_principal().actor_session_id
@@ -337,7 +352,7 @@ class QualifiedModelWorker:
     def _check_time(self):
         now = time.time()
         require(
-            0 < self.mailbox.task.deadline_at - now <= 60
+            0 < (self.coding_context.expires_at if self.coding_context is not None else self.mailbox.task.deadline_at) - now <= 60
             and 0 <= now - self.pins["price_checked_at"] <= 86400,
             "WORKER_WINDOW",
         )
@@ -422,6 +437,25 @@ class QualifiedModelWorker:
             auth, self.scope, provider_id="nebius", model_id=MODEL, **params
         )
 
+    def _call_scope(self, session):
+        if self.scope != "LIVE":
+            return nullcontext(None)
+        if self.coding_context is None:
+            return self._live_host.missions._native_synchronous(session.session_id, "WORKER_MODEL_CALL")
+        from runtime.meta_hackathon.native_authority import NativeOwnedWorkHandle
+
+        lifecycle = self._live_host.foundation.lifecycle
+        with lifecycle.lock:
+            lifecycle.require_execution()
+            handle = getattr(lifecycle._boundary, "work_handle", None)
+            require(type(handle) is NativeOwnedWorkHandle
+                    and lifecycle._handles.get(session.task_id) is handle
+                    and handle.role == "CODING_WORKER" and handle.started and not handle.quarantined
+                    and handle.producer is self._live_host.coding_tasks and handle.foundation is lifecycle.foundation
+                    and handle.thread is threading.current_thread() and not handle.cancel.cancelled,
+                    "NATIVE_WORKER_HANDLE_REQUIRED")
+        return nullcontext(handle)
+
     def poll(self, session):
         self.mailbox._check(session)
         with self._lock:
@@ -432,16 +466,10 @@ class QualifiedModelWorker:
             try:
                 self._check_time()
                 deadline = (
-                    time.monotonic() + self.mailbox.task.deadline_at - time.time()
+                    time.monotonic() + (self.coding_context.expires_at if self.coding_context is not None
+                                        else self.mailbox.task.deadline_at) - time.time()
                 )
-                guard = (
-                    self._live_host.missions._native_synchronous(
-                        session.session_id, "WORKER_MODEL_CALL"
-                    )
-                    if self.scope == "LIVE"
-                    else nullcontext(None)
-                )
-                with guard as handle:
+                with self._call_scope(session) as handle:
                     with self._lock:
                         require(not self._closed, "WORKER_CLOSED")
                         if self.scope == "LIVE":
@@ -497,12 +525,20 @@ class QualifiedModelWorker:
             == usage["prompt_tokens"] + usage["completion_tokens"],
             "WORKER_USAGE_UNVERIFIED",
         )
+        if self.coding_context is not None:
+            require(usage['prompt_tokens'] <= self.request.max_input_tokens
+                    and usage['completion_tokens'] <= self.request.max_output_tokens, 'WORKER_USAGE_BOUND')
+        if self.coding_context is not None and self.scope == "LIVE":
+            require(self.connection.api_key not in result.content, "WORKER_CREDENTIAL_IN_RESPONSE")
         self.mailbox.complete_json(
             session,
             result.content.encode("utf-8"),
             completion_tokens=usage["completion_tokens"],
         )
         candidate = self.mailbox.result(session)
+        if self.coding_context is not None and self.scope == "LIVE" and type(candidate) is WorkerResult:
+            require(all(self.connection.api_key not in item.text and self.connection.api_key not in item.path
+                        for item in candidate.candidate.files), "WORKER_CREDENTIAL_IN_RESPONSE")
         receipt = {
             "schema": "aioa.qualified-worker-observation.v1",
             "authority": "NONE",
@@ -556,6 +592,10 @@ class QualifiedModelWorker:
     def close(self):
         with self._lock:
             self._closed = True
+            # The selected call borrows the controller's STOP token. A finished
+            # transport has nothing to interrupt; validation and Git still use it.
+            if self.coding_context is not None and self._finished:
+                return
             started = self._started
             if started and not self._finished:
                 s = self.mailbox.session

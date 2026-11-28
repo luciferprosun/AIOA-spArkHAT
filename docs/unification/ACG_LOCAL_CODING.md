@@ -1,0 +1,22 @@
+# Local coding with the existing Core
+
+The opt-in host profile `OWNED_LOCAL_CODING_V1` connects an enrolled disposable coding host to the existing Nebius worker. A selected model can propose complete file contents for the repository recipe's editable paths. Core retains the sandbox, test oracle, signing identity, STOP token and local Git route. This profile supports one pinned model, `nvidia/Nemotron-3_5-Lightning`.
+
+## Operator inputs
+
+Use the existing nonproduction host composition, a previously enrolled local operator, a qualified TLS console, a verified sandbox seed and an adopted local disposable Git target. Pin the actual repository, commit, exported tree, workspace and independent Python cases in the private composition. Record the reviewed working tree and test evidence using the existing live-gate procedure for the exact checked-out feature commit. Keep private inputs and the operator connection outside the repository.
+
+Use `aioa.native-host-composition.v2` with `profile=OWNED_LOCAL_CODING_V1`. Populate its single `coding_profiles` entry with the result of `runtime.mission.coding_advice.selected_profile(host_source, selection_id, revision, billing).to_dict()`. Supply the same account review used by the existing worker qualification. Its private inputs are `worker-model/billing.json`, `worker-model/account-review.bin` and the host's provider credential handle. The worker rechecks those inputs when preparing a call. Profile construction performs no inference.
+
+Start the existing Native listener with the reviewed composition and the existing-profile option on the disposable host. Obtain execution capacity through its normal operator review. Use the authenticated local coding console API. Write requests use the existing console cookie, CSRF token, same-origin protection and exact `coding-<action>-v1` intent.
+
+1. Submit `POST /api/agent/coding/create_task` with the original `Task`. Its repository, workspace and source commit must match the operator manifest. Set explicit output tokens up to 256. Use a task deadline within the host plan.
+2. Submit `bind_backend` with `task_id`, `choice` and `run_policy`. Bind the choice to the full selection digest and the policy to the task digest, selection digest, expiry and budgets. A maximum of three calls allows up to two repairs. Budget per-call ceilings of 2048 input units, the task's maximum output and 184320 nano-USD, with at least one risk unit per call. The total policy lifetime is at most five minutes. Choose actual authorized limits for the run.
+3. Submit `start`. Core verifies the source and runs the baseline cases through its fixed sandbox route. The model receives editable source text, case identifiers and observed failure types. A repair also receives the prior candidate contents. The host keeps expected oracle values private.
+4. Read `GET /api/agent/coding/model-review/<task_id>`. Inspect the exact task, prompt, worktree, model, cost ceiling, authorities and expiry. Submit `approve_model` with the matching task and `review_digest` from the current response. Each material change and each repair needs a fresh approval. An ambiguous send remains held. Inspect the existing journal before considering further work.
+5. Follow `GET /api/agent/coding/tasks/<task_id>` and `GET /api/agent/coding/receipts/<task_id>`. When a signed capsule enters review, use the existing `review_effect`, `approve`, `apply` and readback flow for its local Git operation. Verify the parent, final tree and task attribution against the marked disposable bare repository. The registered publisher owns the ref update.
+6. For acceptance, retain the baseline and final test counts, actual receipt and request identifiers, per-turn usage, patchset digest, signed local Git receipt and independently read Git objects. Repeat with a different task and repository. Offline transport results qualify regression tests only.
+
+## GitHub publication
+
+The local target uses `LOCAL_PATCH_FIXTURE`. Publication requires a reviewed binding from the same signed patch capsule to the existing GitHub route, an approved repository and disposable branch, an authorized GitHub App installation, a distinct remote warrant, observed CI and independent commit/tree/PR readback. Carry the task digest, source SHA, capsule digest and local commit into this binding. Reconcile ambiguous remote outcomes by observation before any future action. Keep the separate production activation gate and historical Native69 hold.

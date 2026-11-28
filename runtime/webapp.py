@@ -272,7 +272,7 @@ class WebRuntimeService:
 
     def coding_request(self,action,payload,*,intent=None):
         purpose={'read_status':'READ','get_receipts':'READ','review_effect':'READ','runtime_status':'READ',
-            'create_task':'MANAGE','start':'MANAGE','cancel':'MANAGE','stop':'MANAGE','recover':'MANAGE',
+            'create_task':'MANAGE','bind_backend':'MANAGE','review_model':'READ','approve_model':'OWNER_APPROVAL','start':'MANAGE','cancel':'MANAGE','stop':'MANAGE','recover':'MANAGE',
             'approve':'OWNER_APPROVAL','deny':'OWNER_APPROVAL','apply':'COMMIT','reconcile':'COMMIT'}.get(action)
         if (self._coding_principals is None and not self.native_coding) or purpose is None:
             raise ValueError('CODING_WEB_BINDING_REQUIRED')
@@ -429,9 +429,9 @@ def _native_coding_route(method, path):
     import re
     if method == 'GET':
         return (path in ('/coding', '/api/agent/coding/runtime')
-                or re.fullmatch(r'/api/agent/coding/(?:tasks|receipts|review)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}', path) is not None)
+                or re.fullmatch(r'/api/agent/coding/(?:tasks|receipts|review|model-review)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}', path) is not None)
     return method == 'POST' and path in frozenset('/api/agent/coding/' + action for action in (
-        'create_task','start','cancel','stop','recover','approve','deny','apply','reconcile'))
+        'create_task','bind_backend','approve_model','start','cancel','stop','recover','approve','deny','apply','reconcile'))
 
 
 class AOIAWebHandler(SimpleHTTPRequestHandler):
@@ -717,7 +717,7 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                 '/api/agent/reconcile':'agent-readback-v2'}
             if parsed.path.startswith('/api/agent/coding/'):
                 action=parsed.path.removeprefix('/api/agent/coding/')
-                if action in ('create_task','start','cancel','stop','recover','approve','deny','apply','reconcile'):
+                if action in ('create_task','bind_backend','approve_model','start','cancel','stop','recover','approve','deny','apply','reconcile'):
                     intents[parsed.path]='coding-'+action+'-v1'
             expected=intents.get(parsed.path)
             if expected is None or self.headers.get_all('X-AIOA-Intent',[]) != [expected]:
@@ -960,7 +960,7 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                             action, payload = 'runtime_status', {}
                         else:
                             prefix,separator,task_id=route.partition('/')
-                            action={'tasks':'read_status','receipts':'get_receipts','review':'review_effect'}.get(prefix)
+                            action={'tasks':'read_status','receipts':'get_receipts','review':'review_effect','model-review':'review_model'}.get(prefix)
                             if not separator or action is None:raise ValueError('CODING_ROUTE_DENIED')
                             payload={'task_id':task_id}
                     else:action=route
