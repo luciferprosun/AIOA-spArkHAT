@@ -750,6 +750,76 @@ class LocalCodingTests(unittest.TestCase):
             ),
             ("FAILED", 180, 25200, None),
         )
+        from runtime.mobile_gateway.wire import verify
+
+        verify(
+            identity.spki,
+            settled["owner_approval"]["signature"],
+            settled["owner_approval"]["approval"],
+        )
+        verify(
+            identity.spki,
+            settled["signed_release"]["signature"],
+            settled["signed_release"]["proof"],
+        )
+        self.assertEqual(
+            settled["warrant_witness"]["payload"]["warrant_digest"], warrant.digest()
+        )
         self.assertEqual(view(), settled)
         self.assertEqual(view(True, Capability.COMMIT), settled)
         self.assertEqual(case.calls, [])
+
+    def test_stop_while_model_holds_its_lock_returns_without_waiting_for_core(self):
+        """A STOP thread may own the Core sequencer that a worker is waiting to acquire."""
+        import threading
+        from types import SimpleNamespace
+
+        from runtime.mission.worker import WorkerOutcomeUnknown
+
+        cancel = CancellationToken()
+        worker = SelectedCodingWorker(None, self.task, self.binding(), cancel)
+        session = object()
+        worker.current = SimpleNamespace(
+            worker=SimpleNamespace(mailbox=SimpleNamespace(session=session)),
+            dispatched=True,
+            settled=False,
+        )
+        with self.assertRaisesRegex(ValueError, "SESSION_CHANGED"):
+            worker.cancel(object())
+        self.assertFalse(cancel.cancelled)
+        held, release, returned = (
+            threading.Event(),
+            threading.Event(),
+            threading.Event(),
+        )
+        observed = []
+
+        def holding_worker():
+            with worker.lock:
+                held.set()
+                release.wait(3)
+
+        def stop_owner():
+            try:
+                worker.cancel(session)
+            except WorkerOutcomeUnknown:
+                observed.append("UNKNOWN")
+            finally:
+                returned.set()
+
+        holder = threading.Thread(target=holding_worker)
+        holder.start()
+        self.assertTrue(held.wait(1))
+        stopping = threading.Thread(target=stop_owner)
+        try:
+            stopping.start()
+            self.assertTrue(
+                returned.wait(0.5),
+                "STOP waited for a worker that can be waiting for this Core gate",
+            )
+            self.assertTrue(cancel.cancelled)
+            self.assertEqual(observed, ["UNKNOWN"])
+        finally:
+            release.set()
+            holder.join(3)
+            stopping.join(3)

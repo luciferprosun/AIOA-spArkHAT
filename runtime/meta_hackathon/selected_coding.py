@@ -217,6 +217,14 @@ def retained_model_turn(tx, journal, identity, task, binding, attempt, *, settle
         "state": "OWNER_APPROVED",
         "readback": None,
         "automatic_retry": False,
+        "owner_approval": row,
+        "warrant_witness": {
+            "record_id": witness.record_id,
+            "revision": witness.revision,
+            "payload_digest": witness.payload_digest,
+            "payload": plain(witness.payload),
+        },
+        "signed_release": None,
     }
     _, intent = journal._load(tx, warrant)
     if intent is None:
@@ -236,6 +244,7 @@ def retained_model_turn(tx, journal, identity, task, binding, attempt, *, settle
         and release["reservation_digest"] == intent["reservation"],
         "CODING_MODEL_RELEASE_BINDING",
     )
+    view["signed_release"] = signed_release
     packet = _signed_row(tx, identity, "worker-" + ref, "receipt")
     if packet is None:
         require(intent["resolution"] is None, "CODING_MODEL_READBACK_REQUIRED")
@@ -633,13 +642,26 @@ class SelectedCodingWorker:
             )
 
     def cancel(self, session):
-        with self.lock:
-            require(
-                self.current is not None
-                and self.current.worker.mailbox.session == session,
-                "CODING_MODEL_SESSION_CHANGED",
-            )
-        self.close()
+        # STOP may already own the sequencer. A worker may hold either its
+        # state lock or the underlying adapter lock while waiting on that gate.
+        turn = self.current
+        require(
+            turn is not None and turn.worker.mailbox.session == session,
+            "CODING_MODEL_SESSION_CHANGED",
+        )
+        self.cancel_token.cancel()
+        if not self.lock.acquire(blocking=False):
+            raise WorkerOutcomeUnknown()
+        try:
+            require(self.current is turn, "CODING_MODEL_SESSION_CHANGED")
+            self.closed = True
+            if turn.dispatched and not turn.settled:
+                # The registered token interrupts any socket. The owner of the
+                # worker retires it; no synchronous wait can prove non-delivery.
+                raise WorkerOutcomeUnknown()
+            turn.worker.close()
+        finally:
+            self.lock.release()
 
     interrupt = cancel
 
