@@ -12739,8 +12739,8 @@
     },
     "runtime/mission/coding_tasks.py": {
       "path": "runtime/mission/coding_tasks.py",
-      "git_blob": "7672101f653469bbdcc0632fff78c648ce84a692",
-      "sha256": "8d633c9027b45053251fba52d9d1ab212238f995405c61b8012838829a93fc52",
+      "git_blob": "6a10d7173f33463ed9c6c582deb7e5a8bcd6669c",
+      "sha256": "fb6e270ab2d81bde1fdf017b64d8090295d176aa962f60be75108f1f81ac7dc0",
       "definitions": [
         {
           "name": "CodingRun",
@@ -12780,19 +12780,19 @@
         },
         {
           "name": "coding_cli_request",
-          "line": 1950
+          "line": 1956
         },
         {
           "name": "run_coding_cli",
-          "line": 1955
+          "line": 1961
         },
         {
           "name": "coding_http_request",
-          "line": 1988
+          "line": 1994
         },
         {
           "name": "run_coding_http_cli",
-          "line": 2085
+          "line": 2091
         },
         {
           "name": "__post_init__",
@@ -12980,11 +12980,11 @@
         },
         {
           "name": "attach_review",
-          "line": 1894
+          "line": 1900
         },
         {
           "name": "_attach_review_locked",
-          "line": 1904
+          "line": 1910
         },
         {
           "name": "read",
@@ -13004,15 +13004,15 @@
         },
         {
           "name": "cancel",
-          "line": 1882
+          "line": 1888
         },
         {
           "name": "inspect",
-          "line": 1910
+          "line": 1916
         },
         {
           "name": "save",
-          "line": 1938
+          "line": 1944
         },
         {
           "name": "pure",
@@ -13032,11 +13032,11 @@
         },
         {
           "name": "create",
-          "line": 1794
+          "line": 1800
         },
         {
           "name": "read",
-          "line": 1813
+          "line": 1819
         },
         {
           "name": "captured_publish",
@@ -13204,6 +13204,8 @@
         "self._active.values",
         "self._active_cancel",
         "self._active_cancel_under_gate",
+        "self._active_lock.acquire",
+        "self._active_lock.release",
         "self._append_transition",
         "self._attach_review_locked",
         "self._authority",
@@ -13291,8 +13293,8 @@
         "worker.approve",
         "worker.review"
       ],
-      "call_site_count": 873,
-      "call_sites_sha256": "1f0d4e52ec81f1cb613f50ffd0d97ce87af65794701d141b27c797673cfcec17"
+      "call_site_count": 876,
+      "call_sites_sha256": "fe27f4c4b85ca0be33a4ad4b74cddb093615d2ea68a49c0369e82812de5082f5"
     },
     "tests/test_hybrid_patchset.py": {
       "path": "tests/test_hybrid_patchset.py",

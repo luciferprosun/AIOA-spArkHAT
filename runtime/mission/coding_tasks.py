@@ -1727,12 +1727,18 @@ class CoreCodingTasks:
             from runtime.meta_hackathon.native_authority import NativePhase
             lifecycle = self.native_access.foundation.lifecycle
             gate = getattr(self.journal.ledger.runner, 'execution_gate', None)
-            with gate.hold() if gate is not None else nullcontext(), self._active_lock:
-                with lifecycle.lock:
-                    require(lifecycle.phase is NativePhase.CAPACITY_ADMIN and lifecycle._fence is None
-                            and not lifecycle._handles and not self._active and not self._effects
-                            and self.native_access.foundation.spec.selected_coding, 'CODING_MODEL_RECOVERY_STATE')
-                return self._run(principal, Capability.COMMIT, reconcile_turn)
+            with gate.hold() if gate is not None else nullcontext():
+                # A concurrent status read may be invalidating admission through
+                # the same sequencer. It owns the controller lock in that path.
+                require(self._active_lock.acquire(blocking=False), 'CODING_MODEL_RECOVERY_BUSY')
+                try:
+                    with lifecycle.lock:
+                        require(lifecycle.phase is NativePhase.CAPACITY_ADMIN and lifecycle._fence is None
+                                and not lifecycle._handles and not self._active and not self._effects
+                                and self.native_access.foundation.spec.selected_coding, 'CODING_MODEL_RECOVERY_STATE')
+                    return self._run(principal, Capability.COMMIT, reconcile_turn)
+                finally:
+                    self._active_lock.release()
         if action in ('review_model', 'approve_model'):
             from runtime.meta_hackathon.selected_coding import SelectedCodingWorker
             approval = action == 'approve_model'

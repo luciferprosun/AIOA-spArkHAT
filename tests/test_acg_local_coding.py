@@ -560,6 +560,31 @@ class LocalCodingTests(unittest.TestCase):
         self.assertEqual(case.factory.calls, 0)
         self.assertEqual(access._originals, {})
 
+        import threading
+
+        from runtime.core_admission import Capability
+
+        locked, release = threading.Event(), threading.Event()
+
+        def concurrent_status():
+            with controller._active_lock:
+                locked.set()
+                release.wait(2)
+
+        holder = threading.Thread(target=concurrent_status)
+        holder.start()
+        try:
+            self.assertTrue(locked.wait(1))
+            with self.assertRaisesRegex(ValueError, "CODING_MODEL_RECOVERY_BUSY"):
+                controller.request(
+                    case.owner.core.local_operator(Capability.COMMIT),
+                    "reconcile_model",
+                    {"task_id": case.task.task_id, "attempt": 0},
+                )
+        finally:
+            release.set()
+            holder.join(3)
+
     def test_cold_readback_settles_only_signed_terminal_records_once(self):
         """Synthetic signed journal fixture. No worker transport or Git effect is invoked."""
         from types import SimpleNamespace
