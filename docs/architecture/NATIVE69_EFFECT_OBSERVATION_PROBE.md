@@ -40,9 +40,9 @@ The receipt separates:
    is absent beforehand and is a directory after creation.
 2. **Watcher observation:** original callback path spellings, ignore decisions,
    `ready`, events, errors, and the intended and actual monotonic observation
-   interval. Creation starts only after `ready`. Both arms retain the full
-   interval, including events that arrive before `mkdir` or the following stat
-   completes.
+   interval. Creation starts only after `ready`. Capture opens before `mkdir`
+   and stays open for the requested interval after the independent stat confirms
+   the directory. The receipt records both the overall and post-creation durations.
 3. **AIOA evaluator:** explicitly `UNIMPLEMENTED`. This harness does not invoke
    an AIOA evaluator for Chokidar transcripts. The harness's own classification
    is not an AIOA verdict or an authorization to settle a Native operation.

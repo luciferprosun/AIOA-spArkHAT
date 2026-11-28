@@ -96,6 +96,9 @@ jobs:
             --credit LuciferSun 2>&1 | Tee-Object -FilePath (Join-Path $outputDir 'console.log')
           $probeExit = $LASTEXITCODE
           exit $probeExit
+      - name: Verify the full observation window after a delayed mkdir
+        id: delayed_mkdir
+        run: node --test tests/diagnostics/qwen_watcher/regression.test.cjs
       - name: Record actual setup and capture outcomes
         if: always()
         shell: pwsh
@@ -105,6 +108,7 @@ jobs:
           INSTALL_OUTCOME: ${{ steps.install.outcome }}
           WINDOWS_METADATA_OUTCOME: ${{ steps.windows_metadata.outcome }}
           PROBE_OUTCOME: ${{ steps.probe.outcome }}
+          REGRESSION_OUTCOME: ${{ steps.delayed_mkdir.outcome }}
         run: |
           $outputDir = Join-Path $env:RUNNER_TEMP 'aioa-effect-observation'
           New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
@@ -114,6 +118,7 @@ jobs:
             install = $env:INSTALL_OUTCOME
             windows_metadata = $env:WINDOWS_METADATA_OUTCOME
             probe = $env:PROBE_OUTCOME
+            delayed_mkdir = $env:REGRESSION_OUTCOME
             qualification = 'Standalone watcher observations only; not Native qualification'
           } | ConvertTo-Json | Set-Content -Path (Join-Path $outputDir 'steps.json') -Encoding utf8
       - name: Preserve observations including setup blockers and unexpected traces

@@ -182,7 +182,7 @@ async function main() {
       io_timeout_ms: IO_TIMEOUT_MS, close_timeout_ms: CLOSE_TIMEOUT_MS,
       max_trace_records: MAX_TRACE_RECORDS, max_events_per_arm: MAX_EVENTS_PER_ARM,
       arm_order: ['raw', 'normalized'],
-      timing: 'Window starts immediately before mkdir; callbacks during mkdir and independent stat are retained',
+      timing: 'Capture starts before mkdir and includes a full interval after independent directory confirmation',
     },
     environment: {
       platform: process.platform, arch: process.arch, node: process.version,
@@ -386,16 +386,6 @@ async function main() {
         windowOpen = true;
         arm.window = { requested_ms: options.windowMs, started: stamp(), completed: false };
         emit('observation_window_start', { window: arm.window });
-        const windowDone = new Promise(resolve => {
-          windowTimer = setTimeout(() => {
-            windowOpen = false;
-            arm.window.ended = stamp();
-            arm.window.actual_elapsed_ms = Number((performance.now() - windowStart).toFixed(3));
-            arm.window.completed = true;
-            emit('observation_window_end', { window: arm.window });
-            resolve();
-          }, options.windowMs);
-        });
         arm.disk.mkdir = { started: stamp(), path: arm.child, successful: false };
         emit('mkdir_start', arm.disk.mkdir);
         await io(fsp.mkdir(arm.child), 'mkdir exact child');
@@ -406,6 +396,26 @@ async function main() {
         arm.disk.after_creation = { ...stamp(), path: arm.child, observer: 'independent_fs_stat', exists: true, stat: statInfo(independentStat) };
         emit('disk_after_creation', arm.disk.after_creation);
         if (!independentStat.isDirectory()) throw issue('CHILD_NOT_DIRECTORY', 'Independent fs.stat did not observe a directory at the exact child path');
+        const confirmedAt = performance.now();
+        arm.window.disk_confirmed = stamp();
+        emit('post_creation_window_start', { confirmed: arm.window.disk_confirmed });
+        const windowDone = new Promise(resolve => {
+          function finishWindow() {
+            const elapsed = performance.now() - confirmedAt;
+            if (elapsed < options.windowMs) {
+              windowTimer = setTimeout(finishWindow, Math.ceil(options.windowMs - elapsed));
+              return;
+            }
+            windowOpen = false;
+            arm.window.ended = stamp();
+            arm.window.actual_elapsed_ms = Number((performance.now() - windowStart).toFixed(3));
+            arm.window.post_creation_elapsed_ms = Number(elapsed.toFixed(3));
+            arm.window.completed = true;
+            emit('observation_window_end', { window: arm.window });
+            resolve();
+          }
+          windowTimer = setTimeout(finishWindow, options.windowMs);
+        });
         arm.filesystem.child_statfs = statfsInfo(await io(fsp.statfs(arm.child, { bigint: true }), 'statfs exact child'));
         emit('child_statfs', { path: arm.child, statfs: arm.filesystem.child_statfs });
         await guarded(windowDone);
