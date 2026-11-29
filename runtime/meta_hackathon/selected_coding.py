@@ -1,5 +1,6 @@
 """One operator-reviewed Nebius call per turn of the existing coding controller."""
 
+import sqlite3
 import threading
 import time
 from dataclasses import dataclass
@@ -363,15 +364,20 @@ class SelectedCodingWorker:
                 and (self.current is None or self.current.settled),
                 "CODING_MODEL_PREVIOUS_TURN_UNRESOLVED",
             )
-            context = CodingAdviceContext.from_observation(
-                task,
-                self.binding,
-                self.host.source_snapshot,
-                self.host.profile,
-                self.observation,
-                self.previous,
-                self.attempt,
-            )
+            try:
+                context = CodingAdviceContext.from_observation(
+                    task,
+                    self.binding,
+                    self.host.source_snapshot,
+                    self.host.profile,
+                    self.observation,
+                    self.previous,
+                    self.attempt,
+                )
+            except WorkerError:
+                raise
+            except (OSError, ValueError):
+                raise WorkerError("CODING_MODEL_CONTEXT_DENIED") from None
             instance = self.host.owner
             key = read_nebius_api_key()
             require(
@@ -396,7 +402,7 @@ class SelectedCodingWorker:
                 gate, _, suite = one_call_gate(
                     instance, call_id, "GO_CODING_MODEL_TURN", context.expires_at
                 )
-            except (LiveCallBlocked, OSError, ValueError):
+            except (LiveCallBlocked, OSError, ValueError, sqlite3.Error):
                 raise WorkerError("CODING_MODEL_LOCAL_EVIDENCE_REQUIRED") from None
             with self.host.authority(Capability.READ) as reader:
                 state = self.host.foundation.governor.inspect(reader)

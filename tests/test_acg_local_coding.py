@@ -218,6 +218,21 @@ class LocalCodingTests(unittest.TestCase):
                     attempt,
                 )
 
+    def test_oversized_context_is_a_definite_denial_before_sanitization(self):
+        from unittest.mock import patch
+
+        from runtime.mission.worker import WorkerError
+
+        _, observation = self.baseline()
+        source = b"# ordinary source comments\n" * 900
+        snapshot = replace(self.snapshot, files=(("src/count.py", source),))
+        with (patch("runtime.mission.coding_advice.sanitize_original_prompt") as sanitizer,
+              self.assertRaisesRegex(WorkerError, "^CODING_MODEL_CONTEXT_BOUND$")):
+            CodingAdviceContext.from_observation(
+                self.task, self.binding(), snapshot, self.recipe, observation, None, 0,
+            )
+        sanitizer.assert_not_called()
+
     def test_prompt_preserves_unicode_source_and_repair_text(self):
         _, observation = self.baseline()
         original = 'def twice(n):\n    return "e\u0301\u200d"\n'
@@ -597,6 +612,7 @@ class LocalCodingTests(unittest.TestCase):
             host.local_git_binding(self.task.task_id, 'a' * 64)
 
     def test_unreadable_billing_is_definite_before_provider_preparation(self):
+        import sqlite3
         from types import SimpleNamespace
         from unittest.mock import patch
 
@@ -624,11 +640,13 @@ class LocalCodingTests(unittest.TestCase):
 
         billing = {"account_evidence_sha256": "c" * 64, "input_nano_per_token": 60,
                    "output_nano_per_token": 240, "reviewed_at": self.now - 5}
-        with (patch("runtime.meta_hackathon.selected_coding.read_nebius_api_key", return_value="TEST_ONLY"),
-              patch("runtime.meta_hackathon.selected_coding._billing", return_value=billing),
-              patch("runtime.meta_hackathon.selected_coding.one_call_gate", side_effect=LiveCallBlocked("TEST_ONLY")),
-              self.assertRaisesRegex(WorkerError, "^CODING_MODEL_LOCAL_EVIDENCE_REQUIRED$")):
-            worker.start(self.task)
+        for error in (LiveCallBlocked("TEST_ONLY"), sqlite3.OperationalError("TEST_ONLY")):
+            with (self.subTest(error=type(error).__name__),
+                  patch("runtime.meta_hackathon.selected_coding.read_nebius_api_key", return_value="TEST_ONLY"),
+                  patch("runtime.meta_hackathon.selected_coding._billing", return_value=billing),
+                  patch("runtime.meta_hackathon.selected_coding.one_call_gate", side_effect=error),
+                  self.assertRaisesRegex(WorkerError, "^CODING_MODEL_LOCAL_EVIDENCE_REQUIRED$")):
+                worker.start(self.task)
         self.assertIsNone(worker.current)
 
     def test_exact_approval_and_test_transport_cannot_settle_a_live_turn(self):
