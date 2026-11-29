@@ -11,13 +11,18 @@ import json
 import re
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from runtime.core_admission import Capability
 from runtime.memory_patch.contracts.serialization import canonical_sha256
-from runtime.memory_patch.persistence.ports import RecordKind, StoredRecord
+from runtime.memory_patch.persistence.ports import (
+    LocalCoreRecordFactory,
+    RecordKind,
+    StoredRecord,
+    transaction_active,
+)
 from runtime.mission.warrant import require as core_require
 from runtime.mission.intent import CoreIntentJournal
 from runtime.mission.worker import (
@@ -363,6 +368,20 @@ class QualifiedModelWorker:
             "WORKER_WINDOW",
         )
 
+    @contextmanager
+    def _start_scope(self, task):
+        if self.scope != "LIVE" or self.coding_context is None:
+            yield
+            return
+        controller = self._live_host.coding_tasks
+        with self._call_scope(self.mailbox.session) as handle, controller._active_lock:
+            slot = controller._active.get(task.task_id)
+            require(slot is not None and not controller.closed
+                    and slot["native_handle"] is handle and slot["cancel"] is handle.cancel
+                    and slot["thread"] is threading.current_thread() and not handle.cancel.cancelled,
+                    "CODING_MODEL_START_FENCED")
+            yield
+
     def start(self, task):
         with self._lock:
             require(
@@ -379,12 +398,10 @@ class QualifiedModelWorker:
         journal, principal, warrant, reservation = self._bound
         if self.scope == "LIVE":
             self._qualified_host(journal, principal, warrant, reservation)
-        released = journal.start_paid_worker(
-            principal,
-            warrant,
-            self.operation(principal, warrant.lease_epoch),
-            reservation,
-        )
+        operation = self.operation(principal, warrant.lease_epoch)
+        # Use the controller's existing STOP lock through the durable START ACK.
+        with self._start_scope(task):
+            released = journal.start_paid_worker(principal, warrant, operation, reservation)
         if released["worker_step_now"] is not True:
             raise WorkerOutcomeUnknown()
         with self._lock:
@@ -420,6 +437,8 @@ class QualifiedModelWorker:
                 == hashlib.sha256(body).hexdigest(),
                 "WORKER_RELEASE_DENIED",
             )
+        def record_release(tx):
+            check(tx)
             if self.scope == "LIVE":
                 tx.insert(
                     StoredRecord(
@@ -431,7 +450,8 @@ class QualifiedModelWorker:
                     )
                 )
 
-        journal._run(principal, Capability.COMMIT, check)
+        selected_live = self.scope == "LIVE" and self.coding_context is not None
+        journal._run(principal, Capability.COMMIT, check if selected_live else record_release)
         params = dict(
             transport=self.connection,
             payload=body,
@@ -442,6 +462,21 @@ class QualifiedModelWorker:
         require_transport_authorization(
             auth, self.scope, provider_id="nebius", model_id=MODEL, **params
         )
+        if selected_live:
+            return self._post_scope(journal, principal, record_release)
+
+    @contextmanager
+    def _post_scope(self, journal, principal, record_release):
+        factory = journal.ledger.runner._factory
+        require(type(factory) is LocalCoreRecordFactory and factory.core is journal.ledger.core
+                and not transaction_active(), "CODING_MODEL_CORE_DISPATCH_REQUIRED")
+        # This is the existing serializer for kill/revoke transactions. Hold it
+        # through the bounded request write. The SQL transaction ends first.
+        with factory.lock:
+            self._check_time()
+            require(not self._token.cancelled, "CODING_MODEL_STOPPED")
+            journal._run(principal, Capability.COMMIT, record_release)
+            yield
 
     def _call_scope(self, session):
         if self.scope != "LIVE":

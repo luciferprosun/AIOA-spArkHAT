@@ -14,6 +14,7 @@ import socket
 import ssl
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from urllib.parse import urlsplit
 
@@ -334,12 +335,12 @@ def generate_http_exact(adapter, request: ExactRequest, cancel: CancellationToke
         check_call()
         if transport_socket is not None:
             transport_socket.settimeout(max(.001, call_deadline - time.monotonic()))
-        if before_send is not None:
-            before_send(body)
+        release_scope = before_send(body) if before_send is not None else None
+        with release_scope if release_scope is not None else nullcontext():
             check_call()
-        connection.request('POST', parsed.path.rstrip('/') + '/chat/completions', body,
-                           {'Authorization': 'Bearer ' + adapter.api_key,
-                            'Content-Type': 'application/json', 'Accept': 'application/json'})
+            connection.request('POST', parsed.path.rstrip('/') + '/chat/completions', body,
+                               {'Authorization': 'Bearer ' + adapter.api_key,
+                                'Content-Type': 'application/json', 'Accept': 'application/json'})
         check_call()
         response = connection.getresponse()
         http_status = response.status

@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from runtime.core_admission import Capability
-from runtime.memory_patch.audit import append_domain_event
+from runtime.memory_patch.audit import append_domain_event, decode_audit
 from runtime.memory_patch.contracts.serialization import (
     canonical_json_bytes,
     canonical_sha256,
@@ -574,12 +574,38 @@ class CoreRepositoryMaterializer:
         return final
 
 
+_VALIDATION_LABELS = {'aioa.trusted-validation.v1': 'TRUSTED_TEST_REPORT',
+                      'aioa.coding-source-test.v1': 'CODING_SOURCE_TEST',
+                      'aioa.trusted-render-validation.v1': 'TRUSTED_RENDER_REPORT'}
+
+
+def _validation_evidence_binding(row):
+    return OperationBinding.bind('validation-' + row.record_id, _VALIDATION_LABELS[row.payload['schema']],
+                                 {'record_digest': row.payload_digest})
+
+
+def read_validation_evidence(tx, row):
+    """Read an original validation record with its matching Core audit event."""
+    reason = 'VALIDATION_RECORD_INTEGRITY'
+    require(type(row) is StoredRecord and row.kind is RecordKind.OPERATION and row.revision == 1
+            and row.scope == tx.context.scope and row.payload.get('schema') in _VALIDATION_LABELS, reason)
+    row.verify()
+    data = json.loads(canonical_json_bytes(row.payload))
+    warrant = data.get('warrant') if data['schema'] == 'aioa.coding-source-test.v1' else data.get('warrant_digest')
+    require(row.record_id == canonical_sha256([data['schema'], warrant]), reason)
+    audit = tx.get(RecordKind.AUDIT, 'validation-audit-' + row.record_id)
+    require(audit is not None and audit.revision == 1, reason)
+    event = decode_audit(audit)
+    binding = _validation_evidence_binding(row)
+    require(event.event_type == binding.operation_kind and event.resource_type == 'memory_patch_domain'
+            and event.resource_id == row.record_id and event.state_before is None and event.state_after == data['status']
+            and event.content_hashes == {'content': row.payload_digest, 'operation': binding.payload_digest}, reason)
+    return data
+
+
 def _store_validation_evidence(journal, step, data, stored):
     """One canonical record/audit writer for Python and rendered observations."""
-    labels = {'aioa.trusted-validation.v1': 'TRUSTED_TEST_REPORT',
-              'aioa.coding-source-test.v1': 'CODING_SOURCE_TEST',
-              'aioa.trusted-render-validation.v1': 'TRUSTED_RENDER_REPORT'}
-    require(data.get('schema') in labels, 'VALIDATION_RECORD_SCHEMA')
+    require(data.get('schema') in _VALIDATION_LABELS, 'VALIDATION_RECORD_SCHEMA')
     require(type(step) is PreparedValidationStep and step.route.journal is journal, 'SECOND_CORE_DENIED')
     warrant = step.arguments['warrant']
     key = canonical_sha256([data['schema'], warrant.digest()])
@@ -593,8 +619,7 @@ def _store_validation_evidence(journal, step, data, stored):
             return
         row = StoredRecord(RecordKind.OPERATION, key, step.route.scope, 1, data)
         tx.insert(row)
-        binding = OperationBinding.bind('validation-' + key, labels[data['schema']],
-                                         {'record_digest': row.payload_digest})
+        binding = _validation_evidence_binding(row)
         append_domain_event(tx, binding, event_id='validation-audit-' + key,
                             proof_id='validation-proof-' + key, resource_id=key, before=None,
                             after=data['status'], content_digest=row.payload_digest,

@@ -8,8 +8,9 @@ from datetime import datetime
 from lab.archaioa.evidence import EvidenceRef
 from lab.archaioa.outcome import Applied
 from lab.archaioa.warrant import EffectWarrant
-from runtime.core_admission import Capability
+from runtime.core_admission import AdmissionError, Capability
 from runtime.memory_patch.contracts.serialization import canonical_sha256
+from runtime.memory_patch.errors import CommitOutcomeUnknown, MemoryPatchError
 from runtime.memory_patch.persistence.ports import RecordKind, StoredRecord
 from runtime.mission.coding_advice import (
     MODEL_TOOLS,
@@ -32,6 +33,7 @@ from runtime.mission.worker import WorkerError, WorkerOutcomeUnknown, WorkerResu
 from runtime.mobile_gateway import wire
 from runtime.mobile_gateway.service import plain
 from runtime.providers.config import read_nebius_api_key
+from runtime.providers.live_gate import LiveCallBlocked
 
 from .model_qualification import _billing, _warrant, one_call_gate
 
@@ -583,6 +585,12 @@ class SelectedCodingWorker:
                 turn.dispatched = True
                 try:
                     turn.worker.start(self.task)
+                except (CommitOutcomeUnknown, WorkerOutcomeUnknown):
+                    raise WorkerOutcomeUnknown() from None
+                except (AdmissionError, LiveCallBlocked, MemoryPatchError, WorkerError):
+                    turn.dispatched = False
+                    self.closed = True
+                    raise WorkerError("CODING_MODEL_START_DENIED") from None
                 except (ValueError, OSError, RuntimeError):
                     raise WorkerOutcomeUnknown() from None
         events = turn.worker.poll(session)

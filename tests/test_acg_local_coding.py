@@ -323,6 +323,224 @@ class LocalCodingTests(unittest.TestCase):
         self.assertEqual(case.task_state(), "QUEUED")
         self.assertEqual(case.factory.calls, 0)
 
+    def model_intake(self):
+        from test_nz13_coding_backend_binding import CodingBackendBindingTests
+
+        from runtime.mission.coding_tasks import CoreCodingTasks
+        from runtime.providers.coding_contracts import CodingBackendRegistry
+
+        case = CodingBackendBindingTests(
+            "test_exact_idempotence_preserves_record_revision_time_and_digest"
+        )
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        source, capsule = case.owner.source
+        profile = selected_profile(
+            {"source_sha": source, "capsule_digest": capsule}, "a" * 32, 1,
+            {"account_evidence_sha256": "c" * 64, "reviewed_at": self.now - 5,
+             "input_nano_per_token": 60, "output_nano_per_token": 240},
+        )
+        controller = CoreCodingTasks(
+            case.journal, case.capsules, coding_access=case.owner.foundation.access,
+            coding_backend_registry=CodingBackendRegistry((profile,)), run_factory=case.factory,
+            run_principal=case.owner_commit,
+        )
+        self.addCleanup(controller.close)
+        return case, controller, profile
+
+    def test_impossible_model_budget_is_denied_before_binding(self):
+        case, controller, profile = self.model_intake()
+        choice = case.choice(profile)
+        bounded = replace(case.task, task_id="bounded-model-task", max_output_tokens=256)
+        controller.request(case.owner_manage, "create_task", {"task": bounded.to_dict()})
+        for task, cost in ((case.task, MAX_COST_NANO), (bounded, MAX_COST_NANO - 1)):
+            with self.subTest(task=task.task_id), self.assertRaisesRegex(ValueError, "CODING_MODEL_BUDGET_DENIED"):
+                controller.bind_coding_backend(
+                    case.owner_manage, task.task_id, choice,
+                    case.policy(profile, task, max_total_cost_nano_usd=cost),
+                )
+            self.assertIsNone(controller.read_coding_backend(case.owner_read, task.task_id))
+        accepted = controller.bind_coding_backend(
+            case.owner_manage, bounded.task_id, choice,
+            case.policy(profile, bounded, max_total_cost_nano_usd=MAX_COST_NANO),
+        )
+        self.assertEqual(accepted, controller.read_coding_backend(case.owner_read, bounded.task_id))
+        self.assertEqual(case.factory.calls, 0)
+
+    def test_model_receipts_expose_original_signed_review_and_validated_counts(self):
+        from runtime.core_admission import Capability
+        from runtime.memory_patch.audit import append_domain_event
+        from runtime.memory_patch.persistence.idempotency import OperationBinding
+        from runtime.memory_patch.persistence.ports import RecordKind, StoredRecord
+        from runtime.mission.patch_capsule import KIND, ExecutionCapsule
+
+        case, controller, profile = self.model_intake()
+        task = replace(case.task, task_id="model-evidence-task", max_output_tokens=256)
+        controller.request(case.owner_manage, "create_task", {"task": task.to_dict()})
+        controller.bind_coding_backend(case.owner_manage, task.task_id, case.choice(profile),
+                                       case.policy(profile, task, max_total_cost_nano_usd=MAX_COST_NANO))
+        source = case.owner.foundation.spec.project_source
+        scope = case.journal.ledger.scope
+        warrants = tuple('sha256:' + char * 64 for char in '123')
+        receipts = tuple(char * 64 for char in '456')
+        stamp = int(time.time())
+        capsule = ExecutionCapsule(
+            task.task_id, task.run_id, task.workspace_id, task.repository_id, 'fixture-worker',
+            task.source_base_sha, source.base_tree_sha256, 'd' * 64, task.digest,
+            'e' * 64, 'f' * 64, 'a' * 64, canonical_sha256(scope), warrants, receipts,
+            stamp, stamp + 60, 'sha256:' + 'b' * 64, 'fixture-target',
+        )
+        receipt = {'schema': 'aioa.patch-review-receipt.v1', 'state': 'REVIEW_REQUIRED',
+                   'capsule': capsule.payload(), 'capsule_digest': capsule.digest, 'authority': 'NONE'}
+        signed = {'receipt': receipt, 'signature': case.owner.identity.sign(receipt),
+                  'signer_spki': case.owner.identity.spki}
+
+        def seed(tx):
+            def add(data, warrant, label):
+                key = canonical_sha256([data['schema'], warrant])
+                row = StoredRecord(RecordKind.OPERATION, key, scope, 1, data)
+                tx.insert(row)
+                binding = OperationBinding.bind('validation-' + key, label, {'record_digest': row.payload_digest})
+                append_domain_event(tx, binding, event_id='validation-audit-' + key, proof_id='validation-proof-' + key,
+                                    resource_id=key, before=None, after=data['status'], content_digest=row.payload_digest,
+                                    at=case.journal.ledger.clock())
+
+            baseline_warrant = 'sha256:' + '9' * 64
+            add({'schema': 'aioa.coding-source-test.v1', 'task_digest': task.digest, 'source_sha': task.source_base_sha,
+                 'status': 'FAIL', 'tests_run': 2, 'evidence': 'c' * 64, 'warrant': baseline_warrant},
+                baseline_warrant, 'CODING_SOURCE_TEST')
+            for index, (stage, warrant, evidence) in enumerate(zip(TEST_STAGES, warrants, receipts, strict=True), 1):
+                add({'schema': 'aioa.trusted-validation.v1', 'stage': stage, 'status': 'PASS', 'exit_code': 0,
+                     'warrant_digest': warrant, 'evidence_digest': evidence, 'profile_digest': capsule.test_profile_digest,
+                     'patchset_sha256': capsule.patchset_sha256, 'source_base_sha': task.source_base_sha, 'test_count': index},
+                    warrant, 'TRUSTED_TEST_REPORT')
+            tx.insert(StoredRecord(RecordKind.OPERATION, canonical_sha256([KIND, capsule.digest]), scope, 1, signed))
+
+        case.journal._run(case.owner_commit, Capability.COMMIT, seed)
+        controller.attach_review(case.owner_commit, task.task_id, capsule.digest)
+        view = controller.request(case.owner_read, "get_receipts", {"task_id": task.task_id})
+        self.assertEqual(view['patch_review'], signed)
+        self.assertEqual(view['baseline_test'], {'tests_run': 2, 'status': 'FAIL', 'evidence': 'c' * 64})
+        self.assertEqual([entry['tests_run'] for entry in view['validation_tests']], [1, 2, 3])
+        self.assertFalse(view['effects_registered'])
+
+    def test_plaintext_fixture_cli_has_no_native_model_action(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+
+        from runtime.mission.coding_tasks import run_coding_http_cli
+
+        with patch("runtime.mission.coding_tasks.coding_http_request", return_value={}) as transport:
+            with redirect_stdout(StringIO()):
+                status = run_coding_http_cli([
+                    "review_model", "--payload", '{"task_id":"model-task"}',
+                    "--connection-file", str(self.root / "connection.json"),
+                ])
+        self.assertEqual(status, 5)
+        transport.assert_not_called()
+
+    def test_definite_model_start_denial_has_no_retry_or_unknown_outcome(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from runtime.mission.worker import WorkerError
+
+        host = SimpleNamespace(foundation=SimpleNamespace(lifecycle=SimpleNamespace(require_execution=lambda: None)))
+        worker = SelectedCodingWorker(host, self.task, self.binding(), CancellationToken())
+        session = object()
+        start = Mock(side_effect=WorkerError("WORKER_START_DENIED"))
+        worker.current = SimpleNamespace(
+            worker=SimpleNamespace(start=start, mailbox=SimpleNamespace(session=session)),
+            review={"expires_at": self.now + 60}, approved=True, dispatched=False,
+        )
+        with self.assertRaisesRegex(WorkerError, "^CODING_MODEL_START_DENIED$"):
+            worker.poll(session)
+        self.assertFalse(worker.current.dispatched)
+        with self.assertRaisesRegex(WorkerError, "STOPPED"):
+            worker.poll(session)
+        start.assert_called_once_with(self.task)
+
+    def test_transport_holds_post_guard_only_during_send(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        from runtime.providers.exact import ExactCallError, ExactRequest, generate_http_exact
+        from runtime.providers.messages import ChatMessage
+
+        order = []
+
+        @contextmanager
+        def release_guard(_body):
+            order.append("enter")
+            try:
+                yield
+            finally:
+                order.append("exit")
+
+        def read_response():
+            order.append("response")
+            raise OSError("test response unavailable")
+
+        connection = Mock(sock=None)
+        connection.request.side_effect = lambda *args: order.append("write")
+        connection.getresponse.side_effect = read_response
+        transport = SimpleNamespace(provider="nebius", model=self.profile.to_dict()["model_id"],
+                                    base_url="http://127.0.0.1:8765/v1", api_key="TEST_ONLY")
+        request = ExactRequest(transport.provider, transport.model, (ChatMessage("user", "test"),),
+                               16, transport_scope="TEST")
+        with (patch("runtime.providers.exact.http.client.HTTPConnection", return_value=connection),
+              self.assertRaisesRegex(ExactCallError, "TRANSPORT_ERROR")):
+            generate_http_exact(transport, request, CancellationToken(), time.monotonic() + 5,
+                                fixture=True, before_send=release_guard)
+        self.assertEqual(order, ["enter", "write", "exit", "response"])
+
+    def test_paid_start_requires_the_original_uncancelled_controller_slot(self):
+        import threading
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from runtime.mission.worker import WorkerError
+
+        for stopped in (False, True):
+            with self.subTest(stopped=stopped):
+                cancel = CancellationToken()
+                handle = SimpleNamespace(cancel=cancel)
+                controller = SimpleNamespace(_active_lock=threading.RLock(), closed=False,
+                    _active={self.task.task_id: {'native_handle': handle, 'cancel': cancel,
+                                               'thread': threading.current_thread()}})
+                session = object()
+                journal = Mock()
+
+                def acknowledge(*args):
+                    self.assertTrue(controller._active_lock._is_owned())
+                    return {'worker_step_now': True}
+
+                journal.start_paid_worker.side_effect = acknowledge
+                worker = QualifiedModelWorker.__new__(QualifiedModelWorker)
+                worker._lock = threading.RLock()
+                worker._started = worker._closed = worker._released = False
+                worker._bound = (journal, object(), SimpleNamespace(lease_epoch=1), object())
+                worker._live_host = SimpleNamespace(coding_tasks=controller)
+                worker.scope = 'LIVE'
+                worker.coding_context = object()
+                worker.mailbox = SimpleNamespace(task=self.task, session=session)
+                worker._check_time = Mock()
+                worker._qualified_host = Mock()
+                worker._call_scope = lambda value: nullcontext(handle)
+                worker.gate = Mock()
+                worker.operation = Mock(return_value={})
+                if stopped:
+                    cancel.cancel()
+                    with self.assertRaisesRegex(WorkerError, '^CODING_MODEL_START_FENCED$'):
+                        worker.start(self.task)
+                    journal.start_paid_worker.assert_not_called()
+                else:
+                    self.assertIs(worker.start(self.task), session)
+                    journal.start_paid_worker.assert_called_once()
+
     def test_selected_model_cannot_prepare_a_git_effect_even_with_a_port(self):
         from types import SimpleNamespace
 

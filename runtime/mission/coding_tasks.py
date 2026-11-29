@@ -27,7 +27,7 @@ from runtime.mission.intent import CoreIntentJournal
 from runtime.mission.patch_capsule import KIND as CAPSULE_KIND
 from runtime.mission.patch_capsule import CorePatchCapsules
 from runtime.mission.warrant import WarrantError, require
-from runtime.mission.worker import Task
+from runtime.mission.worker import Task, WorkerError
 from runtime.mobile_gateway.wire import verify
 from runtime.providers.coding_contracts import (
     CodingBackendBindingV1,
@@ -174,6 +174,15 @@ def _loop_audit_binding(row):
         "coding-loop-" + row.record_id, "CODING_LOOP_RECEIPT",
         {"record_digest": row.payload_digest},
     )
+
+
+def _require_selected_policy_fit(task, selection, policy, now):
+    from runtime.mission.coding_advice import require_selected_policy_fit
+
+    try:
+        require_selected_policy_fit(task, selection, policy, now=now)
+    except WorkerError as error:
+        raise WarrantError(str(error)) from None
 
 
 def _read_loop_result(tx, row, task):
@@ -509,6 +518,8 @@ class CoreCodingTasks:
                         and policy["expires_at"] <= capture.tls_expires
                         and policy["expires_at"] <= now + (capture.auth_deadline - monotonic_now),
                         "CODING_BACKEND_POLICY_EXPIRED")
+                if selection["backend"] == "NEBIUS":
+                    _require_selected_policy_fit(task, selection, policy, now)
                 row = tx.get(RecordKind.OPERATION, "coding-backend-" + task.digest)
                 if row is not None:
                     retained = decode_coding_backend_binding_row(row, task, self.scope)
@@ -567,9 +578,7 @@ class CoreCodingTasks:
                     and type(self.run_factory) is MethodType and self.run_factory.__func__ is NativeCodingHost.run_factory
                     and self.run_factory.__self__ is access.foundation.owner._native_coding
                     and access.foundation.owner.coding_tasks is self, 'CODING_MODEL_WORKER_NOT_READY')
-            policy = binding['run_policy']
-            require(policy['issued_at'] <= self.clock() < policy['expires_at'] <= task.deadline_at,
-                    'CODING_MODEL_POLICY_EXPIRED')
+            _require_selected_policy_fit(task, binding['selection'], binding['run_policy'], self.clock())
             require(binding['selected_by_session_digest'] == canonical_sha256(self.journal.ledger.core._session)
                     and binding['selection']['model_id'] in self.journal.ledger.core._assignment.model_binding_ids,
                     'CODING_MODEL_SESSION_CHANGED')
@@ -959,10 +968,18 @@ class CoreCodingTasks:
                         if result.status in ("DENIED", "CANCELLED", "UNKNOWN")
                         else "FAILED"
                     )
-        except (ValueError, RepairBoundaryError):
-            # A partial materialization can have an UNKNOWN Core intent. Do
-            # not turn cleanup failure into a clean cancellation receipt.
-            terminal = "UNKNOWN"
+        except (ValueError, RepairBoundaryError) as error:
+            if (active["producer"] is None and self.coding_access is not None
+                    and self.coding_access.foundation.spec.selected_coding
+                    and isinstance(error, (WarrantError, WorkerError))
+                    and str(error) in ("CODING_MODEL_POLICY_EXPIRED", "CODING_MODEL_BUDGET_DENIED",
+                                       "CODING_MODEL_SESSION_CHANGED", "CODING_MODEL_WORKER_NOT_READY")):
+                # Preflight may expire between the RUNNING ACK and thread scheduling.
+                # The final history check still governs any unresolved effect.
+                terminal = "CANCELLED" if active["cancel"].cancelled else "FAILED"
+            else:
+                # A partial materialization can have an UNKNOWN Core intent.
+                terminal = "UNKNOWN"
         finally:
             if terminal is not None:
                 try:
@@ -1829,6 +1846,7 @@ class CoreCodingTasks:
                             from runtime.meta_hackathon.selected_coding import retained_model_turn
                             result["model_turns"] = [view for attempt in range(min(3, body["run_policy"]["max_model_calls"]))
                                 if (view := retained_model_turn(tx, self.journal, self.capsules.identity, task, binding, attempt)) is not None]
+                            result.update(self._selected_validation_receipts(tx, task, result["capsule_digest"]))
                     row = tx.get(
                         RecordKind.OPERATION,
                         canonical_sha256([LOOP_KIND, task.digest]),
@@ -1896,6 +1914,43 @@ class CoreCodingTasks:
             return self._view(data)
 
         return self._run(principal, purpose, cancel)
+
+    def _selected_validation_receipts(self, tx, task, capsule_digest):
+        from runtime.mission.repair import TEST_STAGES
+        from runtime.mission.repair_validation import read_validation_evidence
+
+        reason = 'CODING_MODEL_VALIDATION_INTEGRITY'
+        source_rows = [row for row in self._complete_history(tx)
+                       if row.payload.get('schema') == 'aioa.coding-source-test.v1'
+                       and row.payload.get('task_digest') == task.digest]
+        require(len(source_rows) <= 1, reason)
+        result = {}
+        if source_rows:
+            baseline = read_validation_evidence(tx, source_rows[0])
+            require(baseline['source_sha'] == task.source_base_sha and baseline['status'] in ('PASS', 'FAIL')
+                    and type(baseline['tests_run']) is int and 1 <= baseline['tests_run'] <= 256, reason)
+            result['baseline_test'] = {key: baseline[key] for key in ('status', 'tests_run', 'evidence')}
+        if capsule_digest is None:
+            return result
+        row = tx.get(RecordKind.OPERATION, canonical_sha256([CAPSULE_KIND, capsule_digest]))
+        require(row is not None, reason)
+        capsule = self.capsules._decode(row)
+        require(capsule.digest == capsule_digest and capsule.task_digest == task.digest, reason)
+        result['patch_review'] = json.loads(canonical_json_bytes(row.payload))
+        checks = []
+        for stage, warrant, evidence in zip(TEST_STAGES, capsule.validation_warrants,
+                                            capsule.validation_receipts, strict=True):
+            key = canonical_sha256(['aioa.trusted-validation.v1', warrant])
+            validation = read_validation_evidence(tx, tx.get(RecordKind.OPERATION, key))
+            require(validation['stage'] == stage and validation['status'] == 'PASS'
+                    and validation['exit_code'] == 0 and validation['evidence_digest'] == evidence
+                    and validation['profile_digest'] == capsule.test_profile_digest
+                    and validation['patchset_sha256'] == capsule.patchset_sha256
+                    and validation['source_base_sha'] == task.source_base_sha
+                    and type(validation['test_count']) is int and 1 <= validation['test_count'] <= 256, reason)
+            checks.append({'stage': stage, 'status': 'PASS', 'tests_run': validation['test_count'], 'evidence': evidence})
+        result['validation_tests'] = checks
+        return result
 
     def attach_review(self, principal, task_id, capsule_digest):
         with self._active_lock:
@@ -2053,7 +2108,6 @@ def coding_http_request(connection_file, action, payload):
         "read_status": "tasks",
         "get_receipts": "receipts",
         "review_effect": "review",
-        "review_model": "model-review",
     }
     headers = {
         "X-AIOA-Session-Token": config["csrf_token"],
@@ -2098,10 +2152,6 @@ def run_coding_http_cli(argv):
         "action",
         choices=(
             "create_task",
-            "bind_backend",
-            "review_model",
-            "approve_model",
-            "reconcile_model",
             "read_status",
             "get_receipts",
             "cancel",

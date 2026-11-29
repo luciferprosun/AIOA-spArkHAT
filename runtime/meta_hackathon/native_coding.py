@@ -344,7 +344,11 @@ class NativeCodingHost:
                 'failures':failures, 'tests_run':len(dict(self.profile.stages)['FAST_TESTS']),
                 'evidence':hashlib.sha256(raw).hexdigest(), 'warrant':warrant}
         _store_validation_evidence(journal, step, data, stored)
-        require(status == 'FAIL' and not cancel.cancelled, 'CODING_RED_BASELINE_REQUIRED')
+        if status != 'FAIL' or cancel.cancelled:
+            from runtime.mission.worker import WorkerError
+
+            reason = 'CODING_MODEL_STOPPED' if cancel.cancelled else 'CODING_RED_BASELINE_REQUIRED'
+            raise WorkerError(reason)
         return observed_failure(task, self.profile, 'FAST_TESTS', failures, data['evidence'], warrant)
 
     def require_model_call(self, worker, warrant, reservation):

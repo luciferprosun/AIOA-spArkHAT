@@ -95,8 +95,6 @@ def selected_policy(task, binding, *, now):
     )
     body = binding.to_dict()
     profile, policy = body["selection"], body["run_policy"]
-    limits, price = profile["limits"], profile["pricing_evidence"]
-    calls = policy["max_model_calls"]
     require(
         body["task_digest"] == task.digest
         and profile["backend"] == "NEBIUS"
@@ -107,6 +105,16 @@ def selected_policy(task, binding, *, now):
         == hashlib.sha256(Path(qualified_worker.__file__).read_bytes()).hexdigest(),
         "CODING_MODEL_WORKER_NOT_READY",
     )
+    require_selected_policy_fit(task, profile, policy, now=now)
+    return profile, policy
+
+
+def require_selected_policy_fit(task, profile, policy, *, now):
+    """Pure admission checks shared by task binding, launch and worker preparation."""
+    from runtime.mission.qualified_worker import MAX_COST_NANO
+
+    limits, price = profile["limits"], profile["pricing_evidence"]
+    calls = policy["max_model_calls"]
     require(
         policy["issued_at"] <= now < policy["expires_at"] <= task.deadline_at
         and datetime.fromisoformat(price["checked_at_utc"]).timestamp()
@@ -121,12 +129,11 @@ def selected_policy(task, binding, *, now):
         and limits["max_input_units"] <= 2048
         and limits["max_response_bytes"] <= 16384
         and policy["max_total_input_units"] >= calls * limits["max_input_units"]
-        and policy["max_total_cost_nano_usd"] >= calls * qualified_worker.MAX_COST_NANO
+        and policy["max_total_cost_nano_usd"] >= calls * MAX_COST_NANO
         and policy["model_risk_units"] >= calls
         and price["fixed_nano_usd"] == 0,
         "CODING_MODEL_BUDGET_DENIED",
     )
-    return profile, policy
 
 
 @dataclass(frozen=True, slots=True)
