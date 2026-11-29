@@ -643,16 +643,20 @@ class LocalCodingTests(unittest.TestCase):
         body = json.dumps({"id": "stop-fixture", "model": model,
             "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}],
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}).encode()
-        for framing in ("complete", "partial", "unframed", "partial-chunked"):
+        for framing in ("complete", "partial", "unframed", "partial-chunked", "short-length"):
             with self.subTest(framing=framing):
                 cancel = CancellationToken()
                 response = Mock(chunked=framing == "partial-chunked", chunk_left=0, status=200)
-                response.getheader.return_value = None if framing in ("unframed", "partial-chunked") else str(len(body))
+                headers = {"Transfer-Encoding": "chunked"} if framing == "partial-chunked" else (
+                    {} if framing == "unframed" else {"Content-Length": str(len(body))}
+                )
+                response.getheader.side_effect = headers.get
                 response.isclosed.side_effect = [False, framing != "partial"]
 
                 def read(_size):
-                    cancel.cancel()
-                    return body[:-1] if framing == "partial" else body
+                    if framing != "short-length":
+                        cancel.cancel()
+                    return body[:-1] if framing in ("partial", "short-length") else body
 
                 response.read1.side_effect = read
                 socket = Mock(sock=None)
@@ -663,10 +667,81 @@ class LocalCodingTests(unittest.TestCase):
                                                      fixture=True, begin_post=lambda: None)
                         self.assertEqual((result.request_id, result.usage["total_tokens"]), ("stop-fixture", 2))
                     else:
-                        with self.assertRaisesRegex(ExactCallError, "^CANCELLED$"):
+                        expected = "INCOMPLETE_HTTP_BODY" if framing == "short-length" else "CANCELLED"
+                        with self.assertRaisesRegex(ExactCallError, f"^{expected}$"):
                             generate_http_exact(transport, request, cancel, time.monotonic() + 5,
                                                 fixture=True, begin_post=lambda: None)
                 socket.request.assert_called_once()
+
+    def test_paid_transport_reads_complete_chunked_trailers_with_the_http_parser(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from runtime.providers.exact import ExactRequest, _SettlementHTTPResponse, generate_http_exact
+        from runtime.providers.messages import ChatMessage
+
+        model = self.profile.to_dict()["model_id"]
+        body = json.dumps({"id": "framed-fixture", "model": model,
+            "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}).encode()
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Trailer", "X-Fixture")
+                self.end_headers()
+                self.wfile.write(f"{len(body):x}\r\n".encode() + body + b"\r\n")
+                self.wfile.write(b"0\r\nX-Fixture: complete\r\n\r\n")
+
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                transport = SimpleNamespace(provider="nebius", model=model,
+                    base_url=f"http://127.0.0.1:{server.server_port}/v1", api_key="fixture")
+                request = ExactRequest("nebius", model, (ChatMessage("user", "fixture"),),
+                                       16, transport_scope="TEST")
+                close_response = _SettlementHTTPResponse._close_conn
+                for stop in (False, True):
+                    with self.subTest(stop_after_trailers=stop):
+                        cancel = CancellationToken()
+
+                        def close_after_verified_trailers(response):
+                            if stop and response.trailers_complete and not cancel.cancelled:
+                                cancel.cancel()
+                                self.assertIsNone(response.fp)
+                            close_response(response)
+
+                        with patch.object(_SettlementHTTPResponse, "_close_conn", close_after_verified_trailers):
+                            result = generate_http_exact(transport, request, cancel, time.monotonic() + 5,
+                                                         fixture=True, begin_post=lambda: None)
+                        self.assertEqual(cancel.cancelled, stop)
+                        self.assertEqual((result.request_id, result.usage["total_tokens"]), ("framed-fixture", 2))
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_settlement_trailer_reader_requires_a_crlf_terminator(self):
+        from io import BytesIO
+        from types import SimpleNamespace
+
+        from runtime.providers.exact import ExactCallError, _SettlementHTTPResponse
+
+        for data in (b"", b"\n", b"\r"):
+            with self.subTest(data=data):
+                response = SimpleNamespace(fp=BytesIO(data), trailers_complete=False)
+                with self.assertRaisesRegex(ExactCallError, "^INCOMPLETE_HTTP_TRAILERS$"):
+                    _SettlementHTTPResponse._read_and_discard_trailer(response)
+                self.assertFalse(response.trailers_complete)
 
     def test_paid_start_requires_the_original_uncancelled_controller_slot(self):
         import threading

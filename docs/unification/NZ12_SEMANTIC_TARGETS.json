@@ -10165,8 +10165,8 @@
     },
     "runtime/webapp.py": {
       "path": "runtime/webapp.py",
-      "git_blob": "67c88e215c12ae61d332fceddce8b2d5894adb0c",
-      "sha256": "c9bd91d81ed4dccb541e00ff65936e19b4939a24d8f71c137f5adf5e6f1020c6",
+      "git_blob": "2fb55605d52ecbb1de275c9e9176a9d278ab35c9",
+      "sha256": "40f5aeb2954552ea9154f57dd549564083af417930184e7c26a6b36e54733f48",
       "definitions": [
         {
           "name": "WebRuntimeService",
@@ -10186,35 +10186,35 @@
         },
         {
           "name": "make_mobile_operator_server",
-          "line": 1315
+          "line": 1316
         },
         {
           "name": "mobile_operator_client",
-          "line": 1374
+          "line": 1375
         },
         {
           "name": "make_server",
-          "line": 1399
+          "line": 1400
         },
         {
           "name": "_launch_mobile_console",
-          "line": 1447
+          "line": 1448
         },
         {
           "name": "_open_mobile_console",
-          "line": 1453
+          "line": 1454
         },
         {
           "name": "_parser",
-          "line": 1462
+          "line": 1463
         },
         {
           "name": "_launch_bounded",
-          "line": 1492
+          "line": 1493
         },
         {
           "name": "main",
-          "line": 1524
+          "line": 1525
         },
         {
           "name": "__init__",
@@ -10354,63 +10354,63 @@
         },
         {
           "name": "_handle_mobile_operator",
-          "line": 1066
+          "line": 1067
         },
         {
           "name": "_handle_mobile",
-          "line": 1102
+          "line": 1103
         },
         {
           "name": "_check_local_request",
-          "line": 1145
+          "line": 1146
         },
         {
           "name": "_check_native_coding_auth",
-          "line": 1183
+          "line": 1184
         },
         {
           "name": "_check_console_cookie",
-          "line": 1211
+          "line": 1212
         },
         {
           "name": "_check_token",
-          "line": 1225
+          "line": 1226
         },
         {
           "name": "_write_cpl_error",
-          "line": 1232
+          "line": 1233
         },
         {
           "name": "log_message",
-          "line": 1239
+          "line": 1240
         },
         {
           "name": "_read_json_body",
-          "line": 1243
-        },
-        {
-          "name": "_write_json",
-          "line": 1290
-        },
-        {
-          "name": "Handler",
-          "line": 1332
-        },
-        {
-          "name": "Server",
-          "line": 1369
-        },
-        {
-          "name": "write_json",
           "line": 1244
         },
         {
-          "name": "handle",
+          "name": "_write_json",
+          "line": 1291
+        },
+        {
+          "name": "Handler",
           "line": 1333
         },
         {
+          "name": "Server",
+          "line": 1370
+        },
+        {
+          "name": "write_json",
+          "line": 1245
+        },
+        {
+          "name": "handle",
+          "line": 1334
+        },
+        {
           "name": "invalidate",
-          "line": 1356
+          "line": 1357
         }
       ],
       "symbolic_callees": [
@@ -10705,7 +10705,7 @@
         "write_json"
       ],
       "call_site_count": 904,
-      "call_sites_sha256": "337886c2f6b130547828d0e9c66c46385a5eeed55fcdac1685b8c43ff16b568d"
+      "call_sites_sha256": "205b52ae194e55988091a596284da185e1de31711a51a33464998efdb0a1c6d2"
     },
     "runtime/mission/patch_capsule.py": {
       "path": "runtime/mission/patch_capsule.py",

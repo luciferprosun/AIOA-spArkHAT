@@ -1052,14 +1052,15 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                     service.meta_owner.operator_principal()
                     service.meta_owner.public_settings()
                     body=(WEB_DIR/'index.html').read_bytes()
-                    service._mobile_console_cookie=secrets.token_urlsafe(32)
+                    console_cookie=secrets.token_urlsafe(32)
+                    service._mobile_console_cookie=console_cookie
                     service._mobile_console_uid=pending[2]
         except (ValueError, RepairBoundaryError):
             self._write_json(403,{'ok':False,'error':'LOCAL_OPERATOR_REQUIRED','automatic_retry':False});return
         self.send_response(200)
         self.send_header('Content-Type','text/html; charset=utf-8')
         self.send_header('Content-Length',str(len(body)))
-        self.send_header('Set-Cookie','__Host-aioa-console='+service._mobile_console_cookie+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600')
+        self.send_header('Set-Cookie','__Host-aioa-console='+console_cookie+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600')
         self.end_headers()
         self.wfile.write(body)
 

@@ -344,6 +344,23 @@ class DeviceConsoleTests(unittest.TestCase):
         self.assertEqual(403,code);self.assertNotIn(service.csrf_token.encode(),raw)
         with self.assertRaises(wire.MobileError):service.mobile_operator_request({'op':'pairing_list'})
 
+    def test_each_console_delivery_sets_its_current_session_cookie(self):
+        from http.cookies import SimpleCookie
+
+        service = self.service()
+        request = self.tls(service)
+        control = self.console_socket(service)
+        issued = []
+        for _ in range(2):
+            grant = control({"op": "console"})["data"]
+            self.assertEqual(200, self.redeem(request, grant)[0])
+            cookie = SimpleCookie(request.response_headers["Set-Cookie"])["__Host-aioa-console"]
+            self.assertTrue(cookie["secure"])
+            self.assertTrue(cookie["httponly"])
+            self.assertEqual(cookie.value, service._mobile_console_cookie)
+            issued.append(cookie.value)
+        self.assertNotEqual(*issued)
+
     def test_delivery_expiry_and_lost_response_never_reissue_credential(self):
         service=self.service();request=self.tls(service);control=self.console_socket(service)
         with patch('time.monotonic',return_value=100):grant=control({'op':'console'})['data']
