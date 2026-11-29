@@ -357,14 +357,14 @@ class NebiusLiveProbeTests(unittest.TestCase):
         secret = "test-key-not-a-real-secret"
         output = StringIO()
         with patch.dict(os.environ, {}, clear=True), \
-             patch.object(nebius_live_probe, "load_api_environment",
-                          side_effect=lambda: os.environ.__setitem__("NEBIUS_API_KEY", secret)) as load, \
+             patch.object(nebius_live_probe, "load_api_environment"), \
+             patch.object(nebius_live_probe, "read_nebius_api_key", return_value=secret) as read_key, \
              patch.object(sys, "argv", ["nebius_live_probe"]), \
              patch("sys.stdout", output):
             # No network authorization means the probe exits before transport.
             code = nebius_live_probe.main()
         self.assertEqual(code, 2)
-        load.assert_called_once_with()
+        read_key.assert_called_once_with()
         self.assertNotIn(secret, output.getvalue())
 
 

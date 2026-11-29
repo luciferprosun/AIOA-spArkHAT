@@ -15,7 +15,7 @@ from runtime.mission.contracts import MissionContext, MissionError
 from runtime.mission.lite_contracts import parse_lite_profile
 from runtime.mission.lite_runtime import FileObservationProbe, LiteBindings
 from runtime.providers.nvidia import NvidiaProvider, ProviderError
-from runtime.providers.config import load_api_environment
+from runtime.providers.config import load_api_environment, read_nebius_api_key
 from runtime.providers.nebius_routing import (
     RoutingError,
     create_lite_nebius_provider,
@@ -56,6 +56,7 @@ def run_lite_cli(argv, *, runtime_factory):
                     escalation_condition=profile.escalation_condition,
                     budget=profile.budget, catalog_receipt=receipt,
                     cost_quotes=quotes, usd_ceiling=ceiling,
+                    secret_supplier=read_nebius_api_key,
                 )
             except (RoutingError, ProviderError) as error:
                 raise MissionError(error.code) from None
@@ -75,7 +76,8 @@ def run_lite_cli(argv, *, runtime_factory):
         else:
             runtime = runtime_factory(lite_profile=profile, mission_context=context, inspection_only=True)
             result = runtime.lite_status()
-            result.update(key_source="ENV", key_present=provider.key_present())
+            key_source = "PROVIDER_CONFIG" if profile.provider_id == "nebius" else "ENV"
+            result.update(key_source=key_source, key_present=provider.key_present())
             if args.operation == "status":
                 identity = canonical_sha256({"owner": profile.owner_scope, "watch": profile.watch_id})
                 path = state_root / (identity + ".sqlite3")

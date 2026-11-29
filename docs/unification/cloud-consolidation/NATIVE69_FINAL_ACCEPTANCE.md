@@ -22,3 +22,15 @@ Uchwyt po rozpoczęciu operacji mógł dotrzeć do uzgadniania również wtedy, 
 Core sprawdza już nieaktualną epokę przed wejściem do weryfikatora i zachowuje ponowną kontrolę przy zapisie rozliczenia. Regresja rozdziela te dwa przypadki, zachowując UNKNOWN bez odtworzenia skutku.
 
 Właściciel ograniczył wymóg recenzji Natalii w zakresie dopuszczonym przez ochronę repozytorium. Trzech niezależnych agentów sprawdziło ACK Native, epoki i autoryzację oraz CI i pochodzenie. Scalone zabezpieczenie obejmuje uzgadnianie w tej samej instancji. Pełna ścieżka pozostaje `BLOCKED_HOST / BLOCKED_SECURITY_REVIEW`, a historia `UNKNOWN / HELD` z zakazem replay. [Zakres recenzji i wyłączenia](https://github.com/luciferprosun/AIOA-spArkHAT/pull/63)
+
+## Kwarantanna i punkt wznowienia
+
+`PRODUCTION_NATIVE = DISABLED` · `HISTORICAL_NATIVE69 = UNKNOWN / HELD` · `S1 = NOT_QUALIFIED` · `S2 = NOT_QUALIFIED` · `NO REPLAY`.
+
+Core odmawia przygotowania efektu Git na domyślnej kompozycji bez portu kwalifikacyjnego. Plik kompozycji, żądanie klienta i odczyt po restarcie nie dostarczają takiego portu. Nadal obowiązują bramki Core dla oddzielnych ścieżek odczytu, propozycji i fixture. Historyczne intenty, rezerwacje i dowody są objęte [wyjątkiem historycznym](NATIVE69_HISTORICAL_EXCEPTION.md).
+
+| Zakres | Przypięte źródło | Bramka wznowienia |
+| --- | --- | --- |
+| S1 | [PR #84](https://github.com/luciferprosun/AIOA-spArkHAT/pull/84) `436070d39893e20a1e3462aca9bff5de4c8b7d23` | Niezależny receipt dla Noble, aktywne `seat0`, odrębne UID Core, brokera i weryfikatora. Zmierzyć publikację i rozliczenie przed i po STOP, po utracie ACK oraz po zimnym odczycie. Potwierdzić brak ponowienia. |
+| S2 | [PR #86](https://github.com/luciferprosun/AIOA-spArkHAT/pull/86) `7e5a3ef0858b0c5238a696d1a2051a6503a0c590` | Osobna VM i niezależnie dopuszczony trwały wolumin oraz fencing poza domeną rollbacku. Kwalifikacja C1–C4, w tym C3 i C4a/C4b przy realnej utracie zasilania i sukcesji. |
+| Integracja Cloud | `0e15a03098cb14b2fbe2f7222be5f27b80d644cb` · drzewo `d8c8ddebf7bc7dcec2ea32266b8dc09337e931b5` | `TRANSFER_PENDING`. Oryginalny kit SHA-256 `0426027fab97706d15f889cc5eec64dd6a5dbd878f9e32fbb5b3f5c01e317a32`. Zweryfikować pakiet i uzgodnić ustalenia Cloud o STOP, egress i trwałości przed ponownym odbiorem zamrożonego zakresu. |

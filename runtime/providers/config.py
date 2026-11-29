@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -63,6 +64,15 @@ API_FILE_CANDIDATES = [
     Path.home() / ".config" / "grok" / "api.env",
     Path.home() / ".config" / "deepseek" / "api.env",
 ]
+API_FILE_SETTINGS = {
+    "nebius": frozenset({"NEBIUS_MODEL", "NEBIUS_BASE_URL"}),
+    "openrouter": frozenset({"OPENROUTER_API_KEY"}),
+    "gemini": frozenset({"GEMINI_API_KEY"}),
+    "xai": frozenset({"XAI_API_KEY", "XAI_BASE_URL"}),
+    "grok": frozenset({"XAI_API_KEY", "XAI_BASE_URL"}),
+    "deepseek": frozenset({"DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL"}),
+}
+MAX_API_FILE_BYTES = 16_384
 
 REMOVED_PROVIDERS = {"openai", "huggingface", "gemma-hf"}
 
@@ -78,26 +88,59 @@ class ProviderConfig:
         return f"{self.name}/{self.model}"
 
 
+def _api_file_provider(path: Path) -> str:
+    return path.parent.name if path.name == "api.env" else path.stem
+
+
+def _read_api_file(path: Path, allowed: frozenset[str]) -> dict[str, str]:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_nlink != 1 or info.st_mode & 0o077
+                    or info.st_size > MAX_API_FILE_BYTES):
+                return {}
+            data = stream.read(MAX_API_FILE_BYTES + 1)
+        if len(data) > MAX_API_FILE_BYTES or b"\0" in data:
+            return {}
+        lines = data.decode("utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return {}
+
+    values = {}
+    for raw in lines:
+        name, _, value = raw.strip().removeprefix("export ").partition("=")
+        name = name.strip()
+        value = value.strip().strip('"').strip("'")
+        if name in allowed and value:
+            values[name] = value
+    return values
+
+
 def load_api_environment() -> None:
-    """Load private local API env files without exposing secrets."""
-    for env_path in API_FILE_CANDIDATES:
-        if not env_path.exists():
+    """Load the supported settings from private provider files."""
+    for path in API_FILE_CANDIDATES:
+        allowed = API_FILE_SETTINGS.get(_api_file_provider(path))
+        if allowed is None:
             continue
-        values: dict[str, str] = {}
-        for raw in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            if line.startswith("export "):
-                line = line[len("export ") :].strip()
-            name, value = line.split("=", 1)
-            name = name.strip()
-            value = value.strip().strip('"').strip("'")
-            if name and value:
-                values[name] = value
-        for name, value in values.items():
+        for name, value in _read_api_file(path, allowed).items():
             if not os.getenv(name):
                 os.environ[name] = value
+
+
+def read_nebius_api_key() -> str:
+    """Resolve a Nebius credential at the provider boundary without exporting it."""
+    key = os.getenv("NEBIUS_API_KEY", "").strip()
+    if key:
+        return key
+    for path in API_FILE_CANDIDATES:
+        if _api_file_provider(path) == "nebius":
+            values = _read_api_file(path, frozenset({"NEBIUS_API_KEY"}))
+            key = values.get("NEBIUS_API_KEY", "").strip()
+            if key:
+                return key
+    return ""
 
 
 class ProviderManager:
@@ -239,7 +282,7 @@ class ProviderManager:
         if (request.transport_scope == "TEST") != fixture:
             raise ExactCallError("TRANSPORT_SCOPE_MISMATCH")
         provider = request.provider_connection_id
-        if not fixture and not self._provider_is_available(provider):
+        if not fixture and provider != "nebius" and not self._provider_is_available(provider):
             raise ExactCallError("PROVIDER_UNCONFIGURED")
         if fixture:
             adapter = OpenAICompatibleProvider(
@@ -249,8 +292,11 @@ class ProviderManager:
                 base_url=self.fixture_base_url,
             )
         elif provider == "nebius":
+            key = read_nebius_api_key()
+            if not key:
+                raise ExactCallError("PROVIDER_UNCONFIGURED")
             adapter = NebiusProvider(
-                api_key=self._load_env_key("NEBIUS_API_KEY"),
+                api_key=key,
                 model=request.requested_model,
                 base_url=os.getenv("NEBIUS_BASE_URL") or None,
             )
@@ -269,9 +315,8 @@ class ProviderManager:
         self._reject_legacy_coding()
         if self.fixture_base_url is not None:
             return ("fixture-key-not-a-real-credential",)
-        provider = self.strict_status()["provider"]
-        env_name = "NEBIUS_API_KEY" if provider == "nebius" else "OPENROUTER_API_KEY"
-        value = os.getenv(env_name, "").strip()
+        value = (read_nebius_api_key() if self.current_model.startswith("nebius/")
+                 else os.getenv("OPENROUTER_API_KEY", "").strip())
         return (value,) if value else ()
 
     def generate_with_fallback(self, prompt: str) -> str:
@@ -532,7 +577,7 @@ class ProviderManager:
             return GeminiProvider(api_key, model)
         if provider == "nebius":
             return NebiusProvider(
-                api_key=self._load_env_key("NEBIUS_API_KEY"),
+                api_key=read_nebius_api_key(),
                 model=model,
                 base_url=os.getenv("NEBIUS_BASE_URL") or None,
             )
@@ -576,14 +621,13 @@ class ProviderManager:
             return value
         raise FileNotFoundError("XAI_API_KEY not found")
 
-    @staticmethod
-    def _provider_is_available(provider: str) -> bool:
+    def _provider_is_available(self, provider: str) -> bool:
         if provider == "aureon":
             return bool(os.getenv("AUREON_API_BASE_URL", "").strip())
         if provider == "gemini":
             return bool(os.getenv("GEMINI_API_KEY", "").strip())
         if provider == "nebius":
-            return bool(os.getenv("NEBIUS_API_KEY", "").strip())
+            return self.fixture_base_url is None and bool(read_nebius_api_key())
         if provider == "openrouter":
             return bool(os.getenv("OPENROUTER_API_KEY", "").strip())
         if provider == "xai":

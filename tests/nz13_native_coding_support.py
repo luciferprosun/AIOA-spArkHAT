@@ -569,7 +569,8 @@ class NativeOwnedFixture:
         context = context or self.client_context
         peer = context.wrap_socket(socket.create_connection(('127.0.0.1', self.server.server_port), timeout=60),
                                    server_hostname=urlsplit(self.origin).hostname)
-        client = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=60)
+        client = http.client.HTTPSConnection('127.0.0.1', self.server.server_port,
+                                             timeout=60, context=context)
         client.sock = peer
         try:
             client.putrequest(method, path, skip_host=True, skip_accept_encoding=True)

@@ -20,12 +20,59 @@ from providers.nebius import (
 )
 
 
+class ProviderCredentialFileTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = root
+        self.path = root / "nebius.env"
+        self.key = "test-key-not-a-real-secret"
+        self.env = self.enterContext(patch.dict(os.environ, {}, clear=True))
+        self.enterContext(patch("providers.config.API_FILE_CANDIDATES", [self.path]))
+
+    def manager(self):
+        manager = ProviderManager(self.root / "project", state_dir=self.root / "state")
+        manager.current_model = f"nebius/{DEFAULT_NEBIUS_MODEL}"
+        return manager
+
+    def test_private_key_reaches_adapter_and_redaction_without_entering_environment(self):
+        self.path.write_text(f"export NEBIUS_API_KEY='{self.key}'\n", encoding="utf-8")
+        self.path.chmod(0o600)
+        manager = self.manager()
+        self.assertIsNone(self.env.get("NEBIUS_API_KEY"))
+        self.assertTrue(manager.strict_status()["configured"])
+        self.assertEqual(manager.strict_known_secrets(), (self.key,))
+        self.assertEqual(manager._build_provider(manager.current_model).api_key, self.key)
+        self.assertIsNone(self.env.get("NEBIUS_API_KEY"))
+
+    def test_provider_file_only_loads_its_supported_settings(self):
+        self.path.write_text(
+            "NEBIUS_MODEL=nvidia/example\nUNRELATED_PROVIDER_SETTING=ignored\n"
+            "OPENROUTER_API_KEY=test-key-for-another-provider\n",
+            encoding="utf-8",
+        )
+        self.path.chmod(0o600)
+        self.manager()
+        self.assertEqual(self.env.get("NEBIUS_MODEL"), "nvidia/example")
+        self.assertNotIn("UNRELATED_PROVIDER_SETTING", self.env)
+        self.assertNotIn("OPENROUTER_API_KEY", self.env)
+
+    def test_non_private_and_linked_credentials_are_unavailable(self):
+        self.path.write_text(f"NEBIUS_API_KEY={self.key}\n", encoding="utf-8")
+        self.path.chmod(0o644)
+        self.assertFalse(self.manager().strict_status()["configured"])
+        target = self.path.rename(self.root / "private.env")
+        target.chmod(0o600)
+        self.path.symlink_to(target)
+        self.assertFalse(self.manager().strict_status()["configured"])
+
+
 class NebiusProviderTests(unittest.TestCase):
     def setUp(self):
         # Offline tests must not discover credentials from the operator's home.
         loader = patch("providers.config.load_api_environment")
         loader.start()
         self.addCleanup(loader.stop)
+        self.enterContext(patch("providers.config.API_FILE_CANDIDATES", []))
 
     def test_generate_uses_bounded_exact_transport(self):
         provider = NebiusProvider("fixture-key")

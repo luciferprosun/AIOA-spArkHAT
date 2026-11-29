@@ -369,11 +369,15 @@ class NativeCodingHost:
         from runtime.mission.warrant import KIND as WARRANT_KIND
         from runtime.mission.warrant import approval_digest
 
-        f, tasks = self.foundation, self.owner.coding_tasks
         require(type(task_id) is str and 0 < len(task_id) <= 96
                 and type(capsule_digest) is str and len(capsule_digest) == 64
                 and all(value in '0123456789abcdef' for value in capsule_digest),
                 'NATIVE_GIT_PLAN_INPUT')
+        # No default composition installs a qualification port. Refuse before
+        # loading the capsule or preparing any Git operation on that graph.
+        port = self.qualification_port
+        require(port is not None, 'NATIVE_STOP_GATE_REQUIRED')
+        f, tasks = self.foundation, self.owner.coding_tasks
         key = task_id, capsule_digest
         nonce = 'native-git-' + capsule_digest[:40]
         with self.prepare_lock:
@@ -411,15 +415,13 @@ class NativeCodingHost:
                 self.candidate_root / ('candidate-' + capsule.worker_session_id),
                 source=self.spec.project_source, task=task,
                 worker_session_id=capsule.worker_session_id, capsule_digest=capsule.digest)
-            port = self.qualification_port
             with self.authority(Capability.COMMIT) as principal:
                 route = CoreRemoteGitRoute.for_local_patch(principal, f.intent_journal,
                     capsules=tasks.capsules, preparation=preparation, profile=self.profile,
                     source_snapshot=self.source_snapshot, source_repository=self.source_repository,
                     target_repository=self.git_target_repository, check=f.require_bindings,
                     target_guard=self.git_target_guard, native_access=f.access,
-                    native_device_id=None if port is None else port.device_id,
-                    native_stop_cas_gate=None if port is None else port.gate,
+                    native_device_id=port.device_id, native_stop_cas_gate=port.gate,
                     qualification_port=port)
             if existing is None:
                 require(coding_state == 'REVIEW_REQUIRED' and route.historical_operation is None,
