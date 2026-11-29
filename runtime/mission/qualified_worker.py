@@ -539,10 +539,11 @@ class QualifiedModelWorker:
                             require(handle is not None, "NATIVE_WORKER_HANDLE_REQUIRED")
                             self._token = handle.cancel
                     try:
+                        post_guard = {"begin_post": self._begin_post} if selected_live else {}
                         result = generate_http_exact(
                             self.connection, self.request, self._token, deadline,
                             fixture=self.scope == "TEST", before_send=self._release,
-                            begin_post=self._begin_post if selected_live else None,
+                            **post_guard,
                         )
                     except ExactCallError as error:
                         with self._lock:
