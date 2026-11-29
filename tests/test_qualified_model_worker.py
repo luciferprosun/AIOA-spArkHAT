@@ -96,6 +96,12 @@ class QualifiedWorkerTests(unittest.TestCase):
                         "total_tokens": 180,
                     },
                 }
+                if test.response in ("length", "length_inconsistent"):
+                    response["id"] = "req-loopback-truncated"
+                    response["choices"][0]["finish_reason"] = "length"
+                    response["choices"][0]["message"]["content"] = "{"
+                    if test.response == "length_inconsistent":
+                        response["usage"]["total_tokens"] += 1
                 if test.response == "no_usage":
                     del response["usage"]
                 body = json.dumps(response).encode()

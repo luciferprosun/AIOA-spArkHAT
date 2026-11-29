@@ -161,10 +161,10 @@ def _workspace(live_source, task, session=None, candidate=None):
         return observed
 
 
-def _warrant(host, task, operation, epoch, evidence):
+def _warrant(host, task, operation, epoch, evidence, *, call_id=TASK, nonce=NONCE):
     now = host.ledger.clock()
     end = datetime.fromtimestamp(
-        min(task.deadline_at, time.time() + host._auth_deadline - time.monotonic()), UTC
+        min(task.deadline_at, operation["payload"]["deadline_at"], time.time() + host._auth_deadline - time.monotonic()), UTC
     )
     scope = AuthorityScope(
         (operation["operation_class"],),
@@ -181,9 +181,9 @@ def _warrant(host, task, operation, epoch, evidence):
             EvidenceRef(k, k, "sha256:" + v, "v1") for k, v in sorted(evidence.items())
         )
     )
-    paired = "paired-" + TASK
+    paired = "paired-" + call_id
     warrant = EffectWarrant(
-        warrant_id="warrant-" + TASK,
+        warrant_id="warrant-" + call_id,
         task_id=task.task_id,
         owner_scope=scope.owner_scope,
         operation_class=operation["operation_class"],
@@ -197,43 +197,25 @@ def _warrant(host, task, operation, epoch, evidence):
         approval_digest="sha256:" + "0" * 64,
         money_reservation_id=paired,
         risk_reservation_id=paired,
-        nonce=NONCE,
+        nonce=nonce,
         issued_at=now,
         expires_at=end,
     )
     return replace(warrant, approval_digest=approval_digest(warrant))
 
 
-def _review(host):
-    host.foundation.require_bindings()
-    host.missions._native_execution_gate()
-    principal = host.core.local_operator(Capability.COMMIT)
-    require(
-        MODEL in principal.model_binding_ids
-        and host.foundation.spec.to_dict()["profile"] == "OWNED_WORKER_MODEL_B_V1",
-        "WORKER_ENROLLED_MODEL_REQUIRED",
-    )
-    read = host.core.local_operator(Capability.READ)
-    state = host.foundation.governor.inspect(read)
-    require(
-        state["epoch"] > 0
-        and not state["kill"]
-        and all(x["state"] != "UNKNOWN" for x in state["reservations"].values()),
-        "WORKER_SCOPE_OR_BUDGET_UNAVAILABLE",
-    )
-    key = os.environ.get("NEBIUS_API_KEY")
-    require(type(key) is str and key, "WORKER_PROVIDER_HANDLE_UNAVAILABLE")
-    billing = _billing(host)
+def one_call_gate(host, call_id, phase, expires_at):
+    """Use the repository-owned evidence reader and the existing durable one-use ledger."""
     reader = RepositorySourceStateReader()
     source, _, suite = reader()
     require(source == host.source[0], "WORKER_SOURCE_CHANGED")
     now = int(time.time())
     permit = issue_live_permit(
-        permit_id=TASK,
-        phase="GO_MODEL_TEST",
+        permit_id=call_id,
+        phase=phase,
         local_gate=LocalGateResult("PASS", suite),
         issued_at=now,
-        expires_at=now + 60,
+        expires_at=min(expires_at, now + 60),
         max_live_calls=1,
         provider_id="nebius",
         model_id=MODEL,
@@ -260,6 +242,31 @@ def _review(host):
         usage_ledger=PermitUsageLedger(usage_path),
         clock=lambda: int(time.time()),
     )
+    return gate, source, suite
+
+
+def _review(host):
+    host.foundation.require_bindings()
+    host.missions._native_execution_gate()
+    principal = host.core.local_operator(Capability.COMMIT)
+    require(
+        MODEL in principal.model_binding_ids
+        and host.foundation.spec.to_dict()["profile"] == "OWNED_WORKER_MODEL_B_V1",
+        "WORKER_ENROLLED_MODEL_REQUIRED",
+    )
+    read = host.core.local_operator(Capability.READ)
+    state = host.foundation.governor.inspect(read)
+    require(
+        state["epoch"] > 0
+        and not state["kill"]
+        and all(x["state"] != "UNKNOWN" for x in state["reservations"].values()),
+        "WORKER_SCOPE_OR_BUDGET_UNAVAILABLE",
+    )
+    key = os.environ.get("NEBIUS_API_KEY")
+    require(type(key) is str and key, "WORKER_PROVIDER_HANDLE_UNAVAILABLE")
+    billing = _billing(host)
+    now = int(time.time())
+    gate, source, suite = one_call_gate(host, TASK, 'GO_MODEL_TEST', now + 60)
     task = Task(
         TASK,
         "run-" + TASK,

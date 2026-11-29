@@ -1140,6 +1140,7 @@ class LinuxSandboxBroker:
     def _derive_binding(self, binding_input, recipe_stages):
         from runtime.mission.patchset import observe_source
         from runtime.mission.repair import TEST_STAGES
+        from runtime.mission.sandbox_bindings import SourceTestBinding
         policy=self.binding_policy
         self._source_check()
         require(type(recipe_stages) is tuple and 1<=len(recipe_stages)<=3
@@ -1150,6 +1151,20 @@ class LinuxSandboxBroker:
             workspace_id=policy.workspace,source_base_sha=policy.recipe.source_base_sha)
         require(all(p[1] in (*TEST_STAGES,'MATERIALIZE') for p in recipe_stages),
                 'SANDBOX_BINDING_STAGE')
+        if type(binding_input) is SourceTestBinding:
+            from runtime.mission.repair_validation import pack_observed_tree
+            task = binding_input.task
+            require(recipe_stages == (('0', 'FAST_TESTS'),) and task.workspace_id == policy.workspace
+                    and task.repository_id == source.repository_id and task.source_base_sha == source.source_base_sha
+                    and binding_input.base_tree_sha256 == source.base_tree_sha256, 'SANDBOX_BINDING_SOURCE')
+            archive = pack_observed_tree(policy.base_root, source.base_tree_sha256)
+            spec = policy.recipe.observation_spec('FAST_TESTS', archive, binding_input)
+            provenance = {'kind':'SOURCE_TEST', 'repository_recipe_digest':policy.recipe.digest,
+                'source_snapshot_digest':policy.source_snapshot.digest, 'source_identity':asdict(source),
+                'coding_task_id':task.task_id, 'coding_run_id':task.run_id, 'coding_task_digest':task.digest,
+                'worker_session_id':'source-test', 'patchset_sha256':binding_input.observation_digest,
+                'final_tree_sha256':source.base_tree_sha256, 'recipe_stages':recipe_stages}
+            return {'0': spec}, canonical_json_bytes(provenance)
         if type(binding_input) is MaterializationBindingInput:
             binding_input.__post_init__()
             task,session=binding_input.task,binding_input.session

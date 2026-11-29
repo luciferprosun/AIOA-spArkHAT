@@ -264,8 +264,12 @@ def workspace_tree_digest(data):
 def pack_workspace(root, patchset):
     require(type(patchset) is PatchSet, "PATCHSET_REQUIRED")
     patchset.verify_digest()
+    return pack_observed_tree(root, patchset.final_tree_sha256)
+
+
+def pack_observed_tree(root, expected_tree_digest):
     tree = _snapshot(root)
-    require(tree.digest == patchset.final_tree_sha256, "VALIDATION_TREE_CHANGED")
+    require(tree.digest == expected_tree_digest, "VALIDATION_TREE_CHANGED")
     try:
         files = [
             {
@@ -281,7 +285,7 @@ def pack_workspace(root, patchset):
         {"schema": "aioa.validation-workspace.v1", "files": files}
     )
     require(
-        workspace_tree_digest(raw) == patchset.final_tree_sha256,
+        workspace_tree_digest(raw) == expected_tree_digest,
         "VALIDATION_TREE_BINDING",
     )
     return raw
@@ -573,6 +577,7 @@ class CoreRepositoryMaterializer:
 def _store_validation_evidence(journal, step, data, stored):
     """One canonical record/audit writer for Python and rendered observations."""
     labels = {'aioa.trusted-validation.v1': 'TRUSTED_TEST_REPORT',
+              'aioa.coding-source-test.v1': 'CODING_SOURCE_TEST',
               'aioa.trusted-render-validation.v1': 'TRUSTED_RENDER_REPORT'}
     require(data.get('schema') in labels, 'VALIDATION_RECORD_SCHEMA')
     require(type(step) is PreparedValidationStep and step.route.journal is journal, 'SECOND_CORE_DENIED')
@@ -805,6 +810,7 @@ class _CoreValidationSession:
         self.owner, self.patchset, self.steps, self.plan = owner, patchset, steps, plan
         self.index, self.closed, self.cleanup_failed = 0, False, False
         self.failure_code = None
+        self.case_failures = ()
 
     def run(self, stage):
         require(
@@ -858,7 +864,7 @@ class _CoreValidationSession:
                 stored = _settle_sandbox_receipt(self.owner.journal, step, raw, receipt)
                 stdout = receipt["observations"]["worker_terminal"]["stdout"]
                 if type(self.owner.profile) is PythonRepositoryRecipe:
-                    status, code = self.owner.profile.decode_observation(
+                    status, code, failures = self.owner.profile.test_observation(
                         stdout, stage, self.patchset
                     )
                 else:
@@ -886,6 +892,8 @@ class _CoreValidationSession:
                         stage, self.patchset
                     )["test_count"]
                 _store_validation_evidence(self.owner.journal, step, data, stored)
+                if type(self.owner.profile) is PythonRepositoryRecipe:
+                    self.case_failures = failures
 
         except (ValueError, RepairBoundaryError) as error:
             status, code = "UNKNOWN", None
