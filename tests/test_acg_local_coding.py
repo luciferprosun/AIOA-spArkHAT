@@ -218,6 +218,21 @@ class LocalCodingTests(unittest.TestCase):
                     attempt,
                 )
 
+    def test_prompt_preserves_unicode_source_and_repair_text(self):
+        _, observation = self.baseline()
+        original = 'def twice(n):\n    return "e\u0301\u200d"\n'
+        revised = 'def twice(n):\n    return "a\u0301\u200c"\n'
+        snapshot = replace(self.snapshot, files=(("src/count.py", original.encode()),))
+        prior = CandidatePatch((CandidateFile("src/count.py", revised),))
+        for attempt, candidate, expected in ((0, None, original), (1, prior, revised)):
+            with self.subTest(attempt=attempt):
+                context = CodingAdviceContext.from_observation(
+                    self.task, self.binding(), snapshot, self.recipe, observation, candidate, attempt
+                )
+                material = context.prompt().split("[BEGIN_UNTRUSTED_USER_PROMPT]\n", 1)[1]
+                payload = json.loads(material.split("\n[END_UNTRUSTED_USER_PROMPT]", 1)[0])
+                self.assertEqual(payload["source_files"]["src/count.py"], expected)
+
     def test_expiry_budget_foreign_task_and_stop_prevent_dispatch(self):
         for changes in (
             {"max_total_cost_nano_usd": 1},
@@ -307,6 +322,30 @@ class LocalCodingTests(unittest.TestCase):
             )
         self.assertEqual(case.task_state(), "QUEUED")
         self.assertEqual(case.factory.calls, 0)
+
+    def test_unreadable_billing_is_definite_before_provider_preparation(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from runtime.mission.worker import WorkerError
+
+        _, observation = self.baseline()
+        host = SimpleNamespace(
+            owner=SimpleNamespace(root=self.root),
+            foundation=SimpleNamespace(
+                lifecycle=SimpleNamespace(require_execution=lambda: None)
+            ),
+            source_snapshot=self.snapshot,
+            profile=self.recipe,
+            project_probe=lambda: None,
+            test_source=lambda task, cancel: observation,
+        )
+        worker = SelectedCodingWorker(host, self.task, self.binding(), CancellationToken())
+        with patch.dict("os.environ", {"NEBIUS_API_KEY": "TEST_ONLY"}):
+            with self.assertRaisesRegex(WorkerError, "^WORKER_ACCOUNT_REVIEW_REQUIRED$"):
+                worker.start(self.task)
+        self.assertIsNone(worker.current)
+        self.assertEqual(worker.attempt, 0)
 
     def test_exact_approval_and_test_transport_cannot_settle_a_live_turn(self):
         """Exercise the selected supervisor while confining all HTTP to a test listener."""

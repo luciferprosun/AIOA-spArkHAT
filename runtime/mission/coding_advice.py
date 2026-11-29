@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 import hashlib
+import json
 from pathlib import Path
 import time
 
@@ -201,6 +202,10 @@ class CodingAdviceContext:
         material = canonical_json_bytes(payload).decode()
         require(
             not contains_sensitive_material(material), "CODING_MODEL_SENSITIVE_CONTEXT"
+        )
+        # Escape Unicode in JSON so prompt normalization cannot change source literals.
+        material = json.dumps(
+            payload, ensure_ascii=True, allow_nan=False, sort_keys=True, separators=(",", ":")
         )
         coding_hat = next(hat for hat in DEFAULT_HATS if hat.name == "coding")
         text = (

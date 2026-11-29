@@ -29,7 +29,7 @@ from runtime.mission.qualified_worker import (
     QualifiedModelWorker,
     worker_lease_digest,
 )
-from runtime.mission.worker import WorkerOutcomeUnknown, WorkerResult, require
+from runtime.mission.worker import WorkerError, WorkerOutcomeUnknown, WorkerResult, require
 from runtime.mobile_gateway import wire
 from runtime.mobile_gateway.service import plain
 
@@ -374,7 +374,11 @@ class SelectedCodingWorker:
             require(
                 type(key) is str and bool(key), "WORKER_PROVIDER_HANDLE_UNAVAILABLE"
             )
-            billing = _billing(instance)
+            try:
+                billing = _billing(instance)
+            except (OSError, ValueError):
+                # No model turn or dispatch exists while reviewing account evidence.
+                raise WorkerError("WORKER_ACCOUNT_REVIEW_REQUIRED") from None
             price = self.profile["pricing_evidence"]
             require(
                 price["evidence_digest"] == billing["account_evidence_sha256"]
