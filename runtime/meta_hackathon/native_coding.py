@@ -73,6 +73,10 @@ def startup_observation(owner, reader_capture):
                                   'model_calls': owner.model_calls(), 'external': 'DISABLED', 'aws': 'DISABLED',
                                   'guest_network': 'OFF', 'automatic_retry': False},
     }
+    if f.spec.selected_coding:
+        # Chat accounting does not observe calls made by the coding worker.
+        observation['safe_effective_config'].update(worker='OPERATOR_REVIEWED_NEBIUS',
+            external='ONE_USE_MODEL_WARRANT_ONLY', model_calls=None)
     require(len(canonical_json_bytes(observation)) <= 32768, "NATIVE_STARTUP_OBSERVATION_BOUND")
     f.access.require_capture(reader_capture, Capability.READ)
     return {'observation': observation, 'signature': owner.identity.sign(observation)}
@@ -315,6 +319,54 @@ class NativeCodingHost:
         with self.authority(Capability.READ) as principal:
             return [self.foundation.governor.inspect_job(principal, identity) for identity in self.jobs]
 
+    def test_source(self, task, cancel):
+        from runtime.mission.coding_advice import observed_failure
+        from runtime.mission.repair_validation import (
+            _collect_sandbox_receipt, _pin_prepared_spec, _settle_sandbox_receipt,
+            _store_validation_evidence, pack_observed_tree,
+        )
+        from runtime.mission.sandbox_bindings import SourceTestBinding
+
+        self.project_probe()
+        source = SourceTestBinding(task, self.source_snapshot.export_tree_sha256)
+        archive = pack_observed_tree(self.base_root, source.base_tree_sha256)
+        spec = self.profile.observation_spec('FAST_TESTS', archive, source)
+        step = self.prepare_job(task, 'source-test', 'FAST_TESTS', spec, source, cancel)
+        journal = self.foundation.intent_journal
+        _pin_prepared_spec(journal, step, spec)
+        raw, receipt, _ = _collect_sandbox_receipt(journal, step, cancel)
+        stored = _settle_sandbox_receipt(journal, step, raw, receipt)
+        status, _, failures = self.profile.test_observation(receipt['observations']['worker_terminal']['stdout'],
+                                                           'FAST_TESTS', source)
+        warrant = step.arguments['warrant'].digest()
+        data = {'schema':'aioa.coding-source-test.v1', 'task_digest':task.digest, 'source_sha':task.source_base_sha,
+                'tree':source.base_tree_sha256, 'profile':self.profile.digest, 'status':status,
+                'failures':failures, 'tests_run':len(dict(self.profile.stages)['FAST_TESTS']),
+                'evidence':hashlib.sha256(raw).hexdigest(), 'warrant':warrant}
+        _store_validation_evidence(journal, step, data, stored)
+        require(status == 'FAIL' and not cancel.cancelled, 'CODING_RED_BASELINE_REQUIRED')
+        return observed_failure(task, self.profile, 'FAST_TESTS', failures, data['evidence'], warrant)
+
+    def local_git_port_status(self):
+        """Only describe the supervisor's observed disposable port. The publisher verifies the exact effect."""
+        from runtime.red_hat.native_qualification import NativeQualificationPort
+
+        port = self.qualification_port
+        if port is None:
+            return 'UNBOUND'
+        if (type(port) is NativeQualificationPort and port.issued_at <= time.time() < port.expires_at
+                and not port.enrollment.revoked and getattr(self.foundation.runner, 'execution_gate', None) is port.gate
+                and getattr(self.foundation.core, 'execution_gate', None) is port.gate):
+            return 'SHARED_DISPOSABLE_PORT_OBSERVED'
+        return 'UNAVAILABLE'
+
+    def require_model_call(self, worker, warrant, reservation):
+        from .selected_coding import SelectedCodingWorker
+        run = self.runs.get(worker.mailbox.task.task_id)
+        require(run is not None and type(run.producer.worker) is SelectedCodingWorker,
+                'CODING_MODEL_WORKER_NOT_READY')
+        run.producer.worker.require_call(worker, warrant, reservation)
+
     def run_factory(self, task, cancel):
         from runtime.mission.coding_tasks import CodingRun
         from runtime.mission.git_publish import _git_target_identity
@@ -342,8 +394,14 @@ class NativeCodingHost:
         materializer = CoreRepositoryMaterializer(self.foundation.intent_journal, materialize,
             profile=self.profile, source_snapshot=self.source_snapshot, source_repository=self.source_repository,
             base_root=self.base_root, output_root=self.candidate_root, cancel=cancel, sandbox_jobs=True)
-        producer = SandboxedCandidateProducer(task, SyntheticWorker(self.candidates,
-            model_id='offline-host-worker-v1'), materializer, cancel=cancel)
+        if self.spec.selected_coding:
+            from .selected_coding import SelectedCodingWorker
+            with self.authority(Capability.READ) as reader:
+                binding = self.owner.coding_tasks.read_coding_backend(reader, task.task_id)
+            worker = SelectedCodingWorker(self, task, binding, cancel)
+        else:
+            worker = SyntheticWorker(self.candidates, model_id='offline-host-worker-v1')
+        producer = SandboxedCandidateProducer(task, worker, materializer, cancel=cancel)
         validator = CoreSandboxValidation(self.foundation.intent_journal, stage_preparer=preparer,
             profile=self.profile, cancel=cancel, sandbox_jobs=True)
         target = 'sha256:' + sha256(canonical({'repository_id': self.source_snapshot.repository_id,
@@ -407,6 +465,9 @@ class NativeCodingHost:
 
             with self.authority(Capability.READ) as principal:
                 capsule, task, coding_state, governor, existing = tasks._run(principal, Capability.READ, read)
+            if self.spec.selected_coding:
+                require(self.local_git_port_status() == 'SHARED_DISPOSABLE_PORT_OBSERVED',
+                        'CODING_QUALIFIED_LOCAL_PUBLISHER_UNBOUND')
             preparation = CoreRemoteGitRoute.prepare_patchset(self.base_root,
                 self.candidate_root / ('candidate-' + capsule.worker_session_id),
                 source=self.spec.project_source, task=task,
@@ -498,6 +559,9 @@ def require_native_graph(owner):
     require(type(h) is NativeCodingHost and h.owner is owner and h.foundation is f
             and h.spec is f.spec and h.graph_complete
             and type(owner.coding_tasks) is CoreCodingTasks and owner.coding_tasks.native_access is f.access
+            and owner.coding_tasks.coding_access is (f.access if f.spec.selected_coding else None)
+            and owner.coding_tasks.coding_backend_registry is (f.coding_backend_registry if f.spec.selected_coding else None)
+            and (not f.spec.selected_coding or h.candidates is None)
             and owner.coding_tasks.journal is f.intent_journal
             and type(owner.coding_tasks.capsules) is CorePatchCapsules
             and owner.coding_tasks.capsules.identity is owner.identity
@@ -519,6 +583,9 @@ def require_native_graph(owner):
                            (owner.coding_tasks.effect_factory, NativeCodingHost.effect_factory),
                            (owner.coding_tasks.capsules.source_probe, NativeCodingHost.project_probe),
                            (owner.sandbox_route.probe, NativeCodingHost.sandbox_probe),
+                           (h.test_source, NativeCodingHost.test_source),
+                           (h.require_model_call, NativeCodingHost.require_model_call),
+                           (h.local_git_port_status, NativeCodingHost.local_git_port_status),
                            (h.local_git_binding, NativeCodingHost.local_git_binding),
                            (h.git_target_guard, NativeCodingHost.git_target_guard)):
         require(type(actual) is MethodType and actual.__self__ is h and actual.__func__ is method,
@@ -625,6 +692,8 @@ def bind_native_coding(owner, candidates):
     capsules = CorePatchCapsules(f.intent_journal, owner.identity, source_probe=h.project_probe,
                                  target_guard=lambda: h.lock)
     owner.coding_tasks = CoreCodingTasks(f.intent_journal, capsules, run_factory=h.run_factory,
-        effect_factory=h.effect_factory, native_access=f.access)
+        effect_factory=h.effect_factory, native_access=f.access,
+        coding_backend_registry=f.coding_backend_registry if f.spec.selected_coding else None,
+        coding_access=f.access if f.spec.selected_coding else None)
     h.graph_complete = True
     require_native_graph(owner)

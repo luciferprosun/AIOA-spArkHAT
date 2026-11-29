@@ -191,6 +191,7 @@ class NativeHostCompositionConfig:
         codec.exact(value, CONFIG_FIELDS | {'coding_profiles'} if v2 else CONFIG_FIELDS)
         deny(value['schema'] in ('aioa.native-host-composition.v1', 'aioa.native-host-composition.v2')
              and (value['profile'] == 'OWNED_OFFLINE_PROOF_V1'
+                  or v2 and value['profile'] == 'OWNED_LOCAL_CODING_V1'
                   or not v2 and value['profile'] in ('OWNED_OFFICIAL_READ_A_V1', 'OWNED_WORKER_MODEL_B_V1')))
         codec.exact(value['host_source'], {'source_sha', 'capsule_digest'})
         codec.hexdigest(value['host_source']['source_sha'], 40); codec.hexdigest(value['host_source']['capsule_digest'])
@@ -204,6 +205,8 @@ class NativeHostCompositionConfig:
             except CodingContractError as error:
                 raise AdmissionError() from error
             deny(all(profile.to_dict()['host_source'] == value['host_source'] for profile in captured))
+            if value['profile'] == 'OWNED_LOCAL_CODING_V1':
+                deny(len(captured) == 1 and captured[0].to_dict()['backend'] == 'NEBIUS')
         codec.hexdigest(value['bootstrap_policy_digest'])
         codec.exact(value['project_source'], set(SourceIdentity.__dataclass_fields__))
         project = SourceIdentity(**value['project_source'])
@@ -295,6 +298,10 @@ class NativeHostCompositionConfig:
              and all(profile['host_source'] == value['host_source'] for profile in profiles))
         return frozenset(profile['model_id'] for profile in profiles)
 
+    @property
+    def selected_coding(self):
+        return self.to_dict()['profile'] == 'OWNED_LOCAL_CODING_V1'
+
     def observe(self, owner):
         """Host-owned source/config/root observations, never called in SQL."""
         value = self.to_dict()
@@ -308,7 +315,7 @@ class NativeHostCompositionConfig:
                  and not root.is_relative_to(source_root) and not source_root.is_relative_to(root) for root in roots))
         deny(not self.portable.inventory_path.is_relative_to(owner.root))
         observed_roots = (*roots, self.portable.inventory_path.parent)
-        if getattr(owner, '_offline_candidates', None) is not None:
+        if getattr(owner, '_offline_candidates', None) is not None or self.selected_coding:
             observed_roots += (roots[-1].parent,)
         identities = tuple((str(root), _directory_identity(root)) for root in observed_roots)
         self.source_snapshot.verify_export(roots[0])
@@ -594,7 +601,7 @@ class NativeLifecycle:
     def _expected_roles(self):
         owner = self.foundation.owner
         roles = {'LEGACY_MISSION': owner.missions, 'NATIVE_GITHUB': owner}
-        if getattr(owner, '_offline_candidates', None) is not None:
+        if getattr(owner, '_offline_candidates', None) is not None or self.foundation.spec.selected_coding:
             from .native_coding import require_native_graph
             require_native_graph(owner)
             roles.update(CODING_WORKER=owner.coding_tasks, CODING_HTTP_EFFECT=owner.coding_tasks,
