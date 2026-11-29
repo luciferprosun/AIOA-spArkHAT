@@ -10,6 +10,8 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from threading import RLock
+from types import SimpleNamespace
 from unittest.mock import patch
 
 # The child uses isolated Python and imports only the checkout under test.
@@ -27,6 +29,7 @@ from runtime.core_admission import AdmissionError, Capability
 from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.memory_patch.persistence.ports import RecordKind, TransactionContext
 from runtime.meta_hackathon.native_authority import NativeHostCompositionConfig
+from runtime.meta_hackathon.native_coding import NativeCodingHost
 from runtime.meta_hackathon.runtime_adapter import NativeMobileComposition
 from runtime.mission.coding_tasks import CoreCodingTasks
 from runtime.mission.governor import ReservationRequest
@@ -162,6 +165,17 @@ def run_phase(phase, root):
 
 
 class NativeGitColdControllerTests(unittest.TestCase):
+    def test_missing_qualification_port_stops_before_preparing_an_effect(self):
+        graph = NativeCodingHost.__new__(NativeCodingHost)
+        graph.owner = SimpleNamespace(coding_tasks=None)
+        graph.foundation = SimpleNamespace(
+            require_bindings=lambda: self.fail("entered the effect path without a qualification port"),
+        )
+        graph.prepare_lock = RLock()
+        graph.qualification_port = None
+        with self.assertRaisesRegex(WarrantError, "^NATIVE_STOP_GATE_REQUIRED$"):
+            graph.effect_factory(TASK_ID, "a" * 64)
+
     def test_matching_git_ref_never_grants_cold_controller_replay(self):
         with tempfile.TemporaryDirectory() as directory:
             for phase, expected_exit in (("produce", 75), ("reopen", 0)):

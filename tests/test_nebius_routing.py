@@ -315,7 +315,8 @@ class NebiusRoutingTests(unittest.TestCase):
             }
             output = io.StringIO()
             with patch.dict(os.environ, environment, clear=True), contextlib.redirect_stdout(output), \
-                    patch('runtime.mission.lite_cli.load_api_environment'):
+                    patch('runtime.mission.lite_cli.load_api_environment'), \
+                    patch('runtime.mission.lite_cli.read_nebius_api_key', return_value=''):
                 result = run_lite_cli(
                     ["doctor", "--manifest", str(manifest_path), "--tenant", "tenant",
                      "--owner", "owner", "--space", "space", "--slot", "slot",
@@ -324,6 +325,7 @@ class NebiusRoutingTests(unittest.TestCase):
                 )
             self.assertEqual(0, result)
             self.assertIn('"provider_id": "nebius"', output.getvalue())
+            self.assertIn('"key_source": "PROVIDER_CONFIG"', output.getvalue())
             self.assertIn('"key_present": false', output.getvalue())
 
 

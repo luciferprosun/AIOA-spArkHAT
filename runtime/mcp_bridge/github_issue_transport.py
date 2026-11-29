@@ -7,7 +7,6 @@ mailbox only; policy and human approval remain outside the transport.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import re
 
 from .contracts import ContractError, TaskEnvelope, TaskResult
 from .task_bus import encode_result, encode_task, parse_result, parse_task
@@ -19,9 +18,6 @@ LABEL_CLAIMED = "mcp:claimed"
 LABEL_WAITING_HUMAN = "mcp:waiting-human"
 LABEL_DONE = "mcp:done"
 LABEL_FAILED = "mcp:failed"
-
-_TASK_TITLE_RE = re.compile(r"^\[MCP-TASK\]\s+(?P<task_id>[^\s]+)\s+::\s+(?P<operation>.+)$")
-
 
 @dataclass(frozen=True)
 class IssueTask:
@@ -44,13 +40,16 @@ def parse_issue(issue_number: int, title: str, body: str) -> IssueTask:
         raise ContractError("issue_number must be a positive integer")
     if type(title) is not str or type(body) is not str:
         raise ContractError("issue title/body must be text")
-    match = _TASK_TITLE_RE.match(title.strip())
-    if match is None:
+    stripped_title = title.strip()
+    fields = stripped_title.split(maxsplit=3)
+    if ("\n" in stripped_title or "\r" in stripped_title or len(fields) != 4
+            or fields[0] != TASK_TITLE_PREFIX or fields[2] != "::"):
         raise ContractError("issue title does not match MCP task format")
+    _, task_id, _, operation = fields
     task = parse_task(body)
-    if match.group("task_id") != task.task_id:
+    if task_id != task.task_id:
         raise ContractError("issue title task_id does not match envelope")
-    if match.group("operation").strip() != task.operation:
+    if operation != task.operation:
         raise ContractError("issue title operation does not match envelope")
     return IssueTask(issue_number=issue_number, title=title, body=body, task=task)
 

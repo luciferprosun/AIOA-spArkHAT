@@ -198,9 +198,10 @@ again. Additional live advisory execution requires separate explicit budget
 authorization and valid cost admission; do not add a bypass or silent fixture
 fallback.
 
-Supply any required `NEBIUS_API_KEY` through the existing private environment
-mechanism. Never paste its value into a command, screenshot, receipt or source
-file. Missing credentials are a blocker for live mode, not for the fixture.
+Supply `NEBIUS_API_KEY` through the host environment or an owner-only `0600`
+file at `~/.config/aoia/secrets/nebius.env`. The credential from this file
+stays with the provider and is never exported to child processes. Keep the
+value out of commands, screenshots, receipts and repository files.
 This runbook does not authorize more probes, credits, Serverless deployment or
 recurring resources.
 

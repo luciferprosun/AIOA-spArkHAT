@@ -26,7 +26,7 @@ if str(RUNTIME) not in sys.path:
     sys.path.insert(0, str(RUNTIME))
 
 from providers.exact import CancellationToken, ExactCallError, ExactRequest, sanitize_diagnostics  # noqa: E402
-from providers.config import load_api_environment  # noqa: E402
+from providers.config import load_api_environment, read_nebius_api_key  # noqa: E402
 from providers.messages import ChatMessage  # noqa: E402
 from providers.nebius import (  # noqa: E402
     DEFAULT_NEBIUS_BASE_URL,
@@ -298,8 +298,7 @@ def run_probe(
 
 
 def main() -> int:
-    # Match ProviderManager's established local secret-file loading. Values
-    # remain only in the process environment and are never logged or receipted.
+    # Keep model/endpoint settings separate from the credential supplied to the probe.
     load_api_environment()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--catalog-only", action="store_true")
@@ -345,7 +344,7 @@ def main() -> int:
             print('BLOCKED: RECEIPT_RESERVATION_FAILED')
             return 2
     result = run_probe(
-        api_key=os.getenv("NEBIUS_API_KEY", ""),
+        api_key=read_nebius_api_key(),
         model=args.model,
         base_url=args.base_url,
         allow_network=args.allow_live_network,

@@ -9903,140 +9903,153 @@
     },
     "runtime/providers/config.py": {
       "path": "runtime/providers/config.py",
-      "git_blob": "16bf9870eed79b7da3b3d555ebcbd1e4796a3d57",
-      "sha256": "7b8f72008209854974128e19915cabc9b198e2da87b6bd81af765543f8ad0c26",
+      "git_blob": "9c58be38485ea5473f0484e708985a6c4d6ea7a7",
+      "sha256": "6849af1d27787054f31188eb3a6cba464e4fe5c1a68ee69874d4b84d2d896b1f",
       "definitions": [
         {
           "name": "ProviderConfig",
-          "line": 71
-        },
-        {
-          "name": "load_api_environment",
           "line": 81
         },
         {
+          "name": "_api_file_provider",
+          "line": 91
+        },
+        {
+          "name": "_read_api_file",
+          "line": 95
+        },
+        {
+          "name": "load_api_environment",
+          "line": 121
+        },
+        {
+          "name": "read_nebius_api_key",
+          "line": 132
+        },
+        {
           "name": "ProviderManager",
-          "line": 103
+          "line": 146
         },
         {
           "name": "full_name",
-          "line": 77
+          "line": 87
         },
         {
           "name": "__init__",
-          "line": 106
+          "line": 149
         },
         {
           "name": "coding_status",
-          "line": 164
+          "line": 207
         },
         {
           "name": "generate_coding",
-          "line": 176
+          "line": 219
         },
         {
           "name": "_reject_legacy_coding",
-          "line": 180
+          "line": 223
         },
         {
           "name": "_coding_full_name",
-          "line": 185
+          "line": 228
         },
         {
           "name": "generate",
-          "line": 189
+          "line": 232
         },
         {
           "name": "configure_meta",
-          "line": 197
+          "line": 240
         },
         {
           "name": "generate_meta_plan",
-          "line": 204
+          "line": 247
         },
         {
           "name": "generate_meta_chat",
-          "line": 211
+          "line": 254
         },
         {
           "name": "strict_status",
-          "line": 218
+          "line": 261
         },
         {
           "name": "generate_exact",
-          "line": 230
+          "line": 273
         },
         {
           "name": "strict_known_secrets",
-          "line": 268
+          "line": 314
         },
         {
           "name": "generate_with_fallback",
-          "line": 277
+          "line": 322
         },
         {
           "name": "switch_model",
-          "line": 312
+          "line": 357
         },
         {
           "name": "describe",
-          "line": 333
+          "line": 378
         },
         {
           "name": "active_fallback_chain",
-          "line": 338
+          "line": 383
         },
         {
           "name": "available_models",
-          "line": 343
+          "line": 388
         },
         {
           "name": "provider_status",
-          "line": 355
+          "line": 400
         },
         {
           "name": "unified_catalog",
-          "line": 379
+          "line": 424
         },
         {
           "name": "model_notice",
-          "line": 410
+          "line": 455
         },
         {
           "name": "normalize_model_name",
-          "line": 434
+          "line": 479
         },
         {
           "name": "_fallback_candidates",
-          "line": 458
+          "line": 503
         },
         {
           "name": "_load_provider_chain",
-          "line": 469
+          "line": 514
         },
         {
           "name": "_load_model_name",
-          "line": 510
+          "line": 555
         },
         {
           "name": "_build_provider",
-          "line": 523
+          "line": 568
         },
         {
           "name": "_load_env_key",
-          "line": 566
+          "line": 611
         },
         {
           "name": "_load_xai_key",
-          "line": 573
+          "line": 618
         },
         {
           "name": "_provider_is_available",
-          "line": 580
+          "line": 624
         }
       ],
       "symbolic_callees": [
         "<dynamic>.join",
+        "API_FILE_SETTINGS.get",
         "AureonProvider",
         "CodingContractError",
         "DEFAULT_MODEL_PRESETS.items",
@@ -10054,24 +10067,24 @@
         "RuntimeError",
         "SelectedCodingProfileV2.from_dict",
         "ValueError",
+        "_api_file_provider",
+        "_read_api_file",
+        "_read_api_file().items",
         "adapter.generate_exact",
         "any",
         "asdict",
         "bool",
         "candidates.extend",
+        "data.decode",
+        "data.decode().splitlines",
         "diagnostic.get",
-        "env_path.exists",
-        "env_path.read_text",
-        "env_path.read_text().splitlines",
         "errors.append",
+        "frozenset",
         "isinstance",
         "item.get",
         "json.dumps",
         "json.loads",
         "len",
-        "line.split",
-        "line.startswith",
-        "line[data].strip",
         "load_api_environment",
         "logger.exception",
         "logging.getLogger",
@@ -10083,8 +10096,12 @@
         "normalized.lower",
         "normalized.lower().startswith",
         "normalized.split",
+        "os.fdopen",
+        "os.fstat",
         "os.getenv",
         "os.getenv().strip",
+        "os.getuid",
+        "os.open",
         "payload.get",
         "provider.diagnostics",
         "provider.generate",
@@ -10092,6 +10109,9 @@
         "provider.strip().lower",
         "providers.append",
         "raw.strip",
+        "raw.strip().removeprefix",
+        "raw.strip().removeprefix().partition",
+        "read_nebius_api_key",
         "request.validate",
         "rows.append",
         "runtime_state_dir",
@@ -10122,10 +10142,12 @@
         "self.providers_path.exists",
         "self.providers_path.read_text",
         "self.providers_path.write_text",
-        "self.strict_status",
         "set",
+        "stat.S_ISREG",
         "str",
         "str().strip",
+        "stream.fileno",
+        "stream.read",
         "strict_coding.to_dict",
         "tried.add",
         "type",
@@ -10134,10 +10156,11 @@
         "value.strip",
         "value.strip().strip",
         "value.strip().strip().strip",
-        "values.items"
+        "values.get",
+        "values.get().strip"
       ],
-      "call_site_count": 216,
-      "call_sites_sha256": "466bc01df77962981be83282bb8ef082261bfef42f88f5ce169768177b9731da"
+      "call_site_count": 237,
+      "call_sites_sha256": "7b00cef347c7bf595b7bb57a4b2a4ff5f9819a27fc65c3ce5532bb20c984fbc8"
     },
     "runtime/webapp.py": {
       "path": "runtime/webapp.py",
