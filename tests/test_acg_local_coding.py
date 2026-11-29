@@ -367,6 +367,49 @@ class LocalCodingTests(unittest.TestCase):
         self.assertEqual(accepted, controller.read_coding_backend(case.owner_read, bounded.task_id))
         self.assertEqual(case.factory.calls, 0)
 
+    def test_queued_task_policy_expiry_retires_unstarted_slot(self):
+        from unittest.mock import patch
+
+        from runtime.mission.coding_tasks import CodingModelAdmissionDenied, _require_selected_policy_fit
+
+        case, controller, profile = self.model_intake()
+        task = replace(case.task, task_id="expires-before-claim", max_output_tokens=256)
+        controller.request(case.owner_manage, "create_task", {"task": task.to_dict()})
+        binding = controller.bind_coding_backend(case.owner_manage, task.task_id, case.choice(profile),
+            case.policy(profile, task, max_total_cost_nano_usd=MAX_COST_NANO)).to_dict()
+        policy, selection = binding['run_policy'], binding['selection']
+        checks = iter((policy['issued_at'] + 1, policy['expires_at']))
+
+        def preflight(tx, task_id):
+            self.assertEqual(task_id, task.task_id)
+            _require_selected_policy_fit(task, selection, policy, next(checks))
+            return task
+
+        with (patch.object(controller, '_require_runnable_task', side_effect=preflight),
+              self.assertRaisesRegex(CodingModelAdmissionDenied, '^CODING_MODEL_POLICY_EXPIRED$')):
+            controller.request(case.owner_manage, 'start', {'task_id': task.task_id})
+        view = controller.request(case.owner_read, 'read_status', {'task_id': task.task_id})
+        self.assertEqual(view['state'], 'QUEUED')
+        self.assertFalse(controller.lifecycle_snapshot().work)
+        self.assertEqual(case.factory.calls, 0)
+
+    def test_selected_native_admission_invalidation_interrupts_original_token(self):
+        from types import SimpleNamespace
+
+        from runtime.meta_hackathon.native_authority import NativeLifecycle, NativePhase
+
+        lifecycle = NativeLifecycle(SimpleNamespace(runner=SimpleNamespace(), spec=SimpleNamespace(selected_coding=True)))
+        selected, legacy = CancellationToken(), CancellationToken()
+        lifecycle._phase = NativePhase.ACTIVE
+        lifecycle._handles = {
+            'coding': SimpleNamespace(role='CODING_WORKER', cancel=selected),
+            'legacy': SimpleNamespace(role='LEGACY_MISSION', cancel=legacy),
+        }
+        lifecycle.invalidate_admission()
+        self.assertEqual(lifecycle.phase, NativePhase.FENCED)
+        self.assertTrue(selected.cancelled)
+        self.assertFalse(legacy.cancelled)
+
     def test_model_receipts_expose_original_signed_review_and_validated_counts(self):
         from runtime.core_admission import Capability
         from runtime.memory_patch.audit import append_domain_event
@@ -576,6 +619,17 @@ class LocalCodingTests(unittest.TestCase):
                 worker.start(self.task)
         self.assertIsNone(worker.current)
         self.assertEqual(worker.attempt, 0)
+
+        from runtime.providers.live_gate import LiveCallBlocked
+
+        billing = {"account_evidence_sha256": "c" * 64, "input_nano_per_token": 60,
+                   "output_nano_per_token": 240, "reviewed_at": self.now - 5}
+        with (patch("runtime.meta_hackathon.selected_coding.read_nebius_api_key", return_value="TEST_ONLY"),
+              patch("runtime.meta_hackathon.selected_coding._billing", return_value=billing),
+              patch("runtime.meta_hackathon.selected_coding.one_call_gate", side_effect=LiveCallBlocked("TEST_ONLY")),
+              self.assertRaisesRegex(WorkerError, "^CODING_MODEL_LOCAL_EVIDENCE_REQUIRED$")):
+            worker.start(self.task)
+        self.assertIsNone(worker.current)
 
     def test_exact_approval_and_test_transport_cannot_settle_a_live_turn(self):
         """Exercise the selected supervisor while confining all HTTP to a test listener."""

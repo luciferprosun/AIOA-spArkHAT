@@ -823,6 +823,12 @@ class NativeLifecycle:
         gate = getattr(self.foundation.runner, "execution_gate", None)
         with gate.hold() if gate is not None else nullcontext():
             with self.lock:
+                if getattr(getattr(self.foundation, 'spec', None), 'selected_coding', False):
+                    # The owned coding handle supplies the exact transport token.
+                    # Interrupt it before publishing a new admission generation.
+                    for handle in self._handles.values():
+                        if handle.role == 'CODING_WORKER':
+                            handle.cancel.cancel()
                 self.admission_generation += 1
                 self.fence_sequence += 1
                 fence=self._fence

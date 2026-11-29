@@ -58,6 +58,10 @@ STATES = (
 )
 
 
+class CodingModelAdmissionDenied(WarrantError):
+    """Definite rejection from the pure selected-model admission checks."""
+
+
 @dataclass(frozen=True, slots=True)
 class CodingRun:
     """Host-injected run binding; never accepted from model/HTTP JSON."""
@@ -182,7 +186,7 @@ def _require_selected_policy_fit(task, selection, policy, now):
     try:
         require_selected_policy_fit(task, selection, policy, now=now)
     except WorkerError as error:
-        raise WarrantError(str(error)) from None
+        raise CodingModelAdmissionDenied(str(error)) from None
 
 
 def _read_loop_result(tx, row, task):
@@ -572,16 +576,17 @@ class CoreCodingTasks:
             from runtime.meta_hackathon.native_coding import NativeCodingHost
             from types import MethodType
             access = self.native_access
-            require(access is not None and self.coding_access is access
+            if not (access is not None and self.coding_access is access
                     and self.coding_backend_registry is access.foundation.coding_backend_registry
                     and access.foundation.spec.selected_coding
                     and type(self.run_factory) is MethodType and self.run_factory.__func__ is NativeCodingHost.run_factory
                     and self.run_factory.__self__ is access.foundation.owner._native_coding
-                    and access.foundation.owner.coding_tasks is self, 'CODING_MODEL_WORKER_NOT_READY')
+                    and access.foundation.owner.coding_tasks is self):
+                raise CodingModelAdmissionDenied('CODING_MODEL_WORKER_NOT_READY')
             _require_selected_policy_fit(task, binding['selection'], binding['run_policy'], self.clock())
-            require(binding['selected_by_session_digest'] == canonical_sha256(self.journal.ledger.core._session)
-                    and binding['selection']['model_id'] in self.journal.ledger.core._assignment.model_binding_ids,
-                    'CODING_MODEL_SESSION_CHANGED')
+            if not (binding['selected_by_session_digest'] == canonical_sha256(self.journal.ledger.core._session)
+                    and binding['selection']['model_id'] in self.journal.ledger.core._assignment.model_binding_ids):
+                raise CodingModelAdmissionDenied('CODING_MODEL_SESSION_CHANGED')
             return task
         require(self.coding_backend_registry is None, "CODING_BACKEND_BINDING_REQUIRED")
         return task
@@ -801,6 +806,7 @@ class CoreCodingTasks:
                 active = existing
         if existing is not None:
             return self._run(principal, Capability.MANAGE, lambda tx: self._view(self._load(tx, task_id)[1]))
+        running_ack = False
         try:
             if self.native_access is not None:
                 lifecycle = self.native_access.foundation.lifecycle
@@ -810,20 +816,24 @@ class CoreCodingTasks:
                 require(not active['cancel'].cancelled and not self.closed, "CODING_CANCELLED")
                 self._transition(fresh, task_id, ('QUEUED',), 'RUNNING', idempotent=False,
                                  admission=True, owned_active=active)
+                running_ack = True
             if self.native_access is not None:
                 lifecycle.before_start(active['native_handle'])
             with self._active_lock:
                 require(not active['cancel'].cancelled and not self.closed, "CODING_CANCELLED")
                 active['thread'].start()
-        except BaseException:
+        except BaseException as error:
             gate = getattr(self.journal.ledger.runner, "execution_gate", None)
             with gate.hold() if gate is not None else nullcontext():
                 active['cancel'].cancel()
-            active['done'].set()
-            # A lost durable claim ACK is unresolved and never starts a thread.
-            # Keep the published ownership until canonical recovery proves idle.
-            active['quarantined'] = True
-            if self.native_access is not None and active.get('native_handle') is not None:
+            denied = isinstance(error, CodingModelAdmissionDenied) and not running_ack
+            with self._active_lock:
+                active['completed' if denied else 'quarantined'] = True
+                active['done'].set()
+            if denied:
+                self._retire_finished()
+            # A lost durable claim ACK retains ownership for canonical recovery.
+            elif self.native_access is not None and active.get('native_handle') is not None:
                 self.native_access.foundation.lifecycle.quarantine(active['native_handle'])
             raise
         return self._run(principal, Capability.MANAGE, lambda tx: self._view(self._load(tx, task_id)[1]))
@@ -2059,10 +2069,6 @@ def coding_http_request(connection_file, action, payload):
         action
         in (
             "create_task",
-            "bind_backend",
-            "review_model",
-            "approve_model",
-            "reconcile_model",
             "read_status",
             "get_receipts",
             "cancel",

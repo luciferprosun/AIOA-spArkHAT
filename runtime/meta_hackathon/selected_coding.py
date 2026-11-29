@@ -33,6 +33,7 @@ from runtime.mission.worker import WorkerError, WorkerOutcomeUnknown, WorkerResu
 from runtime.mobile_gateway import wire
 from runtime.mobile_gateway.service import plain
 from runtime.providers.config import read_nebius_api_key
+from runtime.providers.exact import ExactCallError
 from runtime.providers.live_gate import LiveCallBlocked
 
 from .model_qualification import _billing, _warrant, one_call_gate
@@ -391,9 +392,12 @@ class SelectedCodingWorker:
                 "CODING_MODEL_PRICE_CHANGED",
             )
             call_id = _call_id(task, self.binding, self.attempt)
-            gate, _, suite = one_call_gate(
-                instance, call_id, "GO_CODING_MODEL_TURN", context.expires_at
-            )
+            try:
+                gate, _, suite = one_call_gate(
+                    instance, call_id, "GO_CODING_MODEL_TURN", context.expires_at
+                )
+            except (LiveCallBlocked, OSError, ValueError):
+                raise WorkerError("CODING_MODEL_LOCAL_EVIDENCE_REQUIRED") from None
             with self.host.authority(Capability.READ) as reader:
                 state = self.host.foundation.governor.inspect(reader)
             epoch = state["epoch"]
@@ -406,15 +410,18 @@ class SelectedCodingWorker:
                 "WORKER_SCOPE_OR_BUDGET_UNAVAILABLE",
             )
             with self.host.authority(Capability.COMMIT) as principal:
-                worker = QualifiedModelWorker.live(
-                    task,
-                    api_key=key,
-                    gate=gate,
-                    capsule_digest=instance.source[1],
-                    lease_digest=worker_lease_digest(principal, epoch),
-                    price_checked_at=billing["reviewed_at"],
-                    coding_context=context,
-                )
+                try:
+                    worker = QualifiedModelWorker.live(
+                        task,
+                        api_key=key,
+                        gate=gate,
+                        capsule_digest=instance.source[1],
+                        lease_digest=worker_lease_digest(principal, epoch),
+                        price_checked_at=billing["reviewed_at"],
+                        coding_context=context,
+                    )
+                except (ExactCallError, LiveCallBlocked):
+                    raise WorkerError("CODING_MODEL_REQUEST_DENIED") from None
                 operation = worker.operation(principal, epoch)
                 warrant = _warrant(
                     instance,
