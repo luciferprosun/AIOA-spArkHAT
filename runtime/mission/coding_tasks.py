@@ -417,11 +417,16 @@ class CoreCodingTasks:
             require(len(work) <= 4, "CODING_OWNERSHIP_LIMIT")
             return CodingLifecycleSnapshot(self.closed, work)
 
+    def _stop_serializer(self):
+        if self.coding_access is not None and self.coding_access.foundation.spec.selected_coding:
+            return self.journal.ledger.runner._factory.lock
+        return nullcontext()
+
     def drain(self, timeout_seconds):
         require(type(timeout_seconds) in (int, float) and 0 <= timeout_seconds <= 30, "CODING_DRAIN_BOUND")
         gate = getattr(self.journal.ledger.runner, "execution_gate", None)
         with gate.hold() if gate is not None else nullcontext():
-            with self._active_lock:
+            with self._active_lock, self._stop_serializer():
                 self.closed = True
                 work = (tuple(self._active.values()) + tuple(self._effect_ownership.values())
                         + tuple(child for item in self._effect_ownership.values()
@@ -1037,7 +1042,10 @@ class CoreCodingTasks:
             active = self._active.get(task_id)
             if active is None:
                 return None
-            active["cancel"].cancel()
+            # Match paid START's active-lock -> Core-lock ordering. STOP's
+            # token invalidation is ordered against approval, START and POST.
+            with self._stop_serializer():
+                active["cancel"].cancel()
             producer = active["producer"]
             completed = active.get("completed") is True and not active.get("quarantined")
         if producer is not None and not completed:

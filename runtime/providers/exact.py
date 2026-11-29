@@ -275,7 +275,8 @@ def exact_request_body(request: ExactRequest) -> bytes:
 
 
 def generate_http_exact(adapter, request: ExactRequest, cancel: CancellationToken,
-                        deadline: float, *, fixture: bool = False, before_send=None) -> ProviderResult:
+                        deadline: float, *, fixture: bool = False, before_send=None,
+                        begin_post=None) -> ProviderResult:
     request.validate()
     cancel.check(deadline)
     if (adapter.provider != request.provider_connection_id
@@ -338,6 +339,8 @@ def generate_http_exact(adapter, request: ExactRequest, cancel: CancellationToke
         release_scope = before_send(body) if before_send is not None else None
         with release_scope if release_scope is not None else nullcontext():
             check_call()
+            if begin_post is not None:
+                begin_post()
             connection.request('POST', parsed.path.rstrip('/') + '/chat/completions', body,
                                {'Authorization': 'Bearer ' + adapter.api_key,
                                 'Content-Type': 'application/json', 'Accept': 'application/json'})
@@ -349,22 +352,28 @@ def generate_http_exact(adapter, request: ExactRequest, cancel: CancellationToke
             raise ExactCallError('HTTP_BODY_LIMIT_EXCEEDED')
         chunks = []
         received = 0
-        while True:
+        chunked_complete = False
+        while not response.isclosed():
             check_call()
-            if response.isclosed():
-                break
             if transport_socket is not None:
                 transport_socket.settimeout(max(.001, call_deadline - time.monotonic()))
             chunk = response.read1(min(8192, request.max_response_bytes + 1 - received))
             if not chunk:
+                # HTTPResponse clears chunk_left only after the zero chunk.
+                # Closing the connection during cancellation also clears fp.
+                chunked_complete = response.chunked and response.chunk_left is None and response.isclosed()
                 break
             chunks.append(chunk)
             received += len(chunk)
             if received > request.max_response_bytes:
                 raise ExactCallError('HTTP_BODY_LIMIT_EXCEEDED')
-        check_call()
         if length is not None and received != int(length):
             raise ExactCallError('INCOMPLETE_HTTP_BODY')
+        # For a paid coding call, a complete HTTP frame is already evidence.
+        # Cancellation-induced EOF on a close-delimited response is ambiguous.
+        framed = length is not None and not response.chunked or chunked_complete
+        if begin_post is None or not framed:
+            check_call()
         if response.status != 200:
             # The error body has already been bounded. Do not expose it at all.
             raise ExactCallError(f'PROVIDER_HTTP_{response.status}')

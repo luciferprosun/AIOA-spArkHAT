@@ -964,7 +964,18 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                             if not separator or action is None:raise ValueError('CODING_ROUTE_DENIED')
                             payload={'task_id':task_id}
                     else:action=route
-                    result=self._service().coding_request(action,payload,intent=self.headers.get('X-AIOA-Intent'))
+                    service = self._service()
+                    intent = self.headers.get('X-AIOA-Intent')
+                    if (method == 'POST' and service.native_access is not None
+                            and service.native_access.foundation.spec.selected_coding):
+                        # Body parsing can outlive the authenticated console.
+                        # Serialize the fresh cookie check with console rotation.
+                        with service.lock:
+                            if not self._check_console_cookie() or not self._check_token():
+                                return
+                            result = service.coding_request(action, payload, intent=intent)
+                    else:
+                        result = service.coding_request(action, payload, intent=intent)
                     self._write_json(HTTPStatus.OK,result)
                     return
                 fixed={('GET','/api/agent/status'):'status',('GET','/api/agent/providers'):'providers',
@@ -1333,6 +1344,8 @@ def make_mobile_operator_server(owner, *, service=None):
                         owner.public_settings()  # Requires current source and qualified TLS.
                         with service.lock:
                             import time
+                            if owner.foundation is not None and owner.foundation.spec.selected_coding:
+                                owner.foundation.lifecycle.stop_selected_console_work()
                             service.csrf_token=secrets.token_urlsafe(32)
                             service._mobile_console_uid=None
                             service._mobile_console_cookie=None

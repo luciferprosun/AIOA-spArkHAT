@@ -169,13 +169,13 @@ class NativeCodingHost:
         self.materializations, self.jobs, self.runs, self.effects = {}, {}, {}, {}
 
     @contextmanager
-    def authority(self, purpose):
+    def authority(self, purpose, *, settlement=False):
         from .native_authority import NativeAccessUse, NativePhase
         f = self.foundation
         use = NativeAccessUse.READ if purpose is Capability.READ else NativeAccessUse.EXECUTION
         if f.lifecycle.phase is not NativePhase.ACTIVE and purpose is not Capability.READ:
             use = NativeAccessUse.CONTROL
-        if getattr(f.lifecycle._boundary, 'settlement_handle', None) is not None:
+        if settlement or getattr(f.lifecycle._boundary, 'settlement_handle', None) is not None:
             use = NativeAccessUse.SETTLEMENT
         capture = f.access.capture(purpose, use=use)
         try:

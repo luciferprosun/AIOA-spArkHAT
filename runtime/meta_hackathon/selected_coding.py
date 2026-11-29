@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from lab.archaioa.evidence import EvidenceRef
-from lab.archaioa.outcome import Applied
+from lab.archaioa.outcome import Applied, NotApplied
 from lab.archaioa.warrant import EffectWarrant
 from runtime.core_admission import AdmissionError, Capability
 from runtime.memory_patch.contracts.serialization import canonical_sha256
@@ -85,7 +85,7 @@ def _terminal_readback(task, binding, attempt, approval, warrant, intent, receip
                 and wire.HEX64.fullmatch(receipt["candidate_digest"])
             )
             or (
-                receipt["mailbox_status"] == "FAILED"
+                receipt["mailbox_status"] in ("FAILED", "CANCELLED")
                 and receipt["finish_reason"] in ("length", "stop")
                 and receipt["candidate_digest"] is None
             )
@@ -149,7 +149,7 @@ def _terminal_readback(task, binding, attempt, approval, warrant, intent, receip
 
 
 def retained_model_turn(tx, journal, identity, task, binding, attempt, *, settle=False):
-    """Join existing signed records. Settlement can only close an observed charge."""
+    """Join signed transport evidence with the original approval and START."""
     call_id = _call_id(task, binding, attempt)
     row = _signed_row(
         tx, identity, "coding-approval-" + call_id, "approval", kind=RecordKind.APPROVAL
@@ -239,23 +239,54 @@ def retained_model_turn(tx, journal, identity, task, binding, attempt, *, settle
     view["state"] = "STARTED_OUTCOME_UNKNOWN"
     ref = canonical_sha256(warrant.digest())
     signed_release = _signed_row(tx, identity, "worker-release-" + ref, "proof")
-    if signed_release is None:
+    if signed_release is not None:
+        require(
+            signed_release["proof"] == release
+            and release["operation"] == intent["operation"]
+            and release["reservation_digest"] == intent["reservation"],
+            "CODING_MODEL_RELEASE_BINDING",
+        )
+        view["signed_release"] = signed_release
+    packet = _signed_row(tx, identity, "worker-" + ref, "receipt") if signed_release is not None else None
+    no_post = _signed_row(tx, identity, "worker-no-post-" + ref, "proof")
+    if no_post is not None:
+        require(tx.get(RecordKind.RECEIPT, "worker-" + ref) is None
+                and intent["schema"] == WORKER_KIND
+                and payload["scope"] == "LIVE"
+                and release["operation"] == intent["operation"]
+                and release["reservation_digest"] == intent["reservation"]
+                and no_post["proof"] == {
+                    "schema": "aioa.coding-model-no-post.v1",
+                    "warrant_digest": warrant.digest(),
+                    "operation_hash": warrant.operation_hash,
+                    "reservation_digest": intent["reservation"],
+                    "worker_session_id": payload["worker_session_id"],
+                }, "WORKER_NO_POST_UNPROVEN")
+        observation = {"no_post": no_post}
+        certificate = EvidenceRef(
+            "coding-no-post", "no-effect-certificate",
+            "sha256:" + canonical_sha256(no_post["proof"]), "v1",
+        )
+        proof = {
+            "schema": "aioa.coding-model-no-post-readback.v1",
+            "warrant": warrant.digest(),
+            "binding_digest": binding.digest,
+            "owner_review_digest": approval["review_digest"],
+            "certificate": certificate.digest,
+            "automatic_retry": False,
+        }
+        readback = EvidenceRef(
+            "coding-readback", "independent-readback", "sha256:" + canonical_sha256(proof), "v1",
+        )
+        resolution = Reconciliation(warrant.operation_hash, NotApplied(), certificate, readback)
+    elif packet is not None:
+        observation = packet
+        proof, resolution = _terminal_readback(
+            task, binding, attempt, approval, warrant, intent, packet["receipt"]
+        )
+    else:
         require(intent["resolution"] is None, "CODING_MODEL_READBACK_REQUIRED")
         return view
-    require(
-        signed_release["proof"] == release
-        and release["operation"] == intent["operation"]
-        and release["reservation_digest"] == intent["reservation"],
-        "CODING_MODEL_RELEASE_BINDING",
-    )
-    view["signed_release"] = signed_release
-    packet = _signed_row(tx, identity, "worker-" + ref, "receipt")
-    if packet is None:
-        require(intent["resolution"] is None, "CODING_MODEL_READBACK_REQUIRED")
-        return view
-    proof, resolution = _terminal_readback(
-        task, binding, attempt, approval, warrant, intent, packet["receipt"]
-    )
     key = "coding-turn-" + ref
     if intent["resolution"] is None:
         require(
@@ -265,7 +296,7 @@ def retained_model_turn(tx, journal, identity, task, binding, attempt, *, settle
             return {
                 **view,
                 "state": "RECEIPT_AWAITING_RECONCILIATION",
-                "observation": packet,
+                "observation": observation,
             }
         epoch = journal.governor._load(tx)["epoch"]
         journal.apply_resolution_in_transaction(tx, warrant, epoch, resolution)
@@ -285,7 +316,7 @@ def retained_model_turn(tx, journal, identity, task, binding, attempt, *, settle
         **view,
         "state": "SETTLED",
         "readback": signed,
-        "observation": packet,
+        "observation": observation,
         "resolution": resolution.to_dict(),
     }
 
@@ -535,6 +566,13 @@ class SelectedCodingWorker:
                 signed = {"approval": approval, "signature": identity.sign(approval)}
 
                 def record_approval(tx):
+                    # STOP and session invalidation publish under this same
+                    # Core serializer. Repeat admission inside the transaction.
+                    self._active()
+                    require(time.time() < turn.review["expires_at"], "CODING_MODEL_POLICY_EXPIRED")
+                    capacity = foundation.governor._load(tx)
+                    foundation.governor._epoch(capacity, turn.warrant.lease_epoch)
+                    require(not capacity["kill"], "CODING_MODEL_STOPPED")
                     foundation.ledger.approve_in_transaction(tx, turn.warrant)
                     tx.insert(
                         StoredRecord(
@@ -613,7 +651,7 @@ class SelectedCodingWorker:
                 self._settle(turn, result)
             except (ValueError, OSError, RuntimeError):
                 raise WorkerOutcomeUnknown() from None
-        return events
+        return () if self.cancel_token.cancelled else events
 
     def _settle(self, turn, result):
         journal, identity = (
@@ -635,15 +673,21 @@ class SelectedCodingWorker:
             require(
                 view is not None
                 and view["state"] == "SETTLED"
-                and view["warrant_digest"] == turn.warrant.digest()
-                and view["observation"]["receipt"]["worker_session_id"]
-                == turn.worker.mailbox.session.session_id
-                and view["readback"]["proof"]["candidate"] == expected
-                and view["readback"]["proof"]["mailbox_status"] == result.status,
+                and view["warrant_digest"] == turn.warrant.digest(),
                 "CODING_MODEL_INDEPENDENT_READBACK",
             )
+            if view["resolution"]["outcome"]["contract_type"] == "NotApplied":
+                require(type(result) is not WorkerResult
+                        and view["observation"]["no_post"]["proof"]["worker_session_id"]
+                        == turn.worker.mailbox.session.session_id, "CODING_MODEL_INDEPENDENT_READBACK")
+            else:
+                require(view["observation"]["receipt"]["worker_session_id"]
+                        == turn.worker.mailbox.session.session_id
+                        and view["readback"]["proof"]["candidate"] == expected
+                        and view["readback"]["proof"]["mailbox_status"] == result.status,
+                        "CODING_MODEL_INDEPENDENT_READBACK")
 
-        with self.host.authority(Capability.COMMIT) as principal:
+        with self.host.authority(Capability.COMMIT, settlement=True) as principal:
             journal._run(principal, Capability.COMMIT, settle)
         with self.lock:
             turn.settled = True
