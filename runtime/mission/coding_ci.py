@@ -91,10 +91,11 @@ class CoreCodingCI:
         require(not self.tasks.closed, "CODING_CONTROLLER_CLOSED")
         self.tasks._require_principal(principal, Capability.MANAGE)
 
-    def _observe(self, principal):
+    def _observe(self, principal, *, guard=None, cancel=None):
         deadline = time.monotonic() + 45
         used = 0
-        cancel = CancellationToken()
+        if cancel is None:
+            cancel = CancellationToken()
         prefix = "/repos/" + self.binding.target.repository
 
         def consume(_method, _path):
@@ -106,6 +107,8 @@ class CoreCodingCI:
 
         def get(path):
             self._check(principal)
+            if guard is not None:
+                self.tasks._run(principal, Capability.MANAGE, guard)
             require(path == prefix or path.startswith(prefix + "/"), "CODING_CI_REPOSITORY_BOUNDARY")
             cancel.check(deadline)
             status, raw = _bounded_send(budget, self.binding.transport, "GET", path, None, None, cancel, 15)
@@ -126,16 +129,20 @@ class CoreCodingCI:
                 and len(canonical_json_bytes(report)) <= 32768, "CODING_CI_OBSERVATION_BINDING")
         return report
 
-    def observe(self, principal, task_id):
+    def observe(self, principal, task_id, *, guard=None, cancel=None):
         self._check(principal)
 
         def snapshot(tx):
+            if guard is not None:
+                guard(tx)
             task_row, _, task = self.tasks._load(tx, task_id)
             prior = tx.get(RecordKind.OPERATION, self._key(tx, task))
             return task_row, task, self._identity(tx, task), prior
 
         task_row, task, publication, prior = self.tasks._run(principal, Capability.MANAGE, snapshot)
-        report = self._observe(principal)
+        report = self._observe(principal) if guard is None and cancel is None else self._observe(
+            principal, guard=guard, cancel=cancel,
+        )
         evidence = {"schema": SCHEMA, "task_id": task_id, "task_digest": task.digest,
                     "publication_receipt_sha256": publication, "observation": report,
                     "observed_at": int(self.tasks.journal.ledger.clock().timestamp()),
@@ -143,6 +150,8 @@ class CoreCodingCI:
         signed = {**evidence, "signature": self.tasks.capsules.identity.sign(evidence)}
 
         def save(tx):
+            if guard is not None:
+                guard(tx)
             current, _, current_task = self.tasks._load(tx, task_id)
             key = self._key(tx, task)
             previous = tx.get(RecordKind.OPERATION, key)

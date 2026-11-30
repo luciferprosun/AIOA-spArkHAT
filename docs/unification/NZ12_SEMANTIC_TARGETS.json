@@ -10166,256 +10166,272 @@
     },
     "runtime/webapp.py": {
       "path": "runtime/webapp.py",
-      "git_blob": "9c0c0c215e7fce04c40d9d62e2e9788d8acf1b34",
-      "sha256": "b9d5be581b5197f54102acc95980973e976226ddd76d1c5ebbfbe0f7197f6148",
+      "git_blob": "5e9a2b92a29fbded79c992fc94f6c3edee1ab1f8",
+      "sha256": "dc75390ddb24b5d58cbed987dff2bb594cb40e8d36185c8d8584844e418b41aa",
       "definitions": [
         {
+          "name": "_coding_mission_purpose",
+          "line": 65
+        },
+        {
           "name": "WebRuntimeService",
-          "line": 64
+          "line": 75
         },
         {
           "name": "get_service",
-          "line": 420
+          "line": 445
         },
         {
           "name": "_native_coding_route",
-          "line": 431
+          "line": 456
         },
         {
           "name": "AOIAWebHandler",
-          "line": 443
+          "line": 468
         },
         {
           "name": "make_mobile_operator_server",
-          "line": 1333
+          "line": 1398
         },
         {
           "name": "mobile_operator_client",
-          "line": 1392
+          "line": 1457
         },
         {
           "name": "make_server",
-          "line": 1417
+          "line": 1482
         },
         {
           "name": "_launch_mobile_console",
-          "line": 1465
+          "line": 1530
         },
         {
           "name": "_open_mobile_console",
-          "line": 1471
+          "line": 1536
         },
         {
           "name": "_parser",
-          "line": 1480
+          "line": 1545
         },
         {
           "name": "_launch_bounded",
-          "line": 1510
+          "line": 1575
         },
         {
           "name": "main",
-          "line": 1542
+          "line": 1607
         },
         {
           "name": "__init__",
-          "line": 67
+          "line": 78
         },
         {
           "name": "bounded_profile",
-          "line": 159
+          "line": 170
         },
         {
           "name": "_require_bounded",
-          "line": 162
+          "line": 173
         },
         {
           "name": "mobile_operator_request",
-          "line": 175
+          "line": 186
         },
         {
           "name": "authority_payload",
-          "line": 192
+          "line": 203
         },
         {
           "name": "close",
-          "line": 200
+          "line": 211
         },
         {
           "name": "meta_request",
-          "line": 206
+          "line": 217
         },
         {
           "name": "status_payload",
-          "line": 226
+          "line": 237
         },
         {
           "name": "coding_request",
-          "line": 273
+          "line": 284
+        },
+        {
+          "name": "propose_coding_mission",
+          "line": 321
         },
         {
           "name": "agent_request",
-          "line": 306
+          "line": 331
         },
         {
           "name": "switch_model",
-          "line": 310
+          "line": 335
         },
         {
           "name": "run_prompt",
-          "line": 320
+          "line": 345
         },
         {
           "name": "_personal_ai_projection",
-          "line": 326
+          "line": 351
         },
         {
           "name": "personal_ai_status",
-          "line": 350
+          "line": 375
         },
         {
           "name": "personal_ai_prepare",
-          "line": 367
+          "line": 392
         },
         {
           "name": "personal_ai_approve",
-          "line": 376
+          "line": 401
         },
         {
           "name": "personal_ai_resume",
-          "line": 382
-        },
-        {
-          "name": "personal_ai_restart",
-          "line": 388
-        },
-        {
-          "name": "personal_ai_replay",
           "line": 407
         },
         {
+          "name": "personal_ai_restart",
+          "line": 413
+        },
+        {
+          "name": "personal_ai_replay",
+          "line": 432
+        },
+        {
           "name": "__init__",
-          "line": 449
+          "line": 474
         },
         {
           "name": "_service",
-          "line": 457
+          "line": 482
         },
         {
           "name": "handle",
-          "line": 460
+          "line": 485
         },
         {
           "name": "parse_request",
-          "line": 471
+          "line": 496
         },
         {
           "name": "send_error",
-          "line": 501
+          "line": 526
         },
         {
           "name": "end_headers",
-          "line": 507
+          "line": 532
         },
         {
           "name": "do_GET",
-          "line": 524
+          "line": 549
         },
         {
           "name": "do_POST",
-          "line": 710
+          "line": 735
         },
         {
           "name": "_handle_nonzero",
-          "line": 873
+          "line": 909
         },
         {
           "name": "_handle_personal_ai",
-          "line": 889
+          "line": 925
         },
         {
           "name": "_check_memory_patch_operator",
-          "line": 916
+          "line": 952
         },
         {
           "name": "_handle_memory_patch",
-          "line": 928
+          "line": 964
+        },
+        {
+          "name": "_handle_mission_chat",
+          "line": 997
+        },
+        {
+          "name": "_write_agent_denial",
+          "line": 1018
         },
         {
           "name": "_handle_agent",
-          "line": 961
+          "line": 1027
         },
         {
           "name": "_handle_meta",
-          "line": 1016
+          "line": 1081
         },
         {
           "name": "_handle_mobile_console_delivery",
-          "line": 1039
+          "line": 1104
         },
         {
           "name": "_handle_mobile_operator",
-          "line": 1079
+          "line": 1144
         },
         {
           "name": "_handle_mobile",
-          "line": 1115
+          "line": 1180
         },
         {
           "name": "_check_local_request",
-          "line": 1158
+          "line": 1223
         },
         {
           "name": "_check_native_coding_auth",
-          "line": 1196
-        },
-        {
-          "name": "_require_console_cookie",
-          "line": 1224
-        },
-        {
-          "name": "_check_console_cookie",
-          "line": 1235
-        },
-        {
-          "name": "_check_token",
-          "line": 1243
-        },
-        {
-          "name": "_write_cpl_error",
-          "line": 1250
-        },
-        {
-          "name": "log_message",
-          "line": 1257
-        },
-        {
-          "name": "_read_json_body",
           "line": 1261
         },
         {
-          "name": "_write_json",
+          "name": "_require_console_cookie",
+          "line": 1289
+        },
+        {
+          "name": "_check_console_cookie",
+          "line": 1300
+        },
+        {
+          "name": "_check_token",
           "line": 1308
         },
         {
+          "name": "_write_cpl_error",
+          "line": 1315
+        },
+        {
+          "name": "log_message",
+          "line": 1322
+        },
+        {
+          "name": "_read_json_body",
+          "line": 1326
+        },
+        {
+          "name": "_write_json",
+          "line": 1373
+        },
+        {
           "name": "Handler",
-          "line": 1350
+          "line": 1415
         },
         {
           "name": "Server",
-          "line": 1387
+          "line": 1452
         },
         {
           "name": "write_json",
-          "line": 1262
+          "line": 1327
         },
         {
           "name": "handle",
-          "line": 1351
+          "line": 1416
         },
         {
           "name": "invalidate",
-          "line": 1374
+          "line": 1439
         }
       ],
       "symbolic_callees": [
@@ -10430,6 +10446,7 @@
         "DemoComposition",
         "ExactCallError",
         "Lock",
+        "MISSION_ACTION_CAPABILITIES.get",
         "MappingProxyType",
         "MemoryPatchError",
         "MetaModelProvider",
@@ -10451,6 +10468,7 @@
         "ThreadingHTTPServer",
         "ValueError",
         "WebRuntimeService",
+        "_coding_mission_purpose",
         "_launch_bounded",
         "_launch_mobile_console",
         "_native_coding_route",
@@ -10458,6 +10476,7 @@
         "_parser",
         "_parser().parse_args",
         "accepted.append",
+        "action.startswith",
         "actions.get",
         "all",
         "allowed.issuperset",
@@ -10566,6 +10585,8 @@
         "root.resolve",
         "root.stat",
         "route.partition",
+        "route.removeprefix",
+        "route.startswith",
         "scheduler.journal.reservations",
         "secrets.token_hex",
         "secrets.token_urlsafe",
@@ -10577,6 +10598,7 @@
         "self._handle_agent",
         "self._handle_memory_patch",
         "self._handle_meta",
+        "self._handle_mission_chat",
         "self._handle_mobile",
         "self._handle_mobile_console_delivery",
         "self._handle_mobile_operator",
@@ -10602,8 +10624,10 @@
         "self._service().runtime.plan_critical_loop",
         "self._service().status_payload",
         "self._service().switch_model",
+        "self._write_agent_denial",
         "self._write_cpl_error",
         "self._write_json",
+        "self.coding_request",
         "self.connection.do_handshake",
         "self.connection.settimeout",
         "self.connection.version",
@@ -10659,6 +10683,7 @@
         "service.meta_owner.read",
         "service.mobile_operator_request",
         "service.preview",
+        "service.propose_coding_mission",
         "service.run",
         "service.runtime.provider_manager.available_models",
         "service.runtime.provider_manager.describe",
@@ -10709,8 +10734,8 @@
         "worker.start",
         "write_json"
       ],
-      "call_site_count": 900,
-      "call_sites_sha256": "5847d033b94bae3c359fffac6b0071a81c503930a4d5b62bf6a08379d4e3439e"
+      "call_site_count": 929,
+      "call_sites_sha256": "096f369eaebb43253be28b3c14e13a77e7aa515691dc5de4b2e1eace4e9cdd4c"
     },
     "runtime/mission/patch_capsule.py": {
       "path": "runtime/mission/patch_capsule.py",
@@ -12862,8 +12887,8 @@
     },
     "runtime/mission/coding_tasks.py": {
       "path": "runtime/mission/coding_tasks.py",
-      "git_blob": "0ba2dbe6042855deda299aa42dda9fdc4276331b",
-      "sha256": "729c5010a57a546fd8eebb59f6d500fa1035d7f6df76efb3b45d52acd181d0dc",
+      "git_blob": "59c99548b996c3ccd2a8df70ff5f2309a0edc9cf",
+      "sha256": "d95103746363f798d1b3b35288566f661761e8fde80337eb4f5640db9481c617",
       "definitions": [
         {
           "name": "CodingModelAdmissionDenied",
@@ -12911,19 +12936,19 @@
         },
         {
           "name": "coding_cli_request",
-          "line": 2100
+          "line": 2164
         },
         {
           "name": "run_coding_cli",
-          "line": 2105
+          "line": 2169
         },
         {
           "name": "coding_http_request",
-          "line": 2149
+          "line": 2221
         },
         {
           "name": "run_coding_http_cli",
-          "line": 2241
+          "line": 2307
         },
         {
           "name": "__post_init__",
@@ -12935,267 +12960,279 @@
         },
         {
           "name": "bind_github_ci",
-          "line": 318
+          "line": 319
         },
         {
           "name": "bind_github_collaboration",
-          "line": 326
+          "line": 327
+        },
+        {
+          "name": "bind_coding_mission",
+          "line": 335
+        },
+        {
+          "name": "_github_ci_for",
+          "line": 348
         },
         {
           "name": "_require_native_binding",
-          "line": 334
+          "line": 355
         },
         {
           "name": "_require_principal",
-          "line": 345
+          "line": 366
         },
         {
           "name": "_authority",
-          "line": 363
-        },
-        {
-          "name": "_run",
           "line": 384
         },
         {
+          "name": "_run",
+          "line": 405
+        },
+        {
           "name": "_retire_finished",
-          "line": 415
+          "line": 436
         },
         {
           "name": "lifecycle_snapshot",
-          "line": 428
+          "line": 449
         },
         {
           "name": "_stop_serializer",
-          "line": 445
+          "line": 466
         },
         {
           "name": "drain",
-          "line": 450
+          "line": 471
         },
         {
           "name": "_require_coding_backend_host",
-          "line": 476
+          "line": 500
         },
         {
           "name": "bind_coding_backend",
-          "line": 502
+          "line": 526
         },
         {
           "name": "read_coding_backend",
-          "line": 589
+          "line": 613
         },
         {
           "name": "_require_runnable_task",
-          "line": 601
+          "line": 625
         },
         {
           "name": "runtime_view",
-          "line": 624
+          "line": 648
         },
         {
           "name": "_key",
-          "line": 656
+          "line": 680
         },
         {
           "name": "_load",
-          "line": 660
+          "line": 684
         },
         {
           "name": "_signed",
-          "line": 664
+          "line": 688
         },
         {
           "name": "_save",
-          "line": 676
+          "line": 700
         },
         {
           "name": "_view",
-          "line": 708
+          "line": 732
         },
         {
           "name": "_transition",
-          "line": 723
+          "line": 747
         },
         {
           "name": "_append_transition",
-          "line": 772
+          "line": 798
         },
         {
           "name": "_complete_history",
-          "line": 800
+          "line": 826
         },
         {
           "name": "_unresolved_intents",
-          "line": 808
+          "line": 834
         },
         {
           "name": "_start",
-          "line": 817
+          "line": 843
         },
         {
           "name": "_record_loop",
-          "line": 877
+          "line": 913
         },
         {
           "name": "_execute",
-          "line": 915
+          "line": 951
         },
         {
           "name": "_execute_body",
-          "line": 929
+          "line": 965
         },
         {
           "name": "_active_cancel",
-          "line": 1068
-        },
-        {
-          "name": "_active_cancel_under_gate",
-          "line": 1073
-        },
-        {
-          "name": "wait",
-          "line": 1097
-        },
-        {
-          "name": "close",
           "line": 1110
         },
         {
+          "name": "_active_cancel_under_gate",
+          "line": 1115
+        },
+        {
+          "name": "wait",
+          "line": 1139
+        },
+        {
+          "name": "close",
+          "line": 1152
+        },
+        {
           "name": "_effect",
-          "line": 1113
+          "line": 1155
         },
         {
           "name": "_native_git_reconciliation_parent",
-          "line": 1134
+          "line": 1176
         },
         {
           "name": "_native_git_reconciliation_retirement",
-          "line": 1206
+          "line": 1248
         },
         {
           "name": "_native_git_reconcile",
-          "line": 1222
+          "line": 1264
         },
         {
           "name": "_apply_verified_native_witness_in_transaction",
-          "line": 1333
+          "line": 1375
         },
         {
           "name": "_native_git_effect_entry",
-          "line": 1446
+          "line": 1488
         },
         {
           "name": "_native_git_effect_check",
-          "line": 1485
+          "line": 1527
         },
         {
           "name": "_native_git_start_ack",
-          "line": 1499
+          "line": 1541
         },
         {
           "name": "_native_git_record_cas_ack",
-          "line": 1509
+          "line": 1551
         },
         {
           "name": "_native_git_require_cas_ack",
-          "line": 1523
+          "line": 1565
         },
         {
           "name": "_native_git_begin_settlement",
-          "line": 1529
+          "line": 1571
         },
         {
           "name": "_native_git_effect_request",
-          "line": 1552
+          "line": 1594
         },
         {
           "name": "_controller_request",
-          "line": 1627
+          "line": 1669
         },
         {
           "name": "request",
-          "line": 1748
+          "line": 1790
         },
         {
           "name": "_request",
-          "line": 1755
+          "line": 1797
         },
         {
-          "name": "_selected_validation_receipts",
-          "line": 2007
-        },
-        {
-          "name": "attach_review",
-          "line": 2044
-        },
-        {
-          "name": "_attach_review_locked",
+          "name": "_create_in_transaction",
           "line": 2054
         },
         {
+          "name": "_selected_validation_receipts",
+          "line": 2064
+        },
+        {
+          "name": "attach_review",
+          "line": 2101
+        },
+        {
+          "name": "_attach_review_locked",
+          "line": 2116
+        },
+        {
           "name": "read",
-          "line": 594
+          "line": 618
         },
         {
           "name": "change",
-          "line": 736
+          "line": 760
         },
         {
           "name": "save",
-          "line": 894
+          "line": 930
         },
         {
           "name": "read",
-          "line": 1245
+          "line": 1287
         },
         {
           "name": "cancel",
-          "line": 1995
+          "line": 2042
         },
         {
           "name": "inspect",
-          "line": 2060
+          "line": 2122
         },
         {
           "name": "save",
-          "line": 2088
+          "line": 2152
         },
         {
           "name": "pure",
-          "line": 401
+          "line": 422
         },
         {
           "name": "publish",
-          "line": 532
+          "line": 556
         },
         {
           "name": "read",
-          "line": 628
+          "line": 652
         },
         {
           "name": "reconcile_turn",
-          "line": 1815
-        },
-        {
-          "name": "create",
-          "line": 1906
+          "line": 1876
         },
         {
           "name": "read",
-          "line": 1925
+          "line": 1972
         },
         {
           "name": "captured_publish",
-          "line": 578
+          "line": 602
         },
         {
           "name": "require_ready",
-          "line": 828
+          "line": 859
+        },
+        {
+          "name": "admitted_task",
+          "line": 979
         },
         {
           "name": "observe",
-          "line": 958
+          "line": 1000
         }
       ],
       "symbolic_callees": [
@@ -13215,6 +13252,7 @@
         "CodingWorkSnapshot",
         "CoreCodingCI",
         "CoreCodingCPL",
+        "CoreCodingMission",
         "CoreIntentAdapter",
         "CoreIntentAdapter()._read_binding",
         "DiagnosticParser",
@@ -13232,6 +13270,7 @@
         "_require_selected_policy_fit",
         "access.capture",
         "access.require_capture",
+        "action.startswith",
         "active.get",
         "active[data]",
         "active[data].cancel",
@@ -13271,6 +13310,7 @@
         "dict.fromkeys",
         "digest",
         "enumerate",
+        "existing.get",
         "f.require_bindings",
         "failure_boundary",
         "fields.update",
@@ -13326,12 +13366,14 @@
         "print",
         "producer.stop",
         "profile.to_dict",
+        "project",
         "publish",
         "range",
         "re.fullmatch",
         "read_validation_evidence",
         "registry._host_sources",
         "replace",
+        "requested_task.startswith",
         "require",
         "require_selected_policy_fit",
         "resolution.outcome.to_dict",
@@ -13368,14 +13410,25 @@
         "self._append_transition",
         "self._attach_review_locked",
         "self._authority",
+        "self._coding_mission.ci_port",
+        "self._coding_mission.claim_coding",
+        "self._coding_mission.mission_id",
+        "self._coding_mission.owns",
+        "self._coding_mission.read_ci",
+        "self._coding_mission.request",
+        "self._coding_mission.require_run_binding",
+        "self._coding_mission.require_stage",
+        "self._coding_mission.require_start",
         "self._complete_history",
         "self._controller_request",
+        "self._create_in_transaction",
         "self._effect",
         "self._effect_ownership.get",
         "self._effect_ownership.pop",
         "self._effect_ownership.values",
         "self._effects.get",
         "self._effects.pop",
+        "self._effects.values",
         "self._execute_body",
         "self._key",
         "self._load",
@@ -13440,6 +13493,8 @@
         "step.payload.get",
         "str",
         "strict_json",
+        "task.task_id.startswith",
+        "task_id.startswith",
         "thread.join",
         "threading.Event",
         "threading.Lock",
@@ -13461,8 +13516,8 @@
         "worker.review",
         "zip"
       ],
-      "call_site_count": 947,
-      "call_sites_sha256": "4dccf8a6e317c26e0c39d886abf03bf3c4659c27f5b6d9ece0a96a7867f95248"
+      "call_site_count": 988,
+      "call_sites_sha256": "acbccc43166ee224b5d63e00e48a6c030a23d13c5b48a1f4c86c921455c88bde"
     },
     "tests/test_hybrid_patchset.py": {
       "path": "tests/test_hybrid_patchset.py",

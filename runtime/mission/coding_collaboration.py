@@ -43,7 +43,8 @@ def github_mission_status(tasks, reader, task_id):
     def read(tx):
         _, data, task = tasks._load(tx, task_id)
         view = tasks._view(data)
-        ci = None if tasks.github_ci is None else tasks.github_ci._retained(tx, task)
+        ci_port = tasks._github_ci_for(tx, task)
+        ci = None if ci_port is None else ci_port._retained(tx, task)
         observed = None if ci is None else ci["observation"]
         publication = None if ci is None else ci["publication_receipt_sha256"]
         source_tree = None
@@ -124,7 +125,8 @@ class CodingGitHubCollaboration:
                      f"Coding state `{view['state']}`", f"Source commit `{task.source_base_sha}`"]
             if kind == "TASK_PROGRESS":
                 return "\n\n".join(lines)
-            ci = None if self.tasks.github_ci is None else self.tasks.github_ci._retained(tx, task)
+            ci_port = self.tasks._github_ci_for(tx, task)
+            ci = None if ci_port is None else ci_port._retained(tx, task)
             require(ci is not None, "GITHUB_REPORT_CI_EVIDENCE_REQUIRED")
             report = ci["observation"]
             target = report["target"]
@@ -182,6 +184,11 @@ class CodingGitHubCollaboration:
             qualification = ("OFFLINE_VERIFIED" if receipt is not None else
                              "HELD" if view["status"] in {"UNKNOWN", "STOPPED"} else "IMPLEMENTED")
             return {**view, "qualification": qualification, "receipt": receipt}
+        from runtime.mission.coding_mission import reserved_report
+
+        self.tasks._run(principal, purpose, lambda tx: require(
+            not reserved_report(tx, operation_id), "CODING_MISSION_REPORT_RESERVED",
+        ))
         if action == "stop_github_collaboration":
             return self.service.stop(principal, operation_id)
         cancel = CancellationToken()

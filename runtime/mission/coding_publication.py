@@ -21,6 +21,7 @@ from runtime.mission.git_publish import (
 from runtime.mission.governor import ReservationRequest
 from runtime.mission.intent import INTENT_KINDS
 from runtime.mission.liability import CoreLiabilityLedger
+from runtime.mission.mission_intake import MISSION_TASK_PREFIX
 from runtime.mission.patchset import PatchSet
 from runtime.mission.warrant import require
 from runtime.mobile_gateway.wire import verify
@@ -149,6 +150,8 @@ class CoreCodingPublication:
                 deadline = time.monotonic() + timeout
                 with self._serialized():
                     check()
+                    if plan.patch.patchset.task_id.startswith(MISSION_TASK_PREFIX):
+                        self._require_mission_dispatch(reader, Capability.READ, plan, token)
                     self._require_current(reader, plan)
                     require(method == "POST" and path in posts and payload == posts[path], "GITHUB_STEP_BINDING_MISMATCH")
                     require(credential is None or int(self.source.clock()) < credential.expires_at,
@@ -165,9 +168,14 @@ class CoreCodingPublication:
                                   api_factory=factory, check=self._check, target_guard=nullcontext,
                                   mode=FIXTURE_MODE, request_budget=budget, publication=self)
 
-    def approve(self, owner, reader, plan, *, reviewed_digest):
+    def approve(self, owner, reader, plan, *, reviewed_digest, mission_id=None):
         """Record the human's exact publication decision and separate warrant."""
         require(type(plan) is ArtifactGitPlan and plan.digest == reviewed_digest, "GITHUB_EXACT_REVIEW_REQUIRED")
+        task_id = plan.patch.patchset.task_id
+        mission = self.cpl.tasks._coding_mission
+        require(task_id.startswith(MISSION_TASK_PREFIX) == (mission_id is not None)
+                and (mission_id is None or mission is not None and mission.mission_id(task_id) == mission_id),
+                "CODING_MISSION_TASK_RESERVED")
         ledger = self.cpl.ledger
         ledger.core.require(owner, Capability.OWNER_APPROVAL, scope=ledger.scope)
         with self._serialized():
@@ -195,6 +203,8 @@ class CoreCodingPublication:
             def save(tx):
                 require(tx.get(RecordKind.OPERATION, key) is None, "GITHUB_ARTIFACT_APPROVAL_ALREADY_RECORDED")
                 require(self._require_clear(tx) == epoch, "GITHUB_POLICY_EPOCH_CHANGED")
+                if mission_id is not None:
+                    mission.claim_publication_approval(tx, mission_id, artifact, plan)
                 ledger.approve_in_transaction(tx, warrant)
                 route._save(tx, key, packet)
 
@@ -275,6 +285,8 @@ class CoreCodingPublication:
         require(type(cancel) is CancellationToken and not cancel.cancelled, "GITHUB_STOPPED")
         route, warrant, operation = self._restore(commit, Capability.COMMIT, operation_id, reader=reader)
         require(route.plan.installation_id == self.installation_id, "GITHUB_INSTALLATION_BINDING")
+        if route.plan.patch.patchset.task_id.startswith(MISSION_TASK_PREFIX):
+            self._require_mission_dispatch(commit, Capability.COMMIT, route.plan, cancel)
 
         def check(tx):
             _, intent = self.journal._load(tx, warrant)
@@ -291,6 +303,13 @@ class CoreCodingPublication:
         reserve = ReservationRequest(warrant.risk_reservation_id, warrant.task_id, "github", FIXTURE_MODEL,
                                      canonical_sha256(operation), 0, 1)
         return route.dispatch(commit, warrant, operation, reserve, cancel=cancel)
+
+    def _require_mission_dispatch(self, principal, purpose, plan, cancel):
+        mission = self.cpl.tasks._coding_mission
+        require(mission is not None and mission.publication is self, "CODING_MISSION_TASK_RESERVED")
+        return self.journal._run(principal, purpose, lambda tx: mission.require_publication_dispatch(
+            tx, plan.patch.patchset.task_id, plan.operation_id, cancel,
+        ))
 
     def stop(self, owner, operation_id):
         with self._serialized():

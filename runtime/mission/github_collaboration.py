@@ -242,13 +242,25 @@ class CoreGitHubCollaboration:
         self.liability.require_clear_in_transaction(tx, rows)
         return state
 
-    def _validate_write(self, tx, approved, *, consumed=False):
+    def _validate_write(self, tx, approved, *, consumed=False, cancel=None):
+        target = self._mission_target(tx, approved.plan, cancel)
         self.ledger.require_active_in_transaction(tx, approved.warrant, consumed=consumed)
         state = self._require_clear(tx, current=approved if consumed else None)
         self.governor._epoch(state, approved.warrant.lease_epoch)
         if not consumed:
             require(tx.get(RecordKind.OPERATION, self._key("attempt", approved.plan.request_digest)) is None,
                     "GITHUB_COLLABORATION_DUPLICATE")
+        return target
+
+    def _mission_target(self, tx, plan, cancel):
+        from runtime.mission.coding_mission import reserved_report
+
+        if not reserved_report(tx, plan.operation_id):
+            return None
+        controller = self._controller
+        mission = None if controller is None else controller._coding_mission
+        require(mission is not None and mission.collaboration.service is self, "CODING_MISSION_REPORT_RESERVED")
+        return mission.require_report_dispatch(tx, plan, cancel)
 
     def prepare(self, reader, plan):
         self.core.require(reader, Capability.READ, scope=self.scope)
@@ -257,7 +269,7 @@ class CoreGitHubCollaboration:
                 "request_digest": plan.request_digest, "body_sha256": plan.body_sha256,
                 "mode": FIXTURE_MODE, "scope": "TEST", "authority": "NONE", "remote_write_allowed": False}
 
-    def approve(self, owner, plan, *, reviewed_digest):
+    def approve(self, owner, plan, *, reviewed_digest, mission_id=None):
         self.core.require(owner, Capability.OWNER_APPROVAL, scope=self.scope)
         self._require_fixture()
         self._plan(plan)
@@ -272,6 +284,14 @@ class CoreGitHubCollaboration:
                               operation=operation, warrant=warrant.to_dict())
 
         def save(tx):
+            from runtime.mission.coding_mission import reserved_report
+
+            require(reserved_report(tx, plan.operation_id) == (mission_id is not None),
+                    "CODING_MISSION_REPORT_RESERVED")
+            if mission_id is not None:
+                mission = None if self._controller is None else self._controller._coding_mission
+                require(mission is not None and mission.collaboration.service is self, "CODING_MISSION_REPORT_RESERVED")
+                mission.claim_report_approval(tx, mission_id, plan, reviewed_digest)
             current = self._require_clear(tx)
             self.governor._epoch(current, warrant.lease_epoch)
             require(tx.get(RecordKind.OPERATION, self._key("attempt", plan.request_digest)) is None,
@@ -305,10 +325,13 @@ class CoreGitHubCollaboration:
 
         return GitHubRequestBudget(remaining=lambda: deadline - time.monotonic(), consume=consume)
 
-    def _reader(self, plan, budget):
+    def _reader(self, plan, budget, *, mission_target=None):
         def get(method, path, payload, bearer, cancel, timeout):
             require(method == "GET" and payload is None and bearer is None, "GITHUB_GET_ONLY_REQUIRED")
-            return self._read_transport(method, path, payload, bearer, cancel, timeout)
+            status, raw = self._read_transport(method, path, payload, bearer, cancel, timeout)
+            if mission_target is not None and path == f"/repos/{plan.repository}/pulls/{plan.number}" and status == 200:
+                self._controller._coding_mission.require_report_head(mission_target, raw)
+            return status, raw
 
         return GitHubCollaboration(plan, transport=get, request_budget=budget)
 
@@ -380,7 +403,7 @@ class CoreGitHubCollaboration:
             _, intent = self._intent(tx, approved)
             if intent is None:
                 self._require_fixture()
-                self._validate_write(tx, approved)
+                self._validate_write(tx, approved, cancel=cancel)
             elif intent["resolution"] is not None:
                 self._retained_result(tx, approved, intent)
             return approved, intent
@@ -401,12 +424,14 @@ class CoreGitHubCollaboration:
         plan, warrant = approved.plan, approved.warrant
         deadline = time.monotonic() + 45
         budget = self._budget(deadline)
-        reader = self._reader(plan, budget)
+        target = self.journal._run(commit, Capability.COMMIT, lambda tx: self._mission_target(tx, plan, cancel))
+        reader = self._reader(plan, budget, mission_target=target)
 
         def check(consumed):
             self._require_fixture()
             cancel.check(deadline)
-            self.journal._run(commit, Capability.COMMIT, lambda tx: self._validate_write(tx, approved, consumed=consumed))
+            self.journal._run(commit, Capability.COMMIT,
+                              lambda tx: self._validate_write(tx, approved, consumed=consumed, cancel=cancel))
 
         reader.preflight(check=lambda: check(False), cancel=cancel, deadline=deadline)
         reservation = ReservationRequest(warrant.risk_reservation_id, warrant.task_id, "github", FIXTURE_MODEL,
@@ -416,7 +441,7 @@ class CoreGitHubCollaboration:
             _, existing = self._intent(tx, approved)
             if existing is None:
                 self._require_fixture()
-                self._validate_write(tx, approved)
+                self._validate_write(tx, approved, cancel=cancel)
             return self.journal._start_in_transaction(tx, warrant, approved.operation, reservation,
                                                       local_zero=False, remote_zero=True)
 
@@ -447,7 +472,7 @@ class CoreGitHubCollaboration:
             require(not attempted and request_digest == plan.request_digest, "GITHUB_COLLABORATION_ATTEMPT_BINDING")
 
             def save(tx):
-                self._validate_write(tx, approved, consumed=True)
+                self._validate_write(tx, approved, consumed=True, cancel=cancel)
                 self._save(tx, "attempt", plan.request_digest, plan, packet)
 
             with self._serialized():
@@ -467,7 +492,7 @@ class CoreGitHubCollaboration:
                         "GITHUB_COLLABORATION_ATTEMPT_BINDING")
 
                 def last_check(tx):
-                    self._validate_write(tx, approved, consumed=True)
+                    self._validate_write(tx, approved, consumed=True, cancel=cancel)
                     require(self._attempt(tx, approved) == packet["proof"], "GITHUB_COLLABORATION_ATTEMPT_REQUIRED")
 
                 self.journal._run(commit, Capability.COMMIT, last_check)

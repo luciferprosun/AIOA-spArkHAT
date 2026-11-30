@@ -324,7 +324,7 @@ class CoreCodingCPL:
         digest(capsule_digest)
         def context(tx):
             candidate = self._candidate(tx, task_id, capsule_digest)
-            ci = self.tasks.github_ci
+            ci = self.tasks._github_ci_for(tx, candidate.task)
             return candidate, None if ci is None else ci.advisory(tx, candidate.task)
 
         candidate, ci_advisory = self.tasks._run(principal, Capability.MANAGE, context)
@@ -363,10 +363,12 @@ class CoreCodingCPL:
                 and not self.tasks._unresolved_intents(self.tasks._complete_history(tx)), "CODING_CPL_UNRESOLVED_INTENT")
         return before
 
-    def _approval(self, tx, candidate, plan, plan_hash):
+    def _approval(self, tx, candidate, plan, plan_hash, *, mission_id=None):
         """Freeze an owner decision and an exact risk-only fixture operation."""
         require(self._candidate(tx, candidate.task.task_id, candidate.capsule.digest) == candidate,
                 "CODING_CPL_CANDIDATE_CHANGED")
+        if mission_id is not None:
+            self.tasks._coding_mission.claim_cpl(tx, mission_id, candidate, plan_hash)
         key = self._key(candidate.task.task_id, candidate.capsule.digest)
         require(tx.get(RecordKind.APPROVAL, key) is None, "CODING_CPL_REPLAY_DENIED")
         principal = tx.context.principal
@@ -419,9 +421,15 @@ class CoreCodingCPL:
                                {"approval": approval, "signature": self.signer.sign(approval)}))
         return warrant, operation, request
 
-    def approve(self, principal, task_id, capsule_digest, run_id, plan_hash, nonce):
+    def approve(self, principal, task_id, capsule_digest, run_id, plan_hash, nonce, *, mission_id=None):
+        from runtime.mission.mission_intake import MISSION_TASK_PREFIX
+
         require(principal is not None, "CODING_CPL_OWNER_APPROVAL_REQUIRED")
         self.tasks._require_principal(principal, Capability.OWNER_APPROVAL)
+        mission = self.tasks._coding_mission
+        require(task_id.startswith(MISSION_TASK_PREFIX) == (mission_id is not None)
+                and (mission_id is None or mission is not None and mission.mission_id(task_id) == mission_id),
+                "CODING_MISSION_TASK_RESERVED")
         require(self.service.scope == "TEST", "CODING_CPL_OPENROUTER_LIVE_HELD")
         digest(capsule_digest)
         try:
@@ -437,9 +445,10 @@ class CoreCodingCPL:
             require(not tasks.closed and not tasks._active and not tasks._effects, "CODING_CPL_WORKER_BUSY")
             require(tasks.run_principal is not None or tasks.native_access is not None, "CODING_CPL_CORE_COMMIT_REQUIRED")
             warrant, operation, request = tasks._run(principal, Capability.OWNER_APPROVAL,
-                lambda tx: self._approval(tx, candidate, plan, plan_hash))
+                lambda tx: self._approval(tx, candidate, plan, plan_hash, mission_id=mission_id))
             active = {"cancel": CancellationToken(), "producer": None, "done": threading.Event()}
-            active["cpl"] = lambda: self._execute(candidate, plan, plan_hash, nonce, active, warrant, operation, request)
+            active["cpl"] = lambda: self._execute(candidate, plan, plan_hash, nonce, active, warrant, operation, request,
+                                                   mission_id=mission_id)
             active["thread"] = threading.Thread(target=tasks._execute, args=(task_id, active),
                                                 name="aioa-coding-cpl-" + task_id, daemon=True)
             tasks._active[task_id] = active
@@ -457,7 +466,7 @@ class CoreCodingCPL:
                 raise
         return {"status": "OWNER_APPROVED", "run_id": run_id, "warrant": warrant.digest(), "authority": "NONE"}
 
-    def _execute(self, candidate, plan, plan_hash, nonce, active, warrant, operation, request):
+    def _execute(self, candidate, plan, plan_hash, nonce, active, warrant, operation, request, *, mission_id=None):
         tasks, token = self.tasks, active["cancel"]
         run_id, task_id = plan["run_id"], candidate.task.task_id
         key = self._key(task_id, candidate.capsule.digest)
@@ -474,6 +483,8 @@ class CoreCodingCPL:
                     self._fresh(candidate)
 
                     def check(tx):
+                        if mission_id is not None:
+                            tasks._coding_mission.require_stage(tx, mission_id, "CPL_REVIEW")
                         require(self._candidate(tx, task_id, candidate.capsule.digest) == candidate,
                                 "CODING_CPL_CANDIDATE_CHANGED")
                         if started:

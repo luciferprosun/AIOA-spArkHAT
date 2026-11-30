@@ -55,10 +55,21 @@ LOOPBACK_HOSTS = {"127.0.0.1", "localhost"}
 PERSONAL_AI_OPERATOR_INTENT = "personal-ai-prepare-v1"
 PERSONAL_AI_APPROVAL_INTENT = "personal-ai-approve-exact-v1"
 PERSONAL_AI_RESUME_INTENT = "personal-ai-resume-v1"
+CODING_MISSION_CHAT_INTENT = "coding-coding_mission_intake-v1"
 MOBILE_CONSOLE_ASSETS = frozenset(('/devices','/styles.css','/app.js','/meta_mission.js',
     '/agent_mission.js','/mobile_devices.js','/mobile_devices_dom.js','/mobile_chat.js','/qr.js',
     '/cosmic_tokens.css','/cosmic_space_grotesk.ttf','/cosmic_manrope.ttf',
     '/cosmic_ibm_plex_mono.ttf','/cosmic_fonts_ofl.txt'))
+
+
+def _coding_mission_purpose(action):
+    if type(action) is str and action.startswith('coding_mission_'):
+        from runtime.mission.coding_mission import MISSION_ACTION_CAPABILITIES
+
+        purpose = MISSION_ACTION_CAPABILITIES.get(action)
+        if purpose is not None:
+            return purpose.name
+    return None
 
 
 class WebRuntimeService:
@@ -271,7 +282,11 @@ class WebRuntimeService:
         return payload
 
     def coding_request(self,action,payload,*,intent=None):
-        purpose={'read_status':'READ','get_receipts':'READ','review_effect':'READ','runtime_status':'READ',
+        mission_purpose = _coding_mission_purpose(action) if self._coding_principals is not None else None
+        if mission_purpose is not None and self.mobile_only:
+            raise ValueError('CODING_WEB_BINDING_REQUIRED')
+        purpose=mission_purpose or {
+            'read_status':'READ','get_receipts':'READ','review_effect':'READ','runtime_status':'READ',
             'get_cpl':'READ','plan_cpl':'MANAGE','approve_cpl':'OWNER_APPROVAL',
             'get_github_ci':'READ','observe_github_ci':'MANAGE',
             'github_mission_status':'READ','read_github_collaboration':'READ','get_github_collaboration':'READ',
@@ -302,6 +317,16 @@ class WebRuntimeService:
             return value
         finally:
             capture.close()
+
+    def propose_coding_mission(self, payload, *, intent):
+        mission = payload.get('mission')
+        if (set(payload) != {'mode', 'prompt', 'mission'} or type(mission) is not dict
+                or 'prompt' in mission or type(payload['prompt']) is not str
+                or payload['mode'] != 'coding-mission'):
+            raise ValueError('CODING_MISSION_CHAT_FIELDS')
+        proposal = self.coding_request('coding_mission_intake',
+                                       {**mission, 'prompt': payload['prompt']}, intent=intent)
+        return {'ok': True, 'mode': 'coding-mission', 'provider_call': False, 'mission': proposal}
 
     def agent_request(self, action, payload=None, *, intent=None):
         from runtime.meta_hackathon.web_agent import request
@@ -731,6 +756,10 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                 action=parsed.path.removeprefix('/api/agent/coding/')
                 if action in ('create_task','bind_backend','approve_model','reconcile_model','start','cancel','stop','recover','approve','deny','apply','reconcile'):
                     intents[parsed.path]='coding-'+action+'-v1'
+                mission_purpose = (_coding_mission_purpose(action)
+                                   if self._service()._coding_principals is not None else None)
+                if mission_purpose is not None and mission_purpose != 'READ':
+                    intents[parsed.path] = 'coding-' + action + '-v1'
             expected=intents.get(parsed.path)
             if expected is None or self.headers.get_all('X-AIOA-Intent',[]) != [expected]:
                 self._write_json(HTTPStatus.FORBIDDEN,{'ok':False,'error':'AGENT_EXACT_INTENT_REQUIRED','automatic_retry':False})
@@ -750,7 +779,11 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
             payload = self._read_json_body()
             if payload is not None: self._handle_meta('POST', parsed, payload)
             return
-        if getattr(self.runtime_service, 'meta_missions', None) is not None:
+        mission_chat = (parsed.path == '/api/chat'
+                        and self.headers.get_all('X-AIOA-Intent', []) == [CODING_MISSION_CHAT_INTENT])
+        if getattr(self.runtime_service, 'meta_missions', None) is not None and not (
+                mission_chat and self._service()._coding_principals is not None
+                and not self._service().mobile_only):
             self._write_json(HTTPStatus.FORBIDDEN, {'ok': False, 'error': 'META_PROFILE_ONLY'})
             return
         if parsed.path.startswith("/api/memory-patch"):
@@ -803,6 +836,9 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path.startswith('/api/nonzero/'):
             self._handle_nonzero('POST', parsed, payload)
+            return
+        if parsed.path == '/api/chat' and (mission_chat or payload.get('mode') == 'coding-mission'):
+            self._handle_mission_chat(parsed, payload, has_intent=mission_chat)
             return
 
         try:
@@ -958,9 +994,37 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
             status, result = error_response(operation, error)
         self._write_json(status, result)
 
-    def _handle_agent(self, method, parsed, payload):
+    def _handle_mission_chat(self, parsed, payload, *, has_intent):
+        from runtime.memory_patch.errors import CommitOutcomeUnknown
+
+        service = self._service()
+        if not has_intent or service._coding_principals is None or service.mobile_only:
+            self._write_json(HTTPStatus.FORBIDDEN, {'ok': False, 'error': 'CODING_MISSION_INTENT_REQUIRED'})
+            return
+        try:
+            with failure_boundary('HTTP_CALLBACK_FAILED', preserve=(CommitOutcomeUnknown,)):
+                if parsed.query or parsed.params or parsed.fragment:
+                    raise ValueError('CODING_MISSION_QUERY_DENIED')
+                proposal = service.propose_coding_mission(payload, intent=CODING_MISSION_CHAT_INTENT)
+        except CommitOutcomeUnknown:
+            self._write_json(HTTPStatus.SERVICE_UNAVAILABLE, {
+                'ok': False, 'error': 'AGENT_ACK_UNKNOWN_READBACK_REQUIRED', 'automatic_retry': False,
+            })
+        except (ValueError, RepairBoundaryError) as error:
+            self._write_agent_denial(error)
+        else:
+            self._write_json(HTTPStatus.CREATED, proposal)
+
+    def _write_agent_denial(self, error):
         import re
 
+        code = str(boundary_cause(error))
+        if not re.fullmatch(r'(?:AGENT|MCP|LOCAL|CORE|CODING)_[A-Z0-9_]{1,72}',code):
+            code = 'AGENT_REQUEST_DENIED'
+        status = HTTPStatus.FORBIDDEN if self._service().mobile_only else HTTPStatus.BAD_REQUEST
+        self._write_json(status, {'ok': False, 'error': code, 'automatic_retry': False})
+
+    def _handle_agent(self, method, parsed, payload):
         from runtime.memory_patch.errors import CommitOutcomeUnknown
         try:
             with failure_boundary('HTTP_CALLBACK_FAILED', preserve=(CommitOutcomeUnknown,)):
@@ -970,6 +1034,10 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                     if method=='GET':
                         if route == 'runtime':
                             action, payload = 'runtime_status', {}
+                        elif route == 'mission-capabilities':
+                            action, payload = 'coding_mission_capabilities', {}
+                        elif route.startswith('missions/'):
+                            action, payload = 'coding_mission_status', {'mission_id': route.removeprefix('missions/')}
                         else:
                             prefix,separator,task_id=route.partition('/')
                             action={'tasks':'read_status','receipts':'get_receipts','review':'review_effect','model-review':'review_model'}.get(prefix)
@@ -1008,10 +1076,7 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
         except CommitOutcomeUnknown:
             self._write_json(HTTPStatus.SERVICE_UNAVAILABLE,{'ok':False,'error':'AGENT_ACK_UNKNOWN_READBACK_REQUIRED','automatic_retry':False})
         except (ValueError, RepairBoundaryError) as error:
-            error = boundary_cause(error)
-            code=str(error)
-            if not re.fullmatch(r'(?:AGENT|MCP|LOCAL|CORE|CODING)_[A-Z0-9_]{1,72}',code):code='AGENT_REQUEST_DENIED'
-            self._write_json(HTTPStatus.FORBIDDEN if self._service().mobile_only else HTTPStatus.BAD_REQUEST,{'ok':False,'error':code,'automatic_retry':False})
+            self._write_agent_denial(error)
 
     def _handle_meta(self, method, parsed, payload):
         from runtime.meta_hackathon.mission_service import MissionError
