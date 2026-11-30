@@ -571,6 +571,18 @@ def require_native_graph(owner):
                 and route.target_settlement is f.target_projection and route.native_access is f.access,
                 'NATIVE_SINGLE_GRAPH_REQUIRED')
     effect_factory = owner.coding_tasks.effect_factory
+    cpl_service = getattr(owner, '_coding_cpl_service', None)
+    cpl = owner.coding_tasks.cpl
+    if cpl_service is None:
+        require(cpl is None, 'NATIVE_CODING_CPL_BINDING')
+    else:
+        from runtime.mission.coding_cpl import CoreCodingCPL
+
+        require(f.spec.selected_coding and type(cpl) is CoreCodingCPL
+                and cpl.tasks is owner.coding_tasks and cpl.journal is f.intent_journal
+                and cpl.ledger is f.ledger and cpl.signer is owner.identity
+                and cpl.service is cpl.binding.service is cpl_service
+                and cpl_service._coding_owner is cpl, 'NATIVE_CODING_CPL_BINDING')
     if f.spec.selected_coding:
         require(effect_factory is None, 'NATIVE_RETAINED_FACTORY_BINDING')
     else:
@@ -629,7 +641,7 @@ def require_native_graph(owner):
     owner.broker.require_route_binding(owner.sandbox_route)
 
 
-def bind_native_coding(owner, candidates):
+def bind_native_coding(owner, candidates, *, cpl_service=None):
     from nonzero_cloudops.adapters.portable import PortableExecutor, PortableStateStore
 
     from runtime.mission.coding_tasks import CoreCodingTasks
@@ -686,9 +698,19 @@ def bind_native_coding(owner, candidates):
         setattr(owner, name, route)
     capsules = CorePatchCapsules(f.intent_journal, owner.identity, source_probe=h.project_probe,
                                  target_guard=lambda: h.lock)
+    cpl_binding = None
+    if cpl_service is not None:
+        from critical_loop.preset import MODELS
+        from runtime.mission.coding_cpl import FIXTURE_MODEL, CoreCodingCPLBinding
+
+        require(f.spec.selected_coding, 'CODING_CPL_SELECTED_CORE_REQUIRED')
+        fixture = cpl_service.scope == 'TEST'
+        cpl_binding = CoreCodingCPLBinding(cpl_service, h.source_snapshot, h.profile, h.base_root,
+            h.candidate_root, (FIXTURE_MODEL,) * 4 if fixture else MODELS,
+            run_budget_usd='0' if fixture else '0.01')
     owner.coding_tasks = CoreCodingTasks(f.intent_journal, capsules, run_factory=h.run_factory,
         effect_factory=None if f.spec.selected_coding else h.effect_factory, native_access=f.access,
         coding_backend_registry=f.coding_backend_registry if f.spec.selected_coding else None,
-        coding_access=f.access if f.spec.selected_coding else None)
+        coding_access=f.access if f.spec.selected_coding else None, cpl_binding=cpl_binding)
     h.graph_complete = True
     require_native_graph(owner)

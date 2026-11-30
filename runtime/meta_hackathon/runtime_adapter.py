@@ -131,6 +131,9 @@ SOURCE_FILES += ('runtime/meta_hackathon/advisory.py','runtime/tools/command_gra
 SOURCE_FILES += tuple('runtime/critical_loop/cpt/'+name for name in
         ('__init__.py','sanitizer.py','schema.py','templates.py','transformer.py','preview.py'))
 SOURCE_FILES += ('runtime/critical_loop/redaction.py','runtime/critical_loop/__init__.py')
+SOURCE_FILES += ('runtime/mission/coding_cpl.py', 'runtime/critical_loop/service.py',
+                 'runtime/critical_loop/review.py', 'runtime/critical_loop/evidence.py',
+                 'runtime/critical_loop/policy.py', 'runtime/critical_loop/comparison.py')
 
 
 # Runtime construction is part of the same host authority source fence.
@@ -362,7 +365,8 @@ class NativeMobileComposition:
     This is neither OfflineMetaComposition nor a promotion of its fixture data.
     """
     def __init__(self,root,*,origin,source_probe=current_source,chat=False,key_path=None,existing_profile=False,
-                 host_composition: "NativeHostCompositionConfig | None" = None, offline_candidates=None):
+                 host_composition: "NativeHostCompositionConfig | None" = None, offline_candidates=None,
+                 coding_cpl_service=None):
         import time
 
         from runtime.mobile_gateway import wire
@@ -370,6 +374,12 @@ class NativeMobileComposition:
             from .native_authority import NativeHostCompositionConfig
 
             if type(host_composition) is not NativeHostCompositionConfig or chat is not False:
+                raise AdmissionError()
+        if coding_cpl_service is not None:
+            from critical_loop.service import CriticalPromptLoopService
+
+            if (host_composition is None or not host_composition.selected_coding
+                    or type(coding_cpl_service) is not CriticalPromptLoopService):
                 raise AdmissionError()
         if offline_candidates is not None:
             from runtime.mission.worker import CandidatePatch
@@ -427,6 +437,7 @@ class NativeMobileComposition:
         self._native_close_lock=threading.Lock()
         self._native_close_owner=None
         self._native_close_steps={}
+        self._coding_cpl_service = coding_cpl_service
         self._native_close_uncertain=False
         self._native_initialization_stage='LEASE_ONLY'
         try:
@@ -527,7 +538,7 @@ class NativeMobileComposition:
             foundation = NativeAuthorityFoundation.bind_owner(self,self._host_composition)
             if self._offline_candidates is not None or self._host_composition.selected_coding:
                 from .native_coding import bind_native_coding
-                bind_native_coding(self, self._offline_candidates)
+                bind_native_coding(self, self._offline_candidates, cpl_service=self._coding_cpl_service)
             self.runtime=create_runtime(inspection_only=True, coding_tasks=getattr(self, 'coding_tasks', None),
                                         borrowed_admission=self.core)
             foundation.finish_owner(self.runtime)

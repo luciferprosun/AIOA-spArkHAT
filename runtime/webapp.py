@@ -272,6 +272,7 @@ class WebRuntimeService:
 
     def coding_request(self,action,payload,*,intent=None):
         purpose={'read_status':'READ','get_receipts':'READ','review_effect':'READ','runtime_status':'READ',
+            'get_cpl':'READ','plan_cpl':'MANAGE','approve_cpl':'OWNER_APPROVAL',
             'create_task':'MANAGE','bind_backend':'MANAGE','review_model':'READ','approve_model':'OWNER_APPROVAL','reconcile_model':'COMMIT','start':'MANAGE','cancel':'MANAGE','stop':'MANAGE','recover':'MANAGE',
             'approve':'OWNER_APPROVAL','deny':'OWNER_APPROVAL','apply':'COMMIT','reconcile':'COMMIT'}.get(action)
         if (self._coding_principals is None and not self.native_coding) or purpose is None:
@@ -431,7 +432,8 @@ def _native_coding_route(method, path):
         return (path in ('/coding', '/api/agent/coding/runtime')
                 or re.fullmatch(r'/api/agent/coding/(?:tasks|receipts|review|model-review)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}', path) is not None)
     return method == 'POST' and path in frozenset('/api/agent/coding/' + action for action in (
-        'create_task','bind_backend','approve_model','reconcile_model','start','cancel','stop','recover','approve','deny','apply','reconcile'))
+        'create_task','bind_backend','approve_model','reconcile_model','plan_cpl','approve_cpl','get_cpl',
+        'start','cancel','stop','recover','approve','deny','apply','reconcile'))
 
 
 class AOIAWebHandler(SimpleHTTPRequestHandler):
