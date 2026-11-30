@@ -1248,10 +1248,30 @@ class LocalCodingTests(unittest.TestCase):
     def test_session_invalidation_between_paid_start_checks_leaves_warrant_unconsumed(self):
         self._cold_model_turn("pre-start-stop")
 
-    def _cold_model_turn(self, terminal):
-        """Synthetic signed journal fixture. No worker transport or Git effect is invoked."""
+    def test_loopback_short_chunk_stays_held_across_restart(self):
+        self._cold_model_turn("partial-stop", loopback="short-chunk")
+
+    def test_loopback_short_content_length_stays_held_across_restart(self):
+        self._cold_model_turn("partial-stop", loopback="short")
+
+    def test_loopback_stop_during_body_stays_held_across_restart(self):
+        self._cold_model_turn("partial-stop", loopback="interrupted")
+
+    def test_loopback_complete_chunked_response_settles_once_across_restart(self):
+        self._cold_model_turn("loopback-complete", loopback="chunked")
+
+    def test_loopback_stop_after_complete_frame_settles_once_across_restart(self):
+        self._cold_model_turn("complete-stop", loopback="chunked")
+
+    def test_loopback_stop_at_send_gate_releases_unspent_reservation(self):
+        self._cold_model_turn("no-post-after-release", loopback="length")
+
+    def _cold_model_turn(self, terminal, *, loopback=None):
+        """Use a synthetic signed START and reopen its SQLite journal on a fresh Core."""
+        import hashlib
         import threading
         from contextlib import nullcontext
+        from dataclasses import replace
         from types import SimpleNamespace
         from unittest.mock import patch
 
@@ -1269,7 +1289,7 @@ class LocalCodingTests(unittest.TestCase):
         from runtime.mission.warrant import CoreWarrantLedger
         from runtime.mobile_gateway.wire import Identity
         from runtime.mission.worker import WorkerMailbox
-        from runtime.providers.exact import ExactCallError
+        from runtime.providers.exact import ExactCallError, _SettlementHTTPResponse, generate_http_exact
 
         case = QualifiedWorkerTests(
             "test_one_post_yields_inert_advice_and_separate_usage"
@@ -1397,6 +1417,13 @@ class LocalCodingTests(unittest.TestCase):
                 ),
             )
 
+        def stored_rows():
+            keys = ("worker-", "worker-no-post-", "coding-turn-")
+            return fx.journal._run(fx.p(Capability.READ), Capability.READ, lambda tx: (
+                tx.get(RecordKind.OUTBOX, fx.journal._key(warrant)),
+                *(tx.get(RecordKind.RECEIPT, prefix + ref) for prefix in keys),
+            ))
+
         self.assertEqual(view()["state"], "OWNER_APPROVED")
         if terminal == "pre-start-stop":
             from runtime.meta_hackathon.native_authority import NativeLifecycle, NativePhase
@@ -1510,19 +1537,72 @@ class LocalCodingTests(unittest.TestCase):
                 return SimpleNamespace(usage=receipt["usage"], request_id="stop-fixture",
                                        content="{}", reported_model=selected.MODEL)
 
+            def loopback_transport(connection, request, token, deadline, *, begin_post, **_):
+                self.assertIs(token, cancel)
+                self.assertTrue(connection.base_url.startswith("http://127.0.0.1:"))
+
+                def authorize_test_body(body):
+                    # The signed fixture release is already durable. A TEST permit
+                    # cannot run the production release gate.
+                    self.assertEqual(hashlib.sha256(body).hexdigest(), payload["wire_sha256"])
+                    if no_post:
+                        worker.cancel(session)
+
+                try:
+                    result = generate_http_exact(connection, replace(request, transport_scope="TEST"),
+                        token, deadline, fixture=True, before_send=authorize_test_body, begin_post=begin_post)
+                except ExactCallError as exc:
+                    transport_errors.append(exc.code)
+                    raise
+                if terminal == "complete-stop":
+                    worker.cancel(session)
+                return result
+
+            transport_errors = []
+            read1 = _SettlementHTTPResponse.read1
+            parsed_bytes = []
+
+            def stop_after_read(response, size):
+                chunk = read1(response, size)
+                if chunk and not parsed_bytes:
+                    parsed_bytes.append(len(chunk))
+                    worker.cancel(session)
+                return chunk
+
+            if loopback:
+                case.response_framing = loopback
+            parser_hook = (patch.object(_SettlementHTTPResponse, "read1", stop_after_read)
+                           if loopback == "interrupted" else nullcontext())
             with (patch.object(worker, "_call_scope", return_value=nullcontext(SimpleNamespace(cancel=cancel))),
-                  patch("runtime.mission.qualified_worker.generate_http_exact", side_effect=stopped_transport) as send):
-                self.assertFalse(any(event.kind == "CANDIDATE" for event in worker.poll(session)))
+                  patch("runtime.mission.qualified_worker.generate_http_exact",
+                        side_effect=loopback_transport if loopback else stopped_transport) as send,
+                  parser_hook):
+                self.addCleanup(case.finish_response.set)
+                self.assertEqual(any(event.kind == "CANDIDATE" for event in worker.poll(session)),
+                                 terminal == "loopback-complete")
                 self.assertEqual(worker.poll(session), ())
                 send.assert_called_once()
+                case.finish_response.set()
+            if loopback:
+                self.assertEqual(worker._post_begun, not no_post)
+                self.assertEqual(bool(parsed_bytes), loopback == "interrupted")
+                self.assertEqual(transport_errors, {
+                    "length": ["CANCELLED"], "short": ["INCOMPLETE_HTTP_BODY"],
+                    "interrupted": ["CANCELLED"], "short-chunk": ["TRANSPORT_ERROR"], "chunked": [],
+                }[loopback])
+                self.assertEqual([path for path, _ in case.calls], [] if no_post else ["/v1/chat/completions"])
+                if not no_post:
+                    self.assertEqual([hashlib.sha256(raw).hexdigest() for raw in case.wire_bodies],
+                                     [payload["wire_sha256"]])
             self.assertEqual(worker.result(session).status, {
                 "complete-stop": "CANCELLED", "partial-stop": "UNKNOWN", "no-post": "FAILED",
-                "forged-no-post": "FAILED", "no-post-after-release": "FAILED",
-                "stop-before-settlement": "FAILED",
+                "forged-no-post": "FAILED", "no-post-after-release": "CANCELLED" if loopback else "FAILED",
+                "stop-before-settlement": "FAILED", "loopback-complete": "SUCCEEDED",
             }[terminal])
             if terminal == "stop-before-settlement":
                 self.assertEqual(view()["state"], "RECEIPT_AWAITING_RECONCILIATION")
-                cancel.cancel()
+                if not loopback:
+                    cancel.cancel()
         else:
             fx.journal._run(
                 principal,
@@ -1553,11 +1633,19 @@ class LocalCodingTests(unittest.TestCase):
             self.assertEqual(case.calls, [])
             return
         if terminal == "partial-stop":
+            if loopback:
+                rows = stored_rows()
+                self.assertEqual(rows[0].payload["state"], "HELD")
+                self.assertEqual(rows[1:], (None, None, None))
             open_core()
             held = view(True, Capability.COMMIT)
             self.assertEqual(held["state"], "STARTED_OUTCOME_UNKNOWN")
             self.assertEqual(fx.gov.inspect(fx.p(Capability.READ))["reservations"][reserve.request_id]["state"], "UNKNOWN")
-            self.assertEqual(case.calls, [])
+            if loopback:
+                self.assertEqual(stored_rows(), rows)
+                self.assertEqual(view(True, Capability.COMMIT), held)
+                self.assertEqual(worker.poll(session), ())
+            self.assertEqual(len(case.calls), 1 if loopback else 0)
             return
         self.assertEqual(view()["state"], "RECEIPT_AWAITING_RECONCILIATION")
         self.assertEqual(
@@ -1570,8 +1658,20 @@ class LocalCodingTests(unittest.TestCase):
             view(True, Capability.READ)
         # The original epoch remains in the consumed intent, while cold settlement runs on a new epoch.
         open_core()
+        if loopback:
+            held_rows = stored_rows()
+            self.assertIsNone(held_rows[-1])
+            self.assertEqual(held_rows[0].payload["state"], "HELD")
         settled = view(True, Capability.COMMIT)
         self.assertEqual(settled["state"], "SETTLED")
+        if loopback:
+            rows = stored_rows()
+            self.assertEqual(rows[-1].revision, 1)
+            self.assertEqual(rows[0].revision, held_rows[0].revision + 1)
+            self.assertEqual(rows[0].payload["state"], "PENDING")
+            self.assertEqual(view(True, Capability.COMMIT), settled)
+            self.assertEqual(stored_rows(), rows)
+            self.assertEqual(worker.poll(session), ())
         proof = settled["readback"]["proof"]
         if no_post:
             self.assertEqual(settled["resolution"]["outcome"]["contract_type"], "NotApplied")
@@ -1589,7 +1689,8 @@ class LocalCodingTests(unittest.TestCase):
                 proof["estimated_nano_usd"],
                 proof["candidate"],
             ),
-            ("CANCELLED" if terminal == "complete-stop" else "FAILED", 180, 25200, None),
+            ("CANCELLED" if terminal == "complete-stop" else "SUCCEEDED" if terminal == "loopback-complete" else "FAILED",
+             180, 25200, worker.result(session).candidate.digest if terminal == "loopback-complete" else None),
         )
         from runtime.mobile_gateway.wire import verify
 
@@ -1608,7 +1709,10 @@ class LocalCodingTests(unittest.TestCase):
         )
         self.assertEqual(view(), settled)
         self.assertEqual(view(True, Capability.COMMIT), settled)
-        self.assertEqual(case.calls, [])
+        if loopback:
+            self.assertEqual(settled["observation"]["receipt"]["request_id_sha256"],
+                             hashlib.sha256(b"test-only").hexdigest())
+        self.assertEqual(len(case.calls), 1 if loopback else 0)
 
     def test_stop_while_model_holds_its_lock_returns_without_waiting_for_core(self):
         """A STOP thread may own the Core sequencer that a worker is waiting to acquire."""

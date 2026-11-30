@@ -545,14 +545,20 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                 if capture is not None:capture.close()
             return
         if parsed.path=='/api/native-operator/session' and self._service().mobile_only:
-            if not self._check_console_cookie():return
+            service = self._service()
             try:
                 with failure_boundary('HTTP_CALLBACK_FAILED'):
-                    self._service().meta_owner._require_qualified_operator()
-                    if self._service()._mobile_console_uid != self._service().meta_owner.uid:raise ValueError('LOCAL_OPERATOR_REQUIRED')
-                    self._write_json(200,{'ok':True,'csrf_token':self._service().csrf_token,
-                        'profile':self._service().meta_owner.profile,'coding_profile':self._service().native_coding})
-            except (ValueError, RepairBoundaryError):self._write_json(403,{'ok':False,'error':'LOCAL_OPERATOR_REQUIRED'})
+                    with service.lock:
+                        self._require_console_cookie(service._mobile_console_cookie)
+                        service.meta_owner._require_qualified_operator()
+                        if service._mobile_console_uid != service.meta_owner.uid:
+                            raise ValueError('LOCAL_OPERATOR_REQUIRED')
+                        session = {'ok': True, 'csrf_token': service.csrf_token,
+                                   'profile': service.meta_owner.profile, 'coding_profile': service.native_coding}
+            except (ValueError, RepairBoundaryError):
+                self._write_json(403, {'ok': False, 'error': 'LOCAL_OPERATOR_REQUIRED', 'automatic_retry': False})
+            else:
+                self._write_json(200, session)
             return
         if parsed.path=='/devices' or parsed.path=='/coding' and self._service().native_coding:
             self.path='/index.html'
@@ -1209,16 +1215,21 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
             self._write_json(403,{'ok':False,'error':'LOCAL_OPERATOR_REQUIRED','automatic_retry':False})
             return False
 
-    def _check_console_cookie(self):
+    def _require_console_cookie(self, expected):
         from http.cookies import SimpleCookie
-        service=self._service()
+        values = self.headers.get_all('Cookie', [])
+        if len(values) != 1 or values[0].count('__Host-aioa-console=') != 1:
+            raise ValueError('LOCAL_OPERATOR_REQUIRED')
+        cookie = SimpleCookie()
+        cookie.load(values[0])
+        supplied = cookie['__Host-aioa-console'].value
+        if not expected or not hmac.compare_digest(supplied, expected):
+            raise ValueError('LOCAL_OPERATOR_REQUIRED')
+
+    def _check_console_cookie(self):
         try:
             with failure_boundary('HTTP_CALLBACK_FAILED'):
-                values=self.headers.get_all('Cookie',[])
-                if len(values)!=1 or values[0].count('__Host-aioa-console=')!=1:raise ValueError()
-                cookie=SimpleCookie();cookie.load(values[0])
-                supplied=cookie['__Host-aioa-console'].value
-                if not service._mobile_console_cookie or not hmac.compare_digest(supplied,service._mobile_console_cookie):raise ValueError()
+                self._require_console_cookie(self._service()._mobile_console_cookie)
                 return True
         except (ValueError, RepairBoundaryError):
             self._write_json(403,{'ok':False,'error':'LOCAL_OPERATOR_REQUIRED','automatic_retry':False});return False
