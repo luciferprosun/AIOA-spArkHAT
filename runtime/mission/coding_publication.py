@@ -16,6 +16,7 @@ from runtime.meta_hackathon.github_write import reviewed_remote_warrant
 from runtime.mission.coding_cpl import FIXTURE_MODEL, CoreCodingCPL
 from runtime.mission.git_publish import (
     ArtifactGitPlan, CoreRemoteGitRoute, GitTreeSnapshot, VerifiedPatchSet, git_object,
+    verify_retained_github_result,
 )
 from runtime.mission.governor import ReservationRequest
 from runtime.mission.intent import INTENT_KINDS
@@ -219,6 +220,31 @@ class CoreCodingPublication:
         proof = self._approval(tx, plan.operation_id)
         require(proof["reviewed_digest"] == plan.digest and proof["warrant"] == warrant.to_dict()
                 and proof["operation"] == operation, "GITHUB_ARTIFACT_APPROVAL_BINDING")
+
+    def retained_ci_publication(self, tx, task, operation_id):
+        """Project a settled exact artifact in the caller's existing transaction."""
+        proof = self._approval(tx, operation_id)
+        operation = proof["operation"]
+        plan = operation["payload"]["plan"]
+        _, current, current_task = self.cpl.tasks._load(tx, task.task_id)
+        require(current_task == task and proof["patchset"]["task_digest"] == task.digest
+                and current["receipts"][-1]["receipt"]["capsule_digest"] == plan["capsule_digest"],
+                "CODING_CI_PUBLICATION_BINDING")
+        row = tx.get(RecordKind.OPERATION, "github-result-" + operation_id)
+        require(row is not None and row.scope == self.cpl.tasks.scope, "CODING_CI_PUBLICATION_UNVERIFIED")
+        row.verify()
+        result = verify_retained_github_result(row.payload, operation_id=operation_id,
+            plan_digest=proof["reviewed_digest"], mode=FIXTURE_MODE, signer_spki=self.cpl.signer.spki)
+        warrant = EffectWarrant.from_dict(proof["warrant"])
+        _, intent = self.journal._load(tx, warrant)
+        receipt = result["receipt"]
+        require(result["observation"]["remote_effect_verified"] is True and receipt["scope"] == "TEST"
+                and receipt["warrant_digest"] == warrant.digest()
+                and receipt["operation_hash"] == warrant.operation_hash == "sha256:" + canonical_sha256(operation)
+                and intent is not None and intent["outcome"]["contract_type"] == "Applied"
+                and intent["resolution"]["receipt"]["digest"] == "sha256:" + canonical_sha256(result),
+                "CODING_CI_PUBLICATION_UNVERIFIED")
+        return result
 
     def _restore(self, principal, purpose, operation_id, *, reader=None):
         proof = self.journal._run(principal, purpose, lambda tx: self._approval(tx, operation_id))

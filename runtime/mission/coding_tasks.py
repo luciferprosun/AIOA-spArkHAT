@@ -307,11 +307,20 @@ class CoreCodingTasks:
         self._active, self._effects, self._effect_ownership = {}, {}, {}
         self.closed = False
         self.cpl = None
+        self.github_ci = None
         if cpl_binding is not None:
             from runtime.mission.coding_cpl import CoreCodingCPL
 
             require(effect_factory is None, "CODING_CPL_PUBLICATION_UNBOUND")
             self.cpl = CoreCodingCPL(self, cpl_binding)
+
+    def bind_github_ci(self, binding):
+        """Enroll the explicit host port once, outside any wire request."""
+        from runtime.mission.coding_ci import CoreCodingCI
+
+        with self._active_lock:
+            require(not self.closed and self.github_ci is None, "CODING_CI_BINDING_ALREADY_SET")
+            self.github_ci = CoreCodingCI(self, binding)
 
     def _require_native_binding(self):
         from runtime.meta_hackathon.native_authority import NativeAuthorityFoundation, NativeCoreAccess
@@ -625,6 +634,9 @@ class CoreCodingTasks:
                                          'CONFIGURED' if self.run_factory is not None else 'UNBOUND'),
                     'effect_route_configured': self.effect_factory is not None,
                     'worker_certification': 'NOT_CHECKED_BY_READ',
+                    'github_ci': {'status': 'IMPLEMENTED' if self.github_ci is not None else 'BLOCKED',
+                                  'mode': 'OFFLINE_FIXTURE' if self.github_ci is not None else 'UNBOUND',
+                                  'authority': 'NONE'},
                     'unresolved_effects': self._unresolved_intents(rows),
                     'task_counts': counts,
                 }
@@ -1730,8 +1742,16 @@ class CoreCodingTasks:
         return self._request(principal, action, payload)
 
     def _request(self, principal, action, payload):
-        if self.native_access is not None and action not in ('runtime_status','read_status','get_receipts','review_effect','reconcile','recover','reconcile_model','get_cpl'):
+        if self.native_access is not None and action not in ('runtime_status','read_status','get_receipts','review_effect','reconcile','recover','reconcile_model','get_cpl','get_github_ci'):
             self.native_access.foundation.lifecycle.require_execution()
+        if action in ("observe_github_ci", "get_github_ci"):
+            observe = action == "observe_github_ci"
+            self._require_principal(principal, Capability.MANAGE if observe else Capability.READ)
+            require(self.github_ci is not None, "CODING_CI_UNBOUND")
+            require(type(payload) is dict and set(payload) == {"task_id"}, "CODING_REQUEST_SCHEMA")
+            task_id = logical_id(payload["task_id"])
+            return (self.github_ci.observe(principal, task_id) if observe else
+                    self.github_ci.read(principal, task_id))
         if action in ("plan_cpl", "approve_cpl", "get_cpl"):
             approval = action == "approve_cpl"
             purpose = {"plan_cpl": Capability.MANAGE, "approve_cpl": Capability.OWNER_APPROVAL,
@@ -2078,6 +2098,8 @@ def run_coding_cli(argv, *, runtime, principal):
             "cancel",
             "stop",
             "get_receipts",
+            "get_github_ci",
+            "observe_github_ci",
             "start",
             "recover",
             "review_effect",
