@@ -16,12 +16,15 @@ import ssl
 import stat
 import threading
 import time
+from urllib.parse import quote
 
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from runtime.mission.git_publish import DEMO_REPOSITORY, DEMO_REPOSITORY_ID, RemoteGitPlan, GitTreeSnapshot, git_object
+from runtime.mission.git_publish import (
+    DEMO_REPOSITORY, DEMO_REPOSITORY_ID, ArtifactGitPlan, GitTreeSnapshot, RemoteGitPlan, git_object,
+)
 from runtime.mission.git_recipe import canonical, require, sha256
 from runtime.mobile_gateway.wire import strict_json, RESPONSE_LIMIT
 
@@ -138,10 +141,12 @@ class InstallationCredential:
     expires_at: int
     proof_digest: str
     mode: str
+    repository_id: int = DEMO_REPOSITORY_ID
+    repository: str = DEMO_REPOSITORY
 
     def evidence(self):
         return {'schema':'aioa.github-scoped-credential.v1','mode':self.mode,
-            'installation_id':self.installation_id,'repository_id':DEMO_REPOSITORY_ID,'repository':DEMO_REPOSITORY,
+            'installation_id':self.installation_id,'repository_id':self.repository_id,'repository':self.repository,
             'permissions':dict(PERMISSIONS),'expires_at':self.expires_at,
             'scope_readback_sha256':self.proof_digest,'credential_disclosed':False}
 
@@ -169,18 +174,27 @@ class GitHubAppCredentialSource:
         except (OSError,ValueError,TypeError,UnsupportedAlgorithm):
             raise ValueError('GITHUB_PRIVATE_CREDENTIAL_REQUIRED') from None
 
-    def mint(self,*,cancel,check,request_budget=None):
+    def mint(self,*,cancel,check,request_budget=None,artifact_plan=None,fixture_transport=None):
         require(self.mode!='DISABLED' and callable(check),'GITHUB_CREDENTIAL_DISABLED')
+        require(artifact_plan is None and fixture_transport is None or
+                type(artifact_plan) is ArtifactGitPlan and self.mode=='OFFLINE_FIXTURE' and callable(fixture_transport),
+                'GITHUB_ARTIFACT_FIXTURE_REQUIRED')
         config,key=self.configuration();now=int(self.clock());check()
+        repository_id,repository=DEMO_REPOSITORY_ID,DEMO_REPOSITORY
+        if artifact_plan is not None:
+            require(config['installation_id']==artifact_plan.installation_id,'GITHUB_INSTALLATION_BINDING')
+            repository_id,repository=artifact_plan.repository_id,artifact_plan.repository
         require(not cancel.cancelled,'GITHUB_STOPPED')
         encode=lambda b:base64.urlsafe_b64encode(b).rstrip(b'=')
         data=b'.'.join((encode(canonical({'alg':'RS256','typ':'JWT'})),
             encode(canonical({'iss':config['client_id'],'iat':now-60,'exp':now+120}))))
         jwt=(data+b'.'+encode(key.sign(data,padding.PKCS1v15(),hashes.SHA256()))).decode()
         transport=self._transport if self.mode=='OFFLINE_FIXTURE' else None
+        if fixture_transport is not None:
+            transport=fixture_transport
         try:
             status,raw=_bounded_send(request_budget,transport,'POST','/app/installations/'+str(config['installation_id'])+'/access_tokens',
-                {'repository_ids':[DEMO_REPOSITORY_ID],'permissions':dict(PERMISSIONS)},jwt,cancel,15)
+                {'repository_ids':[repository_id],'permissions':dict(PERMISSIONS)},jwt,cancel,15)
             require(status==201,'GITHUB_CREDENTIAL_UNKNOWN_NO_RETRY')
             value=strict_json(raw,limit=RESPONSE_LIMIT)
         except Exception:
@@ -190,7 +204,7 @@ class GitHubAppCredentialSource:
             and all(permissions.get(k)==v for k,v in PERMISSIONS.items())
             and permissions.get('metadata','read')=='read' and value.get('repository_selection')=='selected',
             'GITHUB_CREDENTIAL_SCOPE_DENIED')
-        expected=[(DEMO_REPOSITORY_ID,DEMO_REPOSITORY)]
+        expected=[(repository_id,repository)]
         require(type(repositories) is list and all(type(r) is dict for r in repositories)
             and [(r.get('id'),r.get('full_name')) for r in repositories]==expected,'GITHUB_CREDENTIAL_SCOPE_DENIED')
         token=value.get('token')
@@ -212,9 +226,9 @@ class GitHubAppCredentialSource:
             and all(type(r) is dict for r in listed)
             and [(r.get('id'),r.get('full_name')) for r in listed]==expected,'GITHUB_CREDENTIAL_SCOPE_DENIED')
         require(int(self.clock())<expiry and not cancel.cancelled,'GITHUB_CREDENTIAL_EXPIRED')
-        proof=sha256(canonical({'installation_id':config['installation_id'],'repository_ids':[DEMO_REPOSITORY_ID],
+        proof=sha256(canonical({'installation_id':config['installation_id'],'repository_ids':[repository_id],
             'repositories':expected,'permissions':permissions,'expires_at':int(expiry)}))
-        return InstallationCredential(token,config['installation_id'],int(expiry),proof,self.mode)
+        return InstallationCredential(token,config['installation_id'],int(expiry),proof,self.mode,repository_id,repository)
 
 
 def _require_workflow_free_base(snapshot):
@@ -230,34 +244,43 @@ class GitHubCreateOnly:
     A transport fixture is explicitly labeled and cannot be installed as LIVE.
     """
     def __init__(self,plan,base,credential,*,mode='DISABLED',transport=None,clock=time.time,request_budget=None):
-        require(type(plan) is RemoteGitPlan and type(base) is GitTreeSnapshot
+        artifact=type(plan) is ArtifactGitPlan
+        require(type(plan) in (RemoteGitPlan,ArtifactGitPlan) and type(base) is GitTreeSnapshot
             and base.sha==plan.base_tree_sha and (type(credential) is InstallationCredential
-                or credential is None and mode=='PUBLIC_READ_ONLY'),
+                or credential is None and (mode=='PUBLIC_READ_ONLY' or artifact and mode=='OFFLINE_FIXTURE')),
             'GITHUB_PLAN_BINDING_REQUIRED')
+        require(not artifact or mode=='OFFLINE_FIXTURE','GITHUB_ARTIFACT_FIXTURE_REQUIRED')
         require(mode in ('DISABLED','OFFLINE_FIXTURE','LIVE','PUBLIC_READ_ONLY')
             and (credential is None or credential.mode==mode)
             and (callable(transport) if mode=='OFFLINE_FIXTURE' else transport is None)
             and callable(clock),'GITHUB_TRANSPORT_CONFIGURATION_DENIED')
         require(credential is None or type(credential.proof_digest) is str and re.fullmatch('[a-f0-9]{64}',credential.proof_digest)
-            and type(credential.installation_id) is int and credential.installation_id>0,
+            and type(credential.installation_id) is int and credential.installation_id>0
+            and credential.repository_id==plan.repository_id and credential.repository==plan.repository
+            and (not artifact or credential.installation_id==plan.installation_id),
             'GITHUB_CREDENTIAL_SCOPE_DENIED')
         self.plan,self.base,self.credential,self.mode=plan,base,credential,mode
-        self.tree=base.add_files(plan.files);self.commit_sha=plan.commit_sha_for_tree(self.tree.sha)
+        self.tree=plan.tree_for(base);self.commit_sha=plan.commit_sha_for_tree(self.tree.sha)
+        self.prefix='/repos/'+plan.repository
         self._transport,self.clock=transport,clock
         self.request_budget=request_budget
         self._attempted=set();self.request_count=0
-        self.pull_query=PREFIX+'/pulls?head=luciferprosun%3Aaioa%2Fmuse-'+plan.operation_id+'&base=main&state=all&per_page=2'
+        self.pull_query=(self.prefix+'/pulls?head='+quote(plan.repository.split('/')[0]+':'+plan.branch,safe='')
+                         +'&base=main&state=all&per_page=2')
 
     def _call(self,method,path,payload,*,check,cancel,deadline,absent=False):
         require(self.mode!='DISABLED','GITHUB_REMOTE_DISABLED')
-        require(self.mode!='PUBLIC_READ_ONLY' or method=='GET','GITHUB_READBACK_ONLY')
-        allowed_get={PREFIX,PREFIX+'/git/ref/heads/main',PREFIX+'/git/ref/heads/'+self.plan.branch,
-            PREFIX+'/git/commits/'+self.plan.base_sha,PREFIX+'/git/commits/'+self.commit_sha,
-            PREFIX+'/git/trees/'+self.base.sha+'?recursive=1',PREFIX+'/git/trees/'+self.tree.sha+'?recursive=1',
-            self.pull_query,*(PREFIX+'/git/blobs/'+m['git_blob_sha'] for m in self.plan.manifest().values())}
+        require(type(self.plan) is not ArtifactGitPlan or self.mode=='OFFLINE_FIXTURE' and callable(self._transport),
+                'GITHUB_ARTIFACT_FIXTURE_REQUIRED')
+        require(self.mode!='PUBLIC_READ_ONLY' and self.credential is not None or method=='GET','GITHUB_READBACK_ONLY')
+        prefix=self.prefix
+        allowed_get={prefix,prefix+'/git/ref/heads/main',prefix+'/git/ref/heads/'+self.plan.branch,
+            prefix+'/git/commits/'+self.plan.base_sha,prefix+'/git/commits/'+self.commit_sha,
+            prefix+'/git/trees/'+self.base.sha+'?recursive=1',prefix+'/git/trees/'+self.tree.sha+'?recursive=1',
+            self.pull_query,*(prefix+'/git/blobs/'+m['git_blob_sha'] for m in self.plan.manifest().values())}
         require((method=='GET' and payload is None and (path in allowed_get or
-            re.fullmatch(re.escape(PREFIX)+r'/pulls/[1-9][0-9]{0,8}',path))) or
-            (method=='POST' and path in {PREFIX+'/git/trees',PREFIX+'/git/commits',PREFIX+'/git/refs',PREFIX+'/pulls'}),
+            re.fullmatch(re.escape(prefix)+r'/pulls/[1-9][0-9]{0,8}',path))) or
+            (method=='POST' and path in {prefix+'/git/trees',prefix+'/git/commits',prefix+'/git/refs',prefix+'/pulls'}),
             'GITHUB_ENDPOINT_DENIED')
         check();cancel.check(deadline)
         require(self.credential is None or int(self.clock())<self.credential.expires_at,'GITHUB_CREDENTIAL_EXPIRED')
@@ -283,18 +306,18 @@ class GitHubCreateOnly:
             raise ValueError('GITHUB_WRITE_UNKNOWN_NO_RETRY' if method=='POST' else 'GITHUB_GET_UNVERIFIED') from None
 
     def _repo(self,**args):
-        value=self._call('GET',PREFIX,None,**args)
-        require(value.get('id')==DEMO_REPOSITORY_ID and value.get('full_name')==DEMO_REPOSITORY
+        value=self._call('GET',self.prefix,None,**args)
+        require(value.get('id')==self.plan.repository_id and value.get('full_name')==self.plan.repository
             and value.get('default_branch')=='main' and value.get('private') is False
             and value.get('archived') is False and value.get('disabled') is False,'GITHUB_REPOSITORY_READBACK_MISMATCH')
 
     def _main(self,**args):
-        value=self._call('GET',PREFIX+'/git/ref/heads/main',None,**args)
+        value=self._call('GET',self.prefix+'/git/ref/heads/main',None,**args)
         require(value.get('ref')=='refs/heads/main' and value.get('object',{}).get('type')=='commit'
             and value['object'].get('sha')==self.plan.base_sha,'GITHUB_BASE_CHANGED')
 
     def _head(self, **args):
-        return self._call('GET', PREFIX + '/git/ref/heads/' + self.plan.branch, None, **args)
+        return self._call('GET', self.prefix + '/git/ref/heads/' + self.plan.branch, None, **args)
 
     def _require_head(self, ref):
         obj = ref.get('object') if type(ref) is dict else None
@@ -305,45 +328,52 @@ class GitHubCreateOnly:
         self.plan.require_public_content()
         args={'check':check,'cancel':cancel,'deadline':deadline or time.monotonic()+60}
         self._repo(**args);self._main(**args)
-        value=self._call('GET',PREFIX+'/git/commits/'+self.plan.base_sha,None,**args)
+        value=self._call('GET',self.prefix+'/git/commits/'+self.plan.base_sha,None,**args)
         require(value.get('sha')==self.plan.base_sha and value.get('tree',{}).get('sha')==self.base.sha,
                 'GITHUB_BASE_CHANGED')
-        value=self._call('GET',PREFIX+'/git/trees/'+self.base.sha+'?recursive=1',None,**args)
+        value=self._call('GET',self.prefix+'/git/trees/'+self.base.sha+'?recursive=1',None,**args)
         require(GitTreeSnapshot.from_github(value,expected_sha=self.base.sha)==self.base,'GITHUB_BASE_CHANGED')
         _require_workflow_free_base(self.base)
-        value=self._call('GET',PREFIX+'/git/ref/heads/'+self.plan.branch,None,absent=True,**args)
+        value=self._head(absent=True,**args)
         require(value is None,'GITHUB_BRANCH_ALREADY_EXISTS')
 
-    def execute(self,*,check,cancel,begin_step):
-        require(self.mode in ('OFFLINE_FIXTURE','LIVE'),'GITHUB_READBACK_ONLY')
+    def execute(self,*,check,cancel,begin_step,reader=None):
+        require(self.mode in ('OFFLINE_FIXTURE','LIVE') and self.credential is not None,'GITHUB_READBACK_ONLY')
         require(callable(begin_step),'GITHUB_DURABLE_STEP_MARKER_REQUIRED')
+        if type(self.plan) is ArtifactGitPlan:
+            require(type(reader) is GitHubCreateOnly and reader.plan==self.plan and reader.base==self.base
+                    and reader.mode=='OFFLINE_FIXTURE' and reader.credential is None,
+                    'GITHUB_INDEPENDENT_READER_REQUIRED')
+        else:
+            require(reader is None,'GITHUB_READBACK_INJECTION_DENIED')
+            reader=self
         deadline=time.monotonic()+120
         args={'check':check,'cancel':cancel,'deadline':deadline}
         self.preflight(**args)
-        def post(step,path,payload):
+        steps=self.plan.steps(self.base,self.tree)
+        def post(step):
+            path,payload=steps[step]
             check();cancel.check(deadline)
             require(step not in self._attempted,'GITHUB_STEP_ALREADY_ATTEMPTED')
             self._attempted.add(step)
             require(begin_step(step,sha256(canonical({'method':'POST','path':path,'payload':payload}))) is True,
                     'GITHUB_STEP_ALREADY_ATTEMPTED')
             return self._call('POST',path,payload,**args)
-        tree=post('tree',PREFIX+'/git/trees',{'base_tree':self.base.sha,'tree':[
-            {'path':p,'mode':'100644','type':'blob','content':d.decode()} for p,d in self.plan.files.items()]})
+        tree=post('tree')
         require(tree.get('sha')==self.tree.sha,'GITHUB_TREE_ACK_MISMATCH')
-        commit=post('commit',PREFIX+'/git/commits',self.plan.commit_payload(self.tree.sha))
+        commit=post('commit')
         require(commit.get('sha')==self.commit_sha,'GITHUB_COMMIT_ACK_MISMATCH')
         self._main(**args)
-        ref=post('branch',PREFIX+'/git/refs',{'ref':'refs/heads/'+self.plan.branch,'sha':self.commit_sha})
+        ref=post('branch')
         require(ref.get('ref')=='refs/heads/'+self.plan.branch and ref.get('object',{}).get('sha')==self.commit_sha
             and ref['object'].get('type')=='commit','GITHUB_REF_ACK_MISMATCH')
         # Creating a PR is a separately declared step, only after commit GETs.
-        observed=self.readback(**args)
+        observed=reader.readback(**args)
         require(observed['state']=='COMMIT_VERIFIED_PR_MISSING','GITHUB_PR_PRECONDITION_DENIED')
         self._main(**args)
         self._require_head(self._head(**args))
-        post('draft_pr',PREFIX+'/pulls',{'title':self.plan.title,'body':self.plan.body,
-            'head':self.plan.branch,'base':'main','draft':True,'maintainer_can_modify':False})
-        return self.readback(**args)
+        post('draft_pr')
+        return reader.readback(**args)
 
     def _commit(self,value):
         require(type(value) is dict and value.get('sha')==self.commit_sha
@@ -362,21 +392,21 @@ class GitHubCreateOnly:
         result={'schema':'aioa.github-write-readback.v1','mode':self.mode,'live_verified':False,
             'state':'UNRESOLVED','remote_effect_verified':False,'automatic_retry':False,
             'api_request_limit':self.plan.payload()['api_request_limit'],'write_retry_limit':0,
-            'repository':DEMO_REPOSITORY,'repository_id':DEMO_REPOSITORY_ID,'plan_digest':self.plan.digest,
+            'repository':self.plan.repository,'repository_id':self.plan.repository_id,'plan_digest':self.plan.digest,
             'branch':self.plan.branch,'expected_commit_sha':self.commit_sha,'commit_sha':None,'pr_url':None}
         ref=self._head(absent=True, **args)
-        commit=self._call('GET',PREFIX+'/git/commits/'+self.commit_sha,None,absent=True,**args)
+        commit=self._call('GET',self.prefix+'/git/commits/'+self.commit_sha,None,absent=True,**args)
         if commit is not None:self._commit(commit)
         if ref is None:
             if commit is not None:result.update(state='COMMIT_OBJECT_ONLY',commit_sha=self.commit_sha)
             return result
         self._require_head(ref)
         self._commit(commit)
-        tree=self._call('GET',PREFIX+'/git/trees/'+self.tree.sha+'?recursive=1',None,**args)
+        tree=self._call('GET',self.prefix+'/git/trees/'+self.tree.sha+'?recursive=1',None,**args)
         require(GitTreeSnapshot.from_github(tree,expected_sha=self.tree.sha)==self.tree,'GITHUB_TREE_READBACK_MISMATCH')
         blobs={}
         for path,metadata in self.plan.manifest().items():
-            blob=self._call('GET',PREFIX+'/git/blobs/'+metadata['git_blob_sha'],None,**args)
+            blob=self._call('GET',self.prefix+'/git/blobs/'+metadata['git_blob_sha'],None,**args)
             try:
                 require(blob.get('encoding')=='base64' and type(blob.get('content')) is str,'GITHUB_BLOB_READBACK_MISMATCH')
                 raw=base64.b64decode(blob['content'].replace('\n',''),validate=True)
@@ -386,9 +416,13 @@ class GitHubCreateOnly:
             except (ValueError,TypeError):raise ValueError('GITHUB_BLOB_READBACK_MISMATCH') from None
             blobs[path]=sha256(raw)
         result.update(state='COMMIT_VERIFIED_PR_MISSING',commit_sha=self.commit_sha,
-            commit_url='https://github.com/'+DEMO_REPOSITORY+'/commit/'+self.commit_sha,
+            commit_url='https://github.com/'+self.plan.repository+'/commit/'+self.commit_sha,
             manifest_sha256=sha256(canonical(self.plan.manifest())),
             commit_get_sha256=sha256(canonical(commit)),tree_get_sha256=sha256(canonical(tree)),blobs=blobs)
+        if type(self.plan) is ArtifactGitPlan:
+            result.update(scope='TEST',base_sha=self.plan.base_sha,base_tree_sha=self.base.sha,
+                          ref='refs/heads/'+self.plan.branch,tree_sha=self.tree.sha,
+                          artifact_digest=self.plan.source_reply_sha256)
         pulls=self._call('GET',self.pull_query,None,**args)
         require(type(pulls) is list and len(pulls)<=1,'GITHUB_PR_READBACK_AMBIGUOUS')
         if not pulls:
@@ -396,8 +430,8 @@ class GitHubCreateOnly:
             return result
         require(type(pulls[0]) is dict and type(pulls[0].get('number')) is int and 0<pulls[0]['number']<10**9,
                 'GITHUB_PR_READBACK_MISMATCH')
-        number=pulls[0]['number'];pull=self._call('GET',PREFIX+'/pulls/'+str(number),None,**args)
-        url='https://github.com/'+DEMO_REPOSITORY+'/pull/'+str(number)
+        number=pulls[0]['number'];pull=self._call('GET',self.prefix+'/pulls/'+str(number),None,**args)
+        url='https://github.com/'+self.plan.repository+'/pull/'+str(number)
         require(pull.get('number')==number and pull.get('html_url')==url and pull.get('draft') is True
             and pull.get('state')=='open' and pull.get('merged') is False and pull.get('title')==self.plan.title
             and pull.get('body')==self.plan.body and pull.get('maintainer_can_modify') is False,
@@ -405,8 +439,8 @@ class GitHubCreateOnly:
         for name,branch,sha in (('head',self.plan.branch,self.commit_sha),('base','main',self.plan.base_sha)):
             value=pull.get(name,{})
             require(value.get('ref')==branch and value.get('sha')==sha
-                and value.get('repo',{}).get('id')==DEMO_REPOSITORY_ID
-                and value['repo'].get('full_name')==DEMO_REPOSITORY,'GITHUB_PR_READBACK_MISMATCH')
+                and value.get('repo',{}).get('id')==self.plan.repository_id
+                and value['repo'].get('full_name')==self.plan.repository,'GITHUB_PR_READBACK_MISMATCH')
         # Recheck the ref after the PR GET to detect a concurrent branch change.
         final=self._head(**args)
         require(final==ref,'GITHUB_REF_CHANGED_DURING_READBACK')

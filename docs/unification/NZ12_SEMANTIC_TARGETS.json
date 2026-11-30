@@ -11029,8 +11029,8 @@
     },
     "runtime/mission/intent.py": {
       "path": "runtime/mission/intent.py",
-      "git_blob": "c3860aca83b1a0b4a283dc1eaa4b1fbcbe01d68c",
-      "sha256": "bbdb3509ca20bda19fdbbe7cab50b5fc593f1b334b39d10be7a895847aeee4fb",
+      "git_blob": "0a518e6a40aac43532ac1f29979da3db007d5022",
+      "sha256": "cdaf1b7a2a44b2f0f05786b53ecb53a09ab084a86eee3f4b8075cf1bd37adb61",
       "definitions": [
         {
           "name": "_worker_no_post",
@@ -11090,39 +11090,39 @@
         },
         {
           "name": "inspect",
-          "line": 305
+          "line": 323
         },
         {
           "name": "reconcile",
-          "line": 312
+          "line": 330
         },
         {
           "name": "apply_resolution_in_transaction",
-          "line": 333
+          "line": 351
         },
         {
           "name": "delivery",
-          "line": 362
+          "line": 380
         },
         {
           "name": "acknowledge_delivery",
-          "line": 372
+          "line": 390
         },
         {
           "name": "read",
-          "line": 306
+          "line": 324
         },
         {
           "name": "read",
-          "line": 321
+          "line": 339
         },
         {
           "name": "read",
-          "line": 364
+          "line": 382
         },
         {
           "name": "change",
-          "line": 373
+          "line": 391
         }
       ],
       "symbolic_callees": [
@@ -11155,6 +11155,7 @@
         "len",
         "payload.get",
         "payload[data].endswith",
+        "plan.get",
         "r.payload.get",
         "re.fullmatch",
         "require",
@@ -11192,125 +11193,125 @@
         "verify_worker_operation",
         "warrant.digest"
       ],
-      "call_site_count": 222,
-      "call_sites_sha256": "02c646c5d719e1bea3fbfd59cb5afe2c015d40458a7d1c290e64a0ba9db4d4e6"
+      "call_site_count": 231,
+      "call_sites_sha256": "7571df663ef791063a1420ef44cb144d1effea38722b0061c63fe08cf8e3a079"
     },
     "runtime/mcp_bridge/github_remote.py": {
       "path": "runtime/mcp_bridge/github_remote.py",
-      "git_blob": "7366f577b8a9e5af518d2a70a8cafac12fd12172",
-      "sha256": "c44fdc740d8f6d31c91e6b717adbd433ac355de91d11459063061e36b44ba3f5",
+      "git_blob": "4b86a5f96f8c049b64127a7eb02c9a0d24c461b6",
+      "sha256": "a72ba19c760b2240c20b7801b2d85ec288f93824cd9e5575c26516e2788ef63a",
       "definitions": [
         {
           "name": "GitHubRequestBudget",
-          "line": 33
+          "line": 36
         },
         {
           "name": "_bounded_send",
-          "line": 50
+          "line": 53
         },
         {
           "name": "_https_once",
-          "line": 60
+          "line": 63
         },
         {
           "name": "_private_file",
-          "line": 117
+          "line": 120
         },
         {
           "name": "InstallationCredential",
-          "line": 135
+          "line": 138
         },
         {
           "name": "GitHubAppCredentialSource",
-          "line": 149
+          "line": 154
         },
         {
           "name": "_require_workflow_free_base",
-          "line": 220
+          "line": 234
         },
         {
           "name": "GitHubCreateOnly",
-          "line": 225
+          "line": 239
         },
         {
           "name": "read_demo_base",
-          "line": 419
+          "line": 453
         },
         {
           "name": "__init__",
-          "line": 35
+          "line": 38
         },
         {
           "name": "send",
-          "line": 40
+          "line": 43
         },
         {
           "name": "time_left",
-          "line": 70
+          "line": 73
         },
         {
           "name": "evidence",
-          "line": 142
+          "line": 147
         },
         {
           "name": "__init__",
-          "line": 151
+          "line": 156
         },
         {
           "name": "configuration",
-          "line": 157
+          "line": 162
         },
         {
           "name": "mint",
-          "line": 172
+          "line": 177
         },
         {
           "name": "__init__",
-          "line": 232
+          "line": 246
         },
         {
           "name": "_call",
-          "line": 251
+          "line": 271
         },
         {
           "name": "_repo",
-          "line": 285
+          "line": 308
         },
         {
           "name": "_main",
-          "line": 291
+          "line": 314
         },
         {
           "name": "_head",
-          "line": 296
+          "line": 319
         },
         {
           "name": "_require_head",
-          "line": 299
+          "line": 322
         },
         {
           "name": "preflight",
-          "line": 304
+          "line": 327
         },
         {
           "name": "execute",
-          "line": 317
+          "line": 340
         },
         {
           "name": "_commit",
-          "line": 348
+          "line": 378
         },
         {
           "name": "readback",
-          "line": 359
+          "line": 389
         },
         {
           "name": "get",
-          "line": 425
+          "line": 459
         },
         {
           "name": "post",
-          "line": 323
+          "line": 354
         }
       ],
       "symbolic_callees": [
@@ -11328,7 +11329,6 @@
         "actual.get",
         "all",
         "any",
-        "base.add_files",
         "base64.b64decode",
         "base64.urlsafe_b64encode",
         "base64.urlsafe_b64encode().rstrip",
@@ -11349,7 +11349,6 @@
         "connection.getresponse",
         "connection.request",
         "connection.sock.settimeout",
-        "d.decode",
         "dataclass",
         "datetime.strptime",
         "datetime.strptime().replace",
@@ -11381,12 +11380,16 @@
         "path.startswith",
         "permissions.get",
         "plan.commit_sha_for_tree",
+        "plan.repository.split",
+        "plan.tree_for",
         "post",
         "pull.get",
         "pulls[data].get",
+        "quote",
         "r.get",
         "re.escape",
         "re.fullmatch",
+        "reader.readback",
         "ref.get",
         "ref.get().get",
         "ref[data].get",
@@ -11409,14 +11412,13 @@
         "self.configuration",
         "self.consume",
         "self.plan.commit_payload",
-        "self.plan.files.items",
         "self.plan.manifest",
         "self.plan.manifest().items",
         "self.plan.manifest().values",
         "self.plan.payload",
         "self.plan.require_public_content",
+        "self.plan.steps",
         "self.preflight",
-        "self.readback",
         "self.remaining",
         "serialization.load_pem_private_key",
         "session_remaining",
@@ -11441,8 +11443,8 @@
         "value.get().get",
         "value[data].get"
       ],
-      "call_site_count": 420,
-      "call_sites_sha256": "f2b3ef36e9e0b02c9dca00c47d6a56b376bee34bcd2def93dd9d0dec9a5a46e3"
+      "call_site_count": 435,
+      "call_sites_sha256": "a89844dfad08a7e39f5e114b3e42386cb967e8c5d594f0a4297ef8ab712f601c"
     },
     "runtime/mcp_bridge/contracts.py": {
       "path": "runtime/mcp_bridge/contracts.py",
@@ -11545,436 +11547,488 @@
     },
     "runtime/mission/git_publish.py": {
       "path": "runtime/mission/git_publish.py",
-      "git_blob": "b452d046212b37b7ec03519c026a8287139a159a",
-      "sha256": "4971b835f06bd0c1c366ce23069a8458cf5481238aba69e0de57a808612e06f6",
+      "git_blob": "9e4001ce62c4618b7854e4eac26e8a57f6586fa5",
+      "sha256": "538c5c1f0488d7a65a77f373ff0a8b6b26a7d0c432b9bb7c3dad62d13ca3b470",
       "definitions": [
         {
           "name": "LocalGitPlan",
-          "line": 29
+          "line": 32
         },
         {
           "name": "_tree_hashes",
-          "line": 199
+          "line": 202
         },
         {
           "name": "GitTreeSnapshot",
-          "line": 235
+          "line": 238
         },
         {
           "name": "RemoteGitPlan",
-          "line": 339
+          "line": 360
+        },
+        {
+          "name": "ArtifactGitPlan",
+          "line": 657
         },
         {
           "name": "RemotePublishBoundary",
-          "line": 609
+          "line": 730
         },
         {
           "name": "verify_retained_github_result",
-          "line": 636
+          "line": 757
         },
         {
           "name": "CoreRemoteGitRoute",
-          "line": 678
+          "line": 799
         },
         {
           "name": "VerifiedPatchSet",
-          "line": 2119
+          "line": 2242
         },
         {
           "name": "_bounded_git",
-          "line": 2270
+          "line": 2393
         },
         {
           "name": "GitSourceSnapshot",
-          "line": 2328
+          "line": 2451
         },
         {
           "name": "_git_target_identity_fd",
-          "line": 2535
+          "line": 2658
         },
         {
           "name": "_git_target_identity",
-          "line": 2588
+          "line": 2711
         },
         {
           "name": "LocalPatchGitPlan",
-          "line": 2610
+          "line": 2733
         },
         {
           "name": "__post_init__",
-          "line": 34
+          "line": 37
         },
         {
           "name": "branch",
-          "line": 62
+          "line": 65
         },
         {
           "name": "message",
-          "line": 66
+          "line": 69
         },
         {
           "name": "tree_sha",
-          "line": 72
+          "line": 75
         },
         {
           "name": "commit_sha",
-          "line": 85
+          "line": 88
         },
         {
           "name": "diff_bytes",
-          "line": 98
+          "line": 101
         },
         {
           "name": "manifest",
-          "line": 123
+          "line": 126
         },
         {
           "name": "plan_bytes",
-          "line": 128
+          "line": 131
         },
         {
           "name": "digest",
-          "line": 146
-        },
-        {
-          "name": "preview",
           "line": 149
         },
         {
+          "name": "preview",
+          "line": 152
+        },
+        {
           "name": "result_bytes",
-          "line": 164
+          "line": 167
         },
         {
           "name": "recipe_spec",
-          "line": 180
+          "line": 183
         },
         {
           "name": "__post_init__",
-          "line": 241
+          "line": 244
         },
         {
           "name": "from_github",
-          "line": 286
+          "line": 289
         },
         {
           "name": "add_files",
-          "line": 310
+          "line": 313
+        },
+        {
+          "name": "from_regular_blobs",
+          "line": 341
+        },
+        {
+          "name": "_require_metadata",
+          "line": 380
         },
         {
           "name": "__post_init__",
-          "line": 359
+          "line": 415
         },
         {
           "name": "from_model",
-          "line": 443
+          "line": 467
         },
         {
           "name": "require_public_content",
-          "line": 471
+          "line": 495
         },
         {
           "name": "branch",
-          "line": 483
+          "line": 507
+        },
+        {
+          "name": "tree_for",
+          "line": 513
+        },
+        {
+          "name": "tree_updates",
+          "line": 516
+        },
+        {
+          "name": "steps",
+          "line": 520
         },
         {
           "name": "message",
-          "line": 487
+          "line": 534
         },
         {
           "name": "commit_payload",
-          "line": 490
+          "line": 537
         },
         {
           "name": "commit_sha_for_tree",
-          "line": 512
+          "line": 559
         },
         {
           "name": "manifest",
-          "line": 533
+          "line": 580
         },
         {
           "name": "diff_bytes",
-          "line": 544
+          "line": 591
         },
         {
           "name": "payload",
-          "line": 564
+          "line": 611
         },
         {
           "name": "digest",
-          "line": 596
+          "line": 643
         },
         {
           "name": "preview",
-          "line": 599
+          "line": 646
+        },
+        {
+          "name": "__post_init__",
+          "line": 669
+        },
+        {
+          "name": "branch",
+          "line": 692
+        },
+        {
+          "name": "tree_for",
+          "line": 695
+        },
+        {
+          "name": "tree_updates",
+          "line": 712
+        },
+        {
+          "name": "diff_bytes",
+          "line": 717
+        },
+        {
+          "name": "payload",
+          "line": 720
         },
         {
           "name": "dispatch",
-          "line": 616
+          "line": 737
         },
         {
           "name": "classify_observation",
-          "line": 620
+          "line": 741
         },
         {
           "name": "_require_native_binding",
-          "line": 687
+          "line": 806
         },
         {
           "name": "_run",
-          "line": 709
+          "line": 828
         },
         {
           "name": "prepare_patchset",
-          "line": 742
+          "line": 861
         },
         {
           "name": "for_local_patch",
-          "line": 789
+          "line": 908
         },
         {
           "name": "_local_proofs",
-          "line": 994
+          "line": 1113
         },
         {
           "name": "_local_history",
-          "line": 1103
+          "line": 1222
         },
         {
           "name": "_historical_local_check",
-          "line": 1145
+          "line": 1264
         },
         {
           "name": "_prospective_local",
-          "line": 1152
+          "line": 1271
         },
         {
           "name": "_local_check",
-          "line": 1158
+          "line": 1277
         },
         {
           "name": "approve_local_patch",
-          "line": 1176
+          "line": 1295
         },
         {
           "name": "_local_warrant",
-          "line": 1221
+          "line": 1340
         },
         {
           "name": "_dispatch_local_patch",
-          "line": 1242
+          "line": 1361
         },
         {
           "name": "_complete_local_patch",
-          "line": 1343
+          "line": 1462
         },
         {
           "name": "__init__",
-          "line": 1471
+          "line": 1590
         },
         {
           "name": "_require_native_local_plan",
-          "line": 1510
+          "line": 1637
         },
         {
           "name": "_require_native_local_source",
-          "line": 1517
+          "line": 1644
         },
         {
           "name": "_local_patch_dependency_root",
-          "line": 1522
+          "line": 1649
         },
         {
           "name": "dependency_root",
-          "line": 1536
+          "line": 1663
         },
         {
           "name": "_local_patch_operation",
-          "line": 1573
+          "line": 1707
         },
         {
           "name": "_native_physical_ref_binding",
-          "line": 1609
+          "line": 1743
         },
         {
           "name": "operation",
-          "line": 1648
+          "line": 1782
         },
         {
           "name": "validate",
-          "line": 1673
+          "line": 1808
         },
         {
           "name": "_save",
-          "line": 1713
+          "line": 1851
         },
         {
           "name": "begin_step",
-          "line": 1753
-        },
-        {
-          "name": "bind_api",
-          "line": 1848
-        },
-        {
-          "name": "record_credential_scope",
-          "line": 1866
-        },
-        {
-          "name": "result",
           "line": 1891
         },
         {
+          "name": "bind_api",
+          "line": 1950
+        },
+        {
+          "name": "record_credential_scope",
+          "line": 1968
+        },
+        {
+          "name": "result",
+          "line": 1993
+        },
+        {
           "name": "complete",
-          "line": 1910
+          "line": 2012
+        },
+        {
+          "name": "_complete_remote",
+          "line": 2016
         },
         {
           "name": "dispatch",
-          "line": 2055
+          "line": 2172
         },
         {
           "name": "reconcile",
-          "line": 2071
+          "line": 2188
         },
         {
           "name": "__post_init__",
-          "line": 2131
+          "line": 2254
         },
         {
           "name": "authority",
-          "line": 2219
+          "line": 2342
         },
         {
           "name": "digest",
-          "line": 2223
+          "line": 2346
         },
         {
           "name": "preview",
-          "line": 2237
+          "line": 2360
         },
         {
           "name": "create_only_plan",
-          "line": 2253
+          "line": 2376
         },
         {
           "name": "__post_init__",
-          "line": 2338
+          "line": 2461
         },
         {
           "name": "digest",
-          "line": 2384
-        },
-        {
-          "name": "capture",
-          "line": 2399
-        },
-        {
-          "name": "verify",
-          "line": 2490
-        },
-        {
-          "name": "export_tree_sha256",
-          "line": 2502
-        },
-        {
-          "name": "verify_export",
           "line": 2507
         },
         {
+          "name": "capture",
+          "line": 2522
+        },
+        {
+          "name": "verify",
+          "line": 2613
+        },
+        {
+          "name": "export_tree_sha256",
+          "line": 2625
+        },
+        {
+          "name": "verify_export",
+          "line": 2630
+        },
+        {
           "name": "export",
-          "line": 2516
+          "line": 2639
         },
         {
           "name": "__post_init__",
-          "line": 2619
+          "line": 2742
         },
         {
           "name": "files",
-          "line": 2652
+          "line": 2775
         },
         {
           "name": "operation_id",
-          "line": 2662
+          "line": 2785
         },
         {
           "name": "ref",
-          "line": 2666
+          "line": 2789
         },
         {
           "name": "target_fingerprint",
-          "line": 2670
+          "line": 2793
         },
         {
           "name": "tree_objects",
-          "line": 2682
+          "line": 2805
         },
         {
           "name": "tree_sha",
-          "line": 2715
+          "line": 2838
         },
         {
           "name": "commit_data",
-          "line": 2719
+          "line": 2842
         },
         {
           "name": "commit_sha",
-          "line": 2740
+          "line": 2863
         },
         {
           "name": "objects",
-          "line": 2744
+          "line": 2867
         },
         {
           "name": "digest",
-          "line": 2752
+          "line": 2875
         },
         {
           "name": "load",
-          "line": 851
+          "line": 970
         },
         {
           "name": "proofs",
-          "line": 978
+          "line": 1097
         },
         {
           "name": "mark",
-          "line": 1273
+          "line": 1392
         },
         {
           "name": "save",
-          "line": 1403
+          "line": 1522
         },
         {
           "name": "start",
-          "line": 1811
+          "line": 1913
         },
         {
           "name": "save",
-          "line": 1871
+          "line": 1973
         },
         {
           "name": "save",
-          "line": 1985
+          "line": 2098
         },
         {
           "name": "binding_check",
-          "line": 2291
+          "line": 2414
         },
         {
           "name": "git",
-          "line": 2421
+          "line": 2544
         },
         {
           "name": "current",
-          "line": 2431
+          "line": 2554
         },
         {
           "name": "pure",
-          "line": 724
+          "line": 843
         },
         {
           "name": "approve",
-          "line": 1195
+          "line": 1314
         }
       ],
       "symbolic_callees": [
@@ -11993,6 +12047,7 @@
         "GitHubCreateOnly",
         "GitSourceSnapshot.capture",
         "GitTreeSnapshot",
+        "GitTreeSnapshot.from_regular_blobs",
         "LinuxSandboxBroker._git_plumbing",
         "LocalPatchGitPlan",
         "MappingProxyType",
@@ -12001,6 +12056,7 @@
         "Path().read_bytes",
         "Reconciliation",
         "Reconciliation.from_dict",
+        "RemoteGitPlan.payload",
         "StoredRecord",
         "TransactionContext",
         "ValueError",
@@ -12029,8 +12085,12 @@
         "api.readback",
         "append_domain_event",
         "base.add_files",
+        "base.entries.items",
+        "base.entries.values",
         "before.get",
         "binding_check",
+        "blobs.get",
+        "blobs.items",
         "bytes.fromhex",
         "callable",
         "callback",
@@ -12066,9 +12126,12 @@
         "decode_coding_task_row",
         "dict",
         "e[data].encode",
+        "entries.get",
         "entries.items",
+        "entries.setdefault",
         "entry.get",
         "f.require_bindings",
+        "field",
         "files.append",
         "files.items",
         "folded.add",
@@ -12084,6 +12147,7 @@
         "governor._load",
         "groups.setdefault",
         "groups.setdefault().append",
+        "hashes.keys",
         "history.get",
         "identity",
         "instance._local_history",
@@ -12129,11 +12193,9 @@
         "os.stat",
         "owned.append",
         "p.casefold",
-        "p.commit_payload",
-        "p.commit_sha_for_tree",
-        "p.files.items",
         "p.split",
         "p.split()[data].lower",
+        "p.steps",
         "parent.rpartition",
         "path.encode",
         "path.lower",
@@ -12143,10 +12205,12 @@
         "payload.get",
         "payload.update",
         "plan.require_public_content",
+        "plan.tree_for",
         "policy.evaluate",
         "policy.recheck",
         "port.dispatch",
         "port.metadata",
+        "preimages.get",
         "preparation.__post_init__",
         "profile.validate_patch",
         "proofs.append",
@@ -12154,6 +12218,7 @@
         "raw.split",
         "re.fullmatch",
         "receipt.get",
+        "receipt.update",
         "record.split",
         "release",
         "rendered.append",
@@ -12176,6 +12241,7 @@
         "rows.items",
         "self.__post_init__",
         "self._complete_local_patch",
+        "self._complete_remote",
         "self._local_history",
         "self._local_patch_dependency_root",
         "self._local_patch_operation",
@@ -12183,6 +12249,7 @@
         "self._local_warrant",
         "self._native_physical_ref_binding",
         "self._prospective_local",
+        "self._require_metadata",
         "self._require_native_binding",
         "self._require_native_binding().foundation.owner.coding_tasks._native_git_begin_settlement",
         "self._require_native_binding().foundation.owner.coding_tasks._native_git_effect_check",
@@ -12198,6 +12265,7 @@
         "self.capsules._fresh",
         "self.check",
         "self.commit_payload",
+        "self.commit_sha_for_tree",
         "self.complete",
         "self.core.require",
         "self.diff_bytes",
@@ -12217,15 +12285,23 @@
         "self.message.encode",
         "self.operation",
         "self.owner_check",
+        "self.patch.__post_init__",
+        "self.patch.patchset.canonical_diff.encode",
         "self.patchset.verify_digest",
         "self.payload",
         "self.plan.commit_sha_for_tree",
         "self.plan.payload",
         "self.plan.ref.split",
         "self.plan.source.verify",
+        "self.plan.steps",
+        "self.plan.steps().items",
         "self.plan_bytes",
         "self.preparation.__post_init__",
         "self.preparation.patchset.patchset_sha256.encode",
+        "self.publication._readback_api",
+        "self.publication._require_approval",
+        "self.publication._require_clear",
+        "self.require_public_content",
         "self.result_bytes",
         "self.runner.run",
         "self.source.source_base_sha.encode",
@@ -12234,6 +12310,7 @@
         "self.title.encode",
         "self.title.strip",
         "self.tree_sha.encode",
+        "self.tree_updates",
         "self.validate",
         "self.verify_export",
         "set",
@@ -12265,8 +12342,8 @@
         "wire_canonical",
         "zip"
       ],
-      "call_site_count": 1048,
-      "call_sites_sha256": "24e32cd00f1b985ce7f220f08c0548ab67b77676cf76946f33cdd719016a9850"
+      "call_site_count": 1135,
+      "call_sites_sha256": "84f405edbcd03d01473bcb1adac913b4059901f4899e34893fa932632e191e71"
     },
     "runtime/core_admission.py": {
       "path": "runtime/core_admission.py",
@@ -16159,8 +16236,8 @@
     },
     "runtime/mission/liability.py": {
       "path": "runtime/mission/liability.py",
-      "git_blob": "5c53e97d5ad0a4f5f12357e3ddef77e8e9261a32",
-      "sha256": "42ef38640602f16d9ca175c7c8557254cb572a0bb702c60f7c89d989d7f4a4c9",
+      "git_blob": "6502c6706e547d3d53a8b796174f2dcd561965fb",
+      "sha256": "d818cb0fd383a7bb61235002e0a5846210b7cc8f80841c17d6cd31024b30541d",
       "definitions": [
         {
           "name": "LiabilityError",
@@ -16215,48 +16292,52 @@
           "line": 140
         },
         {
-          "name": "initialize",
+          "name": "require_clear_in_transaction",
           "line": 148
         },
         {
+          "name": "initialize",
+          "line": 161
+        },
+        {
           "name": "record_unknown",
-          "line": 165
+          "line": 178
         },
         {
           "name": "record_unknown_in_transaction",
-          "line": 170
+          "line": 183
         },
         {
           "name": "inspect",
-          "line": 196
+          "line": 209
         },
         {
           "name": "_records",
-          "line": 203
+          "line": 216
         },
         {
           "name": "taint",
-          "line": 207
+          "line": 220
         },
         {
           "name": "completion",
-          "line": 213
+          "line": 226
         },
         {
           "name": "require_completion_in_transaction",
-          "line": 219
+          "line": 232
         },
         {
           "name": "escalate",
-          "line": 253
+          "line": 266
         },
         {
           "name": "reconcile",
-          "line": 265
+          "line": 278
         },
         {
           "name": "apply_resolution_in_transaction",
-          "line": 287
+          "line": 300
         },
         {
           "name": "guarded",
@@ -16264,27 +16345,27 @@
         },
         {
           "name": "mutation",
-          "line": 156
+          "line": 169
         },
         {
           "name": "read",
-          "line": 197
+          "line": 210
         },
         {
           "name": "read",
-          "line": 208
+          "line": 221
         },
         {
           "name": "read",
-          "line": 214
+          "line": 227
         },
         {
           "name": "mutation",
-          "line": 254
+          "line": 267
         },
         {
           "name": "snapshot",
-          "line": 269
+          "line": 282
         }
       ],
       "symbolic_callees": [
@@ -16297,6 +16378,7 @@
         "Reconciliation.from_dict",
         "StoredRecord",
         "TransactionContext",
+        "all",
         "ancestors.add",
         "any",
         "callable",
@@ -16323,6 +16405,8 @@
         "resolution.to_dict",
         "resolve_liability",
         "resolved.to_dict",
+        "row.payload.get",
+        "row.payload.get().get",
         "self._key",
         "self._load",
         "self._records",
@@ -16340,6 +16424,7 @@
         "sorted",
         "state[data].get",
         "state[data].items",
+        "state[data].values",
         "super",
         "super().__init__",
         "trace.to_dict",
@@ -16351,8 +16436,8 @@
         "value[data].get",
         "variant.from_dict"
       ],
-      "call_site_count": 173,
-      "call_sites_sha256": "3aa531919a287f062e65642c9dc477bf2031b42254d460e564f324309773ccf0"
+      "call_site_count": 184,
+      "call_sites_sha256": "dbf5e49ff50f9ebe055c6c9127059fbd521e14adbc6c08e00065ca5e0da37366"
     },
     "runtime/secret_redaction.py": {
       "path": "runtime/secret_redaction.py",

@@ -7,7 +7,7 @@ No W7A imports, second runtime, credential loader or direct remote subprocess.
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC
 from pathlib import Path
 from types import MappingProxyType
@@ -20,6 +20,9 @@ REPOSITORY = "luciferprosun/AIOA-spArkHAT"
 BRANCH_PREFIX = "codex/aioa-sensorbridge-"
 DEMO_REPOSITORY = "luciferprosun/AIOA-spArkHAT-Meta-Hackathon-2026"
 DEMO_REPOSITORY_ID = 1445911975
+ARTIFACT_FIXTURE_REPOSITORY = "aioa-fixture/acr-coding"
+ARTIFACT_FIXTURE_REPOSITORY_ID = 9007199254740991
+ARTIFACT_OPERATION_SCHEMA = "aioa.github-artifact-remote-operation.v1"
 # v3 host fixture pin: Ubuntu git 1:2.43.0-1ubuntu7.4; dpkg -V git clean.
 # Historical SyntheticGitPlan's v1 pin remains unchanged.
 LOCAL_GIT_SHA256 = "eb54b535467e0975c1284d4c4d08eea779aeb248a5d34b02e2ee171382e22201"
@@ -334,6 +337,24 @@ class GitTreeSnapshot:
                 entries[path] = ("040000", "tree", hashes[path])
         return GitTreeSnapshot(hashes[""], entries)
 
+    @classmethod
+    def from_regular_blobs(cls, blobs):
+        """Build a complete Git tree for the regular files in a coding snapshot."""
+        entries = {}
+        for path, oid in sorted(blobs.items()):
+            parts = path.split("/")
+            for index in range(1, len(parts)):
+                parent = "/".join(parts[:index])
+                require(entries.get(parent, ("040000", "tree"))[:2] == ("040000", "tree"),
+                        "GITHUB_TREE_PARENT_DENIED")
+                entries.setdefault(parent, ("040000", "tree", "0" * 40))
+            require(path not in entries, "GITHUB_TREE_PARENT_DENIED")
+            entries[path] = ("100644", "blob", oid)
+        hashes = _tree_hashes(entries)
+        for path in hashes.keys() - {""}:
+            entries[path] = ("040000", "tree", hashes[path])
+        return cls(hashes[""], entries)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RemoteGitPlan:
@@ -356,7 +377,7 @@ class RemoteGitPlan:
     source_reply_sha256: str
     source_receipt_sha256: str
 
-    def __post_init__(self):
+    def _require_metadata(self):
         require(
             type(self.issued_at) is int and 1 <= self.issued_at <= 253402300799,
             "GITHUB_TIME_BINDING",
@@ -390,6 +411,9 @@ class RemoteGitPlan:
             and all(c in "\n\t" or ord(c) >= 32 and ord(c) != 127 for c in self.body),
             "GITHUB_BODY_DENIED",
         )
+
+    def __post_init__(self):
+        self._require_metadata()
         require(
             type(self.files) is dict and 1 <= len(self.files) <= 4,
             "GITHUB_FILES_REQUIRED",
@@ -443,7 +467,7 @@ class RemoteGitPlan:
     def from_model(cls, raw, **native_binding):
         from runtime.mobile_gateway.wire import RESPONSE_LIMIT, strict_json
 
-        require(type(raw) is bytes and len(raw) <= 32768, "GITHUB_PROPOSAL_LIMIT")
+        require(cls is RemoteGitPlan and type(raw) is bytes and len(raw) <= 32768, "GITHUB_PROPOSAL_LIMIT")
         value = strict_json(raw, limit=RESPONSE_LIMIT)
         require(
             type(value) is dict
@@ -482,6 +506,29 @@ class RemoteGitPlan:
     @property
     def branch(self):
         return "aioa/muse-" + self.operation_id
+
+    repository = DEMO_REPOSITORY
+    repository_id = DEMO_REPOSITORY_ID
+
+    def tree_for(self, base):
+        return base.add_files(self.files)
+
+    def tree_updates(self):
+        return [{"path": path, "mode": "100644", "type": "blob", "content": data.decode()}
+                for path, data in self.files.items()]
+
+    def steps(self, base, tree):
+        """The single ordered request contract used by Core and the transport."""
+        prefix = "/repos/" + self.repository
+        return {
+            "tree": (prefix + "/git/trees", {"base_tree": base.sha, "tree": self.tree_updates()}),
+            "commit": (prefix + "/git/commits", self.commit_payload(tree.sha)),
+            "branch": (prefix + "/git/refs", {"ref": "refs/heads/" + self.branch,
+                                               "sha": self.commit_sha_for_tree(tree.sha)}),
+            "draft_pr": (prefix + "/pulls", {"title": self.title, "body": self.body,
+                                               "head": self.branch, "base": "main", "draft": True,
+                                               "maintainer_can_modify": False}),
+        }
 
     @property
     def message(self):
@@ -564,8 +611,8 @@ class RemoteGitPlan:
     def payload(self):
         return {
             "schema": "aioa.remote-git-plan.v1",
-            "repository": DEMO_REPOSITORY,
-            "repository_id": DEMO_REPOSITORY_ID,
+            "repository": self.repository,
+            "repository_id": self.repository_id,
             "operation": "code.commit_draft_pr",
             "operation_id": self.operation_id,
             "issued_at": self.issued_at,
@@ -604,6 +651,80 @@ class RemoteGitPlan:
             "authority": "NONE",
             "execution_authorized": False,
         }
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class ArtifactGitPlan(RemoteGitPlan):
+    """An inert plan for the registered non-Native offline repository."""
+
+    files: dict = field(init=False, repr=False)
+    patch: "VerifiedPatchSet"
+    installation_id: int
+    review_receipt_id: str
+    source_snapshot_digest: str
+
+    repository = ARTIFACT_FIXTURE_REPOSITORY
+    repository_id = ARTIFACT_FIXTURE_REPOSITORY_ID
+
+    def __post_init__(self):
+        self._require_metadata()
+        require(type(self.patch) is VerifiedPatchSet and type(self.installation_id) is int
+                and 1 <= self.installation_id < 2**53
+                and all(type(value) is str and re.fullmatch('[a-f0-9]{64}', value)
+                        for value in (self.review_receipt_id, self.source_snapshot_digest)),
+                "GITHUB_ARTIFACT_PLAN_BINDING")
+        self.patch.__post_init__()
+        patchset = self.patch.patchset
+        require(patchset.repository_id == str(self.repository_id)
+                and self.base_sha == self.source_sha == patchset.source_base_sha
+                and self.capsule_digest == self.patch.capsule_digest,
+                "GITHUB_ARTIFACT_SOURCE_BINDING")
+        images = [data for _, data in (*self.patch.preimages, *self.patch.postimages) if data is not None]
+        require(all(len(data) <= 8192 and b"\r" not in data and b"\0" not in data for data in images)
+                and sum(map(len, images)) <= 16384
+                and all(identity is None or identity.mode == 0o644 for change in patchset.files
+                        for identity in (change.before, change.after)), "GITHUB_ARTIFACT_FILE_BOUNDS")
+        object.__setattr__(self, "files", MappingProxyType({path: data for path, data in self.patch.postimages
+                                                           if data is not None}))
+        self.require_public_content()
+
+    @property
+    def branch(self):
+        return "aioa/acr-" + self.operation_id
+
+    def tree_for(self, base):
+        require(base.sha == self.base_tree_sha, "GITHUB_BASE_CHANGED")
+        blobs = {path: oid for path, (mode, kind, oid) in base.entries.items()
+                 if (mode, kind) == ("100644", "blob")}
+        require(all(entry[:2] in (("100644", "blob"), ("040000", "tree")) for entry in base.entries.values())
+                and GitTreeSnapshot.from_regular_blobs(blobs) == base, "GITHUB_ARTIFACT_BASE_PROFILE")
+        preimages = dict(self.patch.preimages)
+        for change, (path, after) in zip(self.patch.patchset.files, self.patch.postimages, strict=True):
+            before = preimages.get(path)
+            expected = None if before is None else git_object("blob", before)
+            require(path == change.path and blobs.get(path) == expected, "GITHUB_ARTIFACT_PREIMAGE_CHANGED")
+            if after is None:
+                del blobs[path]
+            else:
+                blobs[path] = git_object("blob", after)
+        return GitTreeSnapshot.from_regular_blobs(blobs)
+
+    def tree_updates(self):
+        return [{"path": path, "mode": "100644", "type": "blob",
+                 **({"sha": None} if data is None else {"content": data.decode()})}
+                for path, data in self.patch.postimages]
+
+    def diff_bytes(self):
+        return self.patch.patchset.canonical_diff.encode()
+
+    def payload(self):
+        return {**RemoteGitPlan.payload(self), "schema": "aioa.github-artifact-plan.v1",
+                "scope": "TEST", "installation_id": self.installation_id,
+                "artifact_digest": self.source_reply_sha256, "review_receipt_id": self.review_receipt_id,
+                "source_snapshot_digest": self.source_snapshot_digest,
+                "patchset_sha256": self.patch.patchset.patchset_sha256,
+                "candidate_tree_sha256": self.patch.patchset.final_tree_sha256,
+                "changes": self.tree_updates(), "risk_units": 1, "money_nano_usd": 0}
 
 
 class RemotePublishBoundary:
@@ -678,10 +799,8 @@ def verify_retained_github_result(payload, *, operation_id, plan_digest, mode, s
 class CoreRemoteGitRoute:
     """Registered remote slice on the existing Core journal and ServiceGuard.
 
-    Construction is Native-only. api_factory/check/target_guard are trusted host
-    ports, never values supplied by a model or HTTP client. Credential creation
-    is deferred until the existing owner-wide START barrier has admitted the
-    exact operation. The route owns no separate Core, governor or state store.
+    The Native Muse route and the non-Native artifact fixture use trusted host
+    ports. Credential creation follows the existing owner-wide START barrier.
     """
 
     def _require_native_binding(self):
@@ -1468,15 +1587,14 @@ class CoreRemoteGitRoute:
             self._require_native_local_source(prepared_plan, prepared_digest)
         return resolved
 
-    def __init__(
-        self, journal, *, plan, base, identity, api_factory, check, target_guard, mode, request_budget=None
-    ):
+    def __init__(self, journal, *, plan, base, identity, api_factory, check, target_guard, mode,
+                 request_budget=None, publication=None):
         from runtime.mission.intent import CoreIntentJournal
         from runtime.mobile_gateway.wire import Identity
 
         core_require(
             type(journal) is CoreIntentJournal
-            and type(plan) is RemoteGitPlan
+            and type(plan) in (RemoteGitPlan, ArtifactGitPlan)
             and type(base) is GitTreeSnapshot
             and base.sha == plan.base_tree_sha
             and type(identity) is Identity
@@ -1486,6 +1604,15 @@ class CoreRemoteGitRoute:
             and mode in ("LIVE", "OFFLINE_FIXTURE"),
             "GITHUB_NATIVE_ROUTE_REQUIRED",
         )
+        if type(plan) is ArtifactGitPlan:
+            from runtime.mission.coding_publication import CoreCodingPublication
+
+            core_require(type(publication) is CoreCodingPublication and publication.journal is journal
+                         and publication.cpl.signer is identity and mode == "OFFLINE_FIXTURE",
+                         "GITHUB_ARTIFACT_FIXTURE_REQUIRED")
+        else:
+            core_require(publication is None, "GITHUB_NATIVE_ROUTE_REQUIRED")
+        self.publication = publication
         self.journal, self.plan, self.base, self.identity = (
             journal,
             plan,
@@ -1504,7 +1631,7 @@ class CoreRemoteGitRoute:
             target_guard,
             mode,
         )
-        self.tree = base.add_files(plan.files)
+        self.tree = plan.tree_for(base)
 
 
     def _require_native_local_plan(self, plan, digest):
@@ -1552,6 +1679,13 @@ class CoreRemoteGitRoute:
                     ),
                 )
             )
+        if type(self.plan) is ArtifactGitPlan:
+            return DecisionDependencyRoot((
+                EvidenceRef("github-plan", "task", "sha256:" + self.plan.digest, "v1"),
+                EvidenceRef("coding-artifact", "receipt", "sha256:" + self.plan.source_reply_sha256, "v1"),
+                EvidenceRef("coding-cpl", "receipt", "sha256:" + self.plan.source_receipt_sha256, "v1"),
+                EvidenceRef("git-source", "context", "sha256:" + self.plan.source_snapshot_digest, self.plan.base_sha),
+            ))
         return DecisionDependencyRoot(
             (
                 EvidenceRef("github-plan", "task", "sha256:" + self.plan.digest, "v1"),
@@ -1650,16 +1784,17 @@ class CoreRemoteGitRoute:
 
         if self.mode == "LOCAL_PATCH_FIXTURE":
             return self._local_patch_operation(session_id, epoch, self.plan.digest)
+        artifact = type(self.plan) is ArtifactGitPlan
         return {
             "operation_class": "GITHUB_CREATE_COMMIT_PR_V1",
             "target_fingerprint": "sha256:"
             + canonical_sha256(
-                {"repository": DEMO_REPOSITORY, "repository_id": DEMO_REPOSITORY_ID}
+                {"repository": self.plan.repository, "repository_id": self.plan.repository_id}
             ),
             "expected_target_revision": "git-" + self.plan.base_sha,
             "payload": {
-                "schema": "aioa.github-remote-operation.v1",
-                "repository_id": DEMO_REPOSITORY_ID,
+                "schema": ARTIFACT_OPERATION_SCHEMA if artifact else "aioa.github-remote-operation.v1",
+                "repository_id": self.plan.repository_id,
                 "principal_session_id": session_id,
                 "policy_epoch": epoch,
                 "mode": self.mode,
@@ -1709,6 +1844,9 @@ class CoreRemoteGitRoute:
         self.journal.ledger.require_active_in_transaction(
             tx, warrant, consumed=consumed
         )
+        if type(self.plan) is ArtifactGitPlan:
+            self.publication._require_approval(tx, self.plan, warrant, operation)
+            self.publication._require_clear(tx, current=warrant if consumed else None)
 
     def _save(self, tx, key, data, *, _prepared_plan=None, _prepared_plan_digest=None):
         from runtime.memory_patch.audit import append_domain_event
@@ -1752,46 +1890,10 @@ class CoreRemoteGitRoute:
 
     def begin_step(self, principal, warrant, operation, step, digest):
         from runtime.core_admission import Capability
-        from runtime.mcp_bridge.github_remote import PREFIX
         from runtime.memory_patch.persistence.ports import RecordKind
 
         p = self.plan
-        expected = {
-            "tree": (
-                "/git/trees",
-                {
-                    "base_tree": self.base.sha,
-                    "tree": [
-                        {
-                            "path": path,
-                            "mode": "100644",
-                            "type": "blob",
-                            "content": data.decode(),
-                        }
-                        for path, data in p.files.items()
-                    ],
-                },
-            ),
-            "commit": ("/git/commits", p.commit_payload(self.tree.sha)),
-            "branch": (
-                "/git/refs",
-                {
-                    "ref": "refs/heads/" + p.branch,
-                    "sha": p.commit_sha_for_tree(self.tree.sha),
-                },
-            ),
-            "draft_pr": (
-                "/pulls",
-                {
-                    "title": p.title,
-                    "body": p.body,
-                    "head": p.branch,
-                    "base": "main",
-                    "draft": True,
-                    "maintainer_can_modify": False,
-                },
-            ),
-        }
+        expected = p.steps(self.base, self.tree)
         core_require(
             step in expected
             and digest
@@ -1799,7 +1901,7 @@ class CoreRemoteGitRoute:
                 canonical(
                     {
                         "method": "POST",
-                        "path": PREFIX + expected[step][0],
+                        "path": expected[step][0],
                         "payload": expected[step][1],
                     }
                 )
@@ -1908,6 +2010,10 @@ class CoreRemoteGitRoute:
         )
 
     def complete(self, principal, warrant, observation, *, historical=False):
+        core_require(type(self.plan) is not ArtifactGitPlan, "GITHUB_INDEPENDENT_READER_REQUIRED")
+        return self._complete_remote(principal, warrant, observation, historical=historical)
+
+    def _complete_remote(self, principal, warrant, observation, *, historical=False):
         from lab.archaioa.evidence import EvidenceRef
         from lab.archaioa.outcome import Applied
         from runtime.core_admission import Capability
@@ -1951,6 +2057,13 @@ class CoreRemoteGitRoute:
             "readback_sha256": canonical_sha256(observation),
             "automatic_retry": False,
         }
+        if type(self.plan) is ArtifactGitPlan:
+            receipt.update(scope="TEST", repository_id=self.plan.repository_id,
+                           installation_id=self.plan.installation_id, base_sha=self.plan.base_sha,
+                           base_tree_sha=self.plan.base_tree_sha, tree_sha=self.tree.sha,
+                           ref="refs/heads/" + self.plan.branch, artifact_digest=self.plan.source_reply_sha256,
+                           patchset_sha256=self.plan.patch.patchset.patchset_sha256,
+                           cpl_receipt_digest=self.plan.source_receipt_sha256)
         scope_key = "github-auth-" + self.plan.operation_id
         scope = self._run(
             principal,
@@ -2000,7 +2113,7 @@ class CoreRemoteGitRoute:
                 "GITHUB_SCOPE_PROVENANCE_CHANGED",
             )
             if terminal:
-                for step in ("tree", "commit", "branch", "draft_pr"):
+                for step, (path, body) in self.plan.steps(self.base, self.tree).items():
                     key = "github-step-" + self.plan.operation_id + "-" + step
                     row = tx.get(RecordKind.OPERATION, key)
                     core_require(
@@ -2009,6 +2122,10 @@ class CoreRemoteGitRoute:
                         and row.payload.get("operation_hash") == warrant.operation_hash,
                         "GITHUB_AIOA_DISPATCH_PROVENANCE_REQUIRED",
                     )
+                    if type(self.plan) is ArtifactGitPlan:
+                        core_require(row.payload.get("step") == step and row.payload.get("request_digest")
+                                     == sha256(canonical({"method": "POST", "path": path, "payload": body})),
+                                     "GITHUB_STEP_BINDING_MISMATCH")
                     data = json.loads(canonical_json_bytes(row.payload))
                     self._save(
                         tx,
@@ -2087,7 +2204,11 @@ class CoreRemoteGitRoute:
                 core_require(intent is not None, "GIT_INTENT_REQUIRED")
                 return self._complete_local_patch(principal, warrant, historical=True)
             self.check()
-            if self.mode == "LIVE":
+            artifact = type(self.plan) is ArtifactGitPlan
+            if artifact:
+                core_require(api is None, "GITHUB_READBACK_INJECTION_DENIED")
+                api = self.publication._readback_api(self.plan, self.base, self.request_budget)
+            elif self.mode == "LIVE":
                 core_require(api is None, "GITHUB_READBACK_INJECTION_DENIED")
                 api = GitHubCreateOnly(
                     self.plan, self.base, None, mode="PUBLIC_READ_ONLY", request_budget=self.request_budget
@@ -2112,6 +2233,8 @@ class CoreRemoteGitRoute:
             )
             observation = api.readback(check=self.check, cancel=cancel)
             self.check()
+            if artifact:
+                return self._complete_remote(principal, warrant, observation, historical=True)
             return self.complete(principal, warrant, observation, historical=True)
 
 

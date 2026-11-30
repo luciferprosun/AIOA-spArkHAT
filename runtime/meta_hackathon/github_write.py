@@ -10,7 +10,7 @@ import re
 import threading
 import time
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -459,10 +459,17 @@ def _warrant(host,data,route):
     deadline=min(data['expires_at'],time.time()+min(240,host._auth_deadline-time.monotonic()))
     expiry=datetime.fromtimestamp(deadline,UTC)
     require((expiry-now).total_seconds()>=120,'GITHUB_OWNER_LEASE_TOO_SHORT')
-    task='github-'+data['operation_id']
+    return reviewed_remote_warrant(host.ledger,route,operation,now=now,expiry=expiry)
+
+
+def reviewed_remote_warrant(ledger,route,operation,*,now,expiry):
+    """Build the exact, USD0 remote-effect warrant for an owner-reviewed plan."""
+    require(route.journal.ledger is ledger and now<expiry<=now+timedelta(seconds=300),
+            'GITHUB_WARRANT_WINDOW_DENIED')
+    task='github-'+route.plan.operation_id
     scope=AuthorityScope(operation_classes=(operation['operation_class'],),target_scope=operation['target_fingerprint'],
         risk_ceiling=RiskLevel.MODERATE,monetary_ceiling=Money(Decimal(0),'USD'),not_before=now,expires_at=expiry,
-        owner_scope=canonical_sha256(host.missions.scope),task_scope=task)
+        owner_scope=canonical_sha256(ledger.scope),task_scope=task)
     warrant=EffectWarrant(warrant_id='warrant-'+task,task_id=task,owner_scope=scope.owner_scope,
         operation_class=operation['operation_class'],operation_hash='sha256:'+canonical_sha256(operation),
         target_fingerprint=operation['target_fingerprint'],expected_target_revision=operation['expected_target_revision'],

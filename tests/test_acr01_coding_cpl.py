@@ -48,6 +48,8 @@ import test_acg_local_coding as model_fixture
 
 
 class CodingCPLTests(unittest.TestCase):
+    repository_id = "text-repository"
+
     def setUp(self):
         repo_case = source_fixture.GeneralRecipeTests()
         repo_case.setUp()
@@ -56,14 +58,14 @@ class CodingCPLTests(unittest.TestCase):
         self.root = repo_case.root
         repo = repo_case.repo
         tree = repo.git("rev-parse", "refs/heads/main^{tree}").decode().strip()
-        self.snapshot = GitSourceSnapshot("text-repository", "workspace-1", repo.base, tree, tuple(sorted(repo.files.items())))
+        self.snapshot = GitSourceSnapshot(self.repository_id, "workspace-1", repo.base, tree, tuple(sorted(repo.files.items())))
         self.base = self.root / "export"
         self.source = self.snapshot.export(self.base)
         self.now = datetime.now(UTC).replace(microsecond=0)
         self.task = Task("general-task", "general-run", self.snapshot.workspace_id, self.snapshot.repository_id,
                          repo.base, "Normalize whitespace and casing.", int(self.now.timestamp()) + 180,
                          max_output_tokens=256)
-        self.recipe = repo_case.profile()
+        self.recipe = replace(repo_case.profile(), repository_id=self.repository_id)
         self.scope = OwnerScope("acr-fixture", "local-owner", "coding-project", "fixture")
         self.core = CoreAdmission(LocalOwnerAssignment(self.scope, frozenset(Capability),
             frozenset({"coding"}), frozenset({FIXTURE_MODEL, MODEL}), operator_approved=True))

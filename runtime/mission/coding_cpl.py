@@ -115,6 +115,15 @@ class VerifiedCodingArtifact:
     def authority(self) -> Literal["NONE"]:
         return "NONE"
 
+    @property
+    def digest(self) -> str:
+        return canonical_sha256({
+            "schema": "aioa.verified-coding-artifact.v1", "scope": self.scope,
+            "task": self.task.digest, "capsule": self.capsule.digest, "patch": self.patch.digest,
+            "source_git_tree": self.source_git_tree, "source_snapshot": self.source_snapshot_digest,
+            "review_receipt_id": self.review_receipt_id, "review_receipt_digest": self.review_receipt_digest,
+        })
+
 
 class CoreCodingCPL:
     """Adapter on the existing coding controller, warrant and intent journal."""
@@ -615,6 +624,38 @@ class CoreCodingCPL:
         return {"status": receipt["status"], "proof": packet, "verdict": receipt["verdict"],
                 "publication_authorized": False}
 
+    def _artifact_records(self, tx, task_id, capsule_digest):
+        candidate = self._candidate(tx, task_id, capsule_digest)
+        row, packet = self._review_proof(tx, task_id, capsule_digest)
+        receipt = packet.get("receipt") if packet is not None else None
+        require(receipt is not None and receipt["scope"] == "TEST" and receipt["status"] == "COMPLETED"
+                and receipt["verdict"] == "ACCEPTED" and receipt["budget"]["settlement"] == "SETTLED"
+                and receipt["candidate"] == candidate.identity() and receipt["evidence"] == candidate.evidence
+                and receipt["publication_authorized"] is False,
+                "CODING_CPL_ACCEPTED_REVIEW_REQUIRED")
+        approval_row = tx.get(RecordKind.APPROVAL, row.record_id)
+        require(approval_row is not None and approval_row.revision == 1, "CODING_CPL_APPROVAL_REQUIRED")
+        approval_row.verify()
+        signed = _plain(approval_row.payload)
+        approval = signed["approval"]
+        verify(self.signer.spki, signed["signature"], approval)
+        warrant = EffectWarrant.from_dict(approval["warrant"])
+        _, intent = self.journal._load(tx, warrant)
+        require(approval["schema"] == APPROVAL and approval["candidate"] == receipt["candidate"]
+                and approval["run_id"] == receipt["run_id"] and approval["plan_hash"] == receipt["plan_hash"]
+                and warrant.digest() == receipt["budget"]["warrant"]
+                and intent is not None and intent["operation"] == approval["operation"]
+                and intent["resolution"] is not None and intent["resolution"] == receipt["settlement_receipt"],
+                "CODING_CPL_SETTLEMENT_BINDING")
+        return candidate, row, receipt
+
+    def _observe_artifact(self, candidate, row, receipt):
+        require(self.service.verify(receipt["run_id"], receipt["trace_manifest"])["ok"],
+                "CODING_CPL_TRACE_CHANGED")
+        patch = self._fresh(candidate, prepare_artifact=True)
+        return VerifiedCodingArtifact(candidate.task, candidate.capsule, patch, self.binding.source.git_tree_sha,
+                                      self.binding.source.digest, row.record_id, row.payload_digest)
+
     def verified_artifact(self, principal, task_id: str, capsule_digest: str) -> VerifiedCodingArtifact:
         """Resolve accepted TEST evidence from the current Core, without an effect route."""
         require(principal is not None, "CODING_CPL_READ_REQUIRED")
@@ -622,34 +663,7 @@ class CoreCodingCPL:
 
         def resolve(tx):
             self._budget(tx)
-            candidate = self._candidate(tx, task_id, capsule_digest)
-            row, packet = self._review_proof(tx, task_id, capsule_digest)
-            receipt = packet.get("receipt") if packet is not None else None
-            require(receipt is not None and receipt["scope"] == "TEST" and receipt["status"] == "COMPLETED"
-                    and receipt["verdict"] == "ACCEPTED" and receipt["budget"]["settlement"] == "SETTLED"
-                    and receipt["candidate"] == candidate.identity() and receipt["evidence"] == candidate.evidence
-                    and receipt["publication_authorized"] is False,
-                    "CODING_CPL_ACCEPTED_REVIEW_REQUIRED")
-            approval_row = tx.get(RecordKind.APPROVAL, row.record_id)
-            require(approval_row is not None and approval_row.revision == 1, "CODING_CPL_APPROVAL_REQUIRED")
-            approval_row.verify()
-            signed = _plain(approval_row.payload)
-            approval = signed["approval"]
-            verify(self.signer.spki, signed["signature"], approval)
-            warrant = EffectWarrant.from_dict(approval["warrant"])
-            _, intent = self.journal._load(tx, warrant)
-            require(approval["schema"] == APPROVAL and approval["candidate"] == receipt["candidate"]
-                    and approval["run_id"] == receipt["run_id"] and approval["plan_hash"] == receipt["plan_hash"]
-                    and warrant.digest() == receipt["budget"]["warrant"]
-                    and intent is not None and intent["operation"] == approval["operation"]
-                    and intent["resolution"] is not None and intent["resolution"] == receipt["settlement_receipt"],
-                    "CODING_CPL_SETTLEMENT_BINDING")
-            return candidate, row, receipt
+            return self._artifact_records(tx, task_id, capsule_digest)
 
         with self.tasks._active_lock:
-            candidate, row, receipt = self.tasks._run(principal, Capability.READ, resolve)
-            require(self.service.verify(receipt["run_id"], receipt["trace_manifest"])["ok"],
-                    "CODING_CPL_TRACE_CHANGED")
-            patch = self._fresh(candidate, prepare_artifact=True)
-        return VerifiedCodingArtifact(candidate.task, candidate.capsule, patch, self.binding.source.git_tree_sha,
-                                      self.binding.source.digest, row.record_id, row.payload_digest)
+            return self._observe_artifact(*self.tasks._run(principal, Capability.READ, resolve))
