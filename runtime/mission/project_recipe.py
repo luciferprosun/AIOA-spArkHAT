@@ -849,13 +849,21 @@ class PythonRepositoryRecipe:
                                         or historical and marker in known)
 
     def context(self, stage, patch):
-        self.validate_patch(patch)
+        from runtime.mission.sandbox_bindings import SourceTestBinding
+
+        if type(patch) is SourceTestBinding:
+            _require(stage == 'FAST_TESTS' and self.repository_id == patch.task.repository_id
+                     and self.source_base_sha == patch.task.source_base_sha, 'RECIPE_SOURCE_BINDING')
+            observed_digest = patch.observation_digest
+        else:
+            self.validate_patch(patch)
+            observed_digest = patch.patchset_sha256
         _require(stage in dict(self.stages), "RECIPE_STAGE")
         return {
             "schema": "aioa.trusted-test-context.v1",
             "stage": stage,
             "profile_digest": self.digest,
-            "patchset_sha256": patch.patchset_sha256,
+            "patchset_sha256": observed_digest,
             "test_count": len(dict(self.stages)[stage]),
         }
 
@@ -924,9 +932,11 @@ class PythonRepositoryRecipe:
     def observation_spec(self, stage, archive, patch):
         from runtime.memory_patch.contracts.serialization import canonical_json_bytes
         from runtime.mission.repair_validation import workspace_tree_digest
+        from runtime.mission.sandbox_bindings import SourceTestBinding
 
         _require(
-            workspace_tree_digest(archive) == patch.final_tree_sha256,
+            workspace_tree_digest(archive) == (patch.base_tree_sha256 if type(patch) is SourceTestBinding
+                                               else patch.final_tree_sha256),
             "RECIPE_TREE_BINDING",
         )
         context = self.context(stage, patch)
@@ -989,9 +999,13 @@ class PythonRepositoryRecipe:
         return spec
 
     def decode_observation(self, stdout, stage, patch):
+        status, code, _ = self.test_observation(stdout, stage, patch)
+        return status, code
+
+    def test_observation(self, stdout, stage, patch):
         from runtime.mission.codex_worker import JsonlFramer
 
-        self.validate_patch(patch)
+        context = self.context(stage, patch)
         _require(
             type(stdout) is str and len(stdout.encode()) <= 16384,
             "RECIPE_OBSERVATION_BOUND",
@@ -1014,7 +1028,7 @@ class PythonRepositoryRecipe:
             == {"schema", "profile_digest", "patchset_sha256", "stage", "results"}
             and row["schema"] == "aioa.python-observation.v2"
             and row["profile_digest"] == self.digest
-            and row["patchset_sha256"] == patch.patchset_sha256
+            and row["patchset_sha256"] == context['patchset_sha256']
             and row["stage"] == stage,
             "RECIPE_OBSERVATION_BINDING",
         )
@@ -1025,6 +1039,7 @@ class PythonRepositoryRecipe:
             "RECIPE_OBSERVATION_CASES",
         )
         passed = framework_passed
+        failures = []
         for case, observed in zip(cases, values, strict=True):
             _require(
                 type(observed) is dict and observed.get("case_id") == case.case_id,
@@ -1037,7 +1052,9 @@ class PythonRepositoryRecipe:
                 )
                 actual = _json(observed["value"])
                 _recipe_value(actual)
-                passed = passed and actual == case.expected_json
+                if actual != case.expected_json:
+                    failures.append((case.case_id, 'VALUE_MISMATCH'))
+                    passed = False
             else:
                 _require(
                     set(observed) == {"case_id", "kind", "type"}
@@ -1046,5 +1063,8 @@ class PythonRepositoryRecipe:
                     and re.fullmatch("[A-Za-z][A-Za-z0-9_]{0,63}", observed["type"]),
                     "RECIPE_OBSERVATION_SCHEMA",
                 )
+                failures.append((case.case_id, observed['type']))
                 passed = False
-        return ("PASS", 0) if passed else ("FAIL", 1)
+        if not framework_passed:
+            failures.append(('pytest', 'FRAMEWORK_FAILURE'))
+        return ('PASS', 0, ()) if passed else ('FAIL', 1, tuple(failures))

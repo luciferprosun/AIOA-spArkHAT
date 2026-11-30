@@ -57,7 +57,10 @@ class QualifiedWorkerTests(unittest.TestCase):
         )
         fx.journal = CoreIntentJournal(fx.ledger, fx.gov)
         self.calls = []
+        self.wire_bodies = []
         self.response = "valid"
+        self.response_framing = "length"
+        self.finish_response = threading.Event()
         test = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -65,7 +68,9 @@ class QualifiedWorkerTests(unittest.TestCase):
                 pass
 
             def do_POST(self):
-                data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                raw = self.rfile.read(int(self.headers["Content-Length"]))
+                test.wire_bodies.append(raw)
+                data = json.loads(raw)
                 test.calls.append((self.path, data))
                 if test.response == "lost":
                     self.close_connection = True
@@ -96,13 +101,42 @@ class QualifiedWorkerTests(unittest.TestCase):
                         "total_tokens": 180,
                     },
                 }
+                if test.response in ("length", "length_inconsistent"):
+                    response["id"] = "req-loopback-truncated"
+                    response["choices"][0]["finish_reason"] = "length"
+                    response["choices"][0]["message"]["content"] = "{"
+                    if test.response == "length_inconsistent":
+                        response["usage"]["total_tokens"] += 1
                 if test.response == "no_usage":
                     del response["usage"]
                 body = json.dumps(response).encode()
                 self.send_response(200)
+                if test.response_framing in {"chunked", "short-chunk", "paused-trailer"}:
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.send_header("Trailer", "X-Fixture")
+                    self.end_headers()
+                    self.wfile.write(f"{len(body):x}\r\n".encode())
+                    if test.response_framing == "short-chunk":
+                        self.wfile.write(body[: len(body) // 2])
+                        return
+                    self.wfile.write(body + b"\r\n")
+                    self.wfile.write(b"0\r\nX-Fixture: complete\r\n")
+                    if test.response_framing == "paused-trailer":
+                        test.finish_response.wait(5)
+                    try:
+                        self.wfile.write(b"\r\n")
+                    except OSError:
+                        if test.response_framing != "paused-trailer":
+                            raise
+                    return
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(body)
+                if test.response_framing in {"short", "interrupted"}:
+                    self.wfile.write(body[: len(body) // 2])
+                    if test.response_framing == "interrupted":
+                        test.finish_response.wait(5)
+                else:
+                    self.wfile.write(body)
 
         server = HTTPServer(("127.0.0.1", 0), Handler)
         thread = threading.Thread(

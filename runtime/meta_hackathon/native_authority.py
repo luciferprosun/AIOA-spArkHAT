@@ -191,6 +191,7 @@ class NativeHostCompositionConfig:
         codec.exact(value, CONFIG_FIELDS | {'coding_profiles'} if v2 else CONFIG_FIELDS)
         deny(value['schema'] in ('aioa.native-host-composition.v1', 'aioa.native-host-composition.v2')
              and (value['profile'] == 'OWNED_OFFLINE_PROOF_V1'
+                  or v2 and value['profile'] == 'OWNED_LOCAL_CODING_V1'
                   or not v2 and value['profile'] in ('OWNED_OFFICIAL_READ_A_V1', 'OWNED_WORKER_MODEL_B_V1')))
         codec.exact(value['host_source'], {'source_sha', 'capsule_digest'})
         codec.hexdigest(value['host_source']['source_sha'], 40); codec.hexdigest(value['host_source']['capsule_digest'])
@@ -204,6 +205,8 @@ class NativeHostCompositionConfig:
             except CodingContractError as error:
                 raise AdmissionError() from error
             deny(all(profile.to_dict()['host_source'] == value['host_source'] for profile in captured))
+            if value['profile'] == 'OWNED_LOCAL_CODING_V1':
+                deny(len(captured) == 1 and captured[0].to_dict()['backend'] == 'NEBIUS')
         codec.hexdigest(value['bootstrap_policy_digest'])
         codec.exact(value['project_source'], set(SourceIdentity.__dataclass_fields__))
         project = SourceIdentity(**value['project_source'])
@@ -295,6 +298,10 @@ class NativeHostCompositionConfig:
              and all(profile['host_source'] == value['host_source'] for profile in profiles))
         return frozenset(profile['model_id'] for profile in profiles)
 
+    @property
+    def selected_coding(self):
+        return self.to_dict()['profile'] == 'OWNED_LOCAL_CODING_V1'
+
     def observe(self, owner):
         """Host-owned source/config/root observations, never called in SQL."""
         value = self.to_dict()
@@ -308,7 +315,7 @@ class NativeHostCompositionConfig:
                  and not root.is_relative_to(source_root) and not source_root.is_relative_to(root) for root in roots))
         deny(not self.portable.inventory_path.is_relative_to(owner.root))
         observed_roots = (*roots, self.portable.inventory_path.parent)
-        if getattr(owner, '_offline_candidates', None) is not None:
+        if getattr(owner, '_offline_candidates', None) is not None or self.selected_coding:
             observed_roots += (roots[-1].parent,)
         identities = tuple((str(root), _directory_identity(root)) for root in observed_roots)
         self.source_snapshot.verify_export(roots[0])
@@ -594,7 +601,7 @@ class NativeLifecycle:
     def _expected_roles(self):
         owner = self.foundation.owner
         roles = {'LEGACY_MISSION': owner.missions, 'NATIVE_GITHUB': owner}
-        if getattr(owner, '_offline_candidates', None) is not None:
+        if getattr(owner, '_offline_candidates', None) is not None or self.foundation.spec.selected_coding:
             from .native_coding import require_native_graph
             require_native_graph(owner)
             roles.update(CODING_WORKER=owner.coding_tasks, CODING_HTTP_EFFECT=owner.coding_tasks,
@@ -710,14 +717,11 @@ class NativeLifecycle:
             handle.started=True
 
     def quarantine(self,handle):
-        from contextlib import nullcontext
-
-        gate = getattr(self.foundation.runner, "execution_gate", None)
-        with gate.hold() if gate is not None else nullcontext():
+        with self._admission_boundary():
             with self.lock:
                 deny(type(handle) is NativeOwnedWorkHandle and self._handles.get(handle.task_id) is handle)
                 handle.quarantined=True;self.work_generation+=1
-                self.invalidate_admission()
+                self._invalidate_admission_locked()
                 self._phase=NativePhase.QUARANTINED
 
     def begin_synchronous(self,producer,role,identity,cancel,*,parent=None):
@@ -810,19 +814,43 @@ class NativeLifecycle:
             del self._handles[handle.task_id];self.work_generation+=1
             return True
 
-    def invalidate_admission(self):
+    @contextmanager
+    def _admission_boundary(self):
         from contextlib import nullcontext
 
         gate = getattr(self.foundation.runner, "execution_gate", None)
+        selected = getattr(getattr(self.foundation, 'spec', None), 'selected_coding', False)
         with gate.hold() if gate is not None else nullcontext():
+            # Selected approvals, START and the bounded POST use this Core
+            # lock. Acquire it before the lifecycle lock on invalidation.
+            with self.foundation.runner._factory.lock if selected else nullcontext():
+                yield
+
+    def invalidate_admission(self):
+        with self._admission_boundary():
             with self.lock:
-                self.admission_generation += 1
-                self.fence_sequence += 1
-                fence=self._fence
-                self._fence = None
-                if fence is not None:fence.close()
-                if self._phase not in (NativePhase.CLOSED, NativePhase.DRAINING, NativePhase.QUARANTINED):
-                    self._phase = NativePhase.FENCED
+                self._invalidate_admission_locked()
+
+    def _invalidate_admission_locked(self):
+        if getattr(getattr(self.foundation, 'spec', None), 'selected_coding', False):
+            self._cancel_coding_locked()
+        self.admission_generation += 1
+        self.fence_sequence += 1
+        fence=self._fence
+        self._fence = None
+        if fence is not None:fence.close()
+        if self._phase not in (NativePhase.CLOSED, NativePhase.DRAINING, NativePhase.QUARANTINED):
+            self._phase = NativePhase.FENCED
+
+    def _cancel_coding_locked(self):
+        for handle in self._handles.values():
+            if handle.role == 'CODING_WORKER':
+                handle.cancel.cancel()
+
+    def stop_selected_console_work(self):
+        deny(self.foundation.spec.selected_coding)
+        with self._admission_boundary(), self.lock:
+            self._cancel_coding_locked()
 
     def begin_capacity_review(self, request_id: str) -> NativeCapacityFence:
         from contextlib import nullcontext
@@ -907,21 +935,18 @@ class NativeLifecycle:
                     self._phase = NativePhase.ACTIVE
 
     def drain(self):
-        from contextlib import nullcontext
-
         self.foundation.owner.missions._retire_native_workers()
-        gate = getattr(self.foundation.runner, "execution_gate", None)
-        with gate.hold() if gate is not None else nullcontext():
+        with self._admission_boundary():
             with self.lock:
                 if self._phase is NativePhase.CLOSED: return True
                 owner=self.foundation.owner
                 if (self._phase is NativePhase.CONSTRUCTING
                         or self._roles.get('LEGACY_MISSION') is not owner.missions
                         or self._roles.get('NATIVE_GITHUB') is not owner):
-                    self.invalidate_admission()
+                    self._invalidate_admission_locked()
                     self._phase=NativePhase.QUARANTINED
                     return False
-                self.invalidate_admission(); self._phase = NativePhase.DRAINING
+                self._invalidate_admission_locked(); self._phase = NativePhase.DRAINING
                 handles = tuple(self._handles.values())
                 active = bool(self._calls or self._capturing or self._renewing or self.foundation.access._originals)
                 workers = tuple(self.foundation.owner.missions._workers.values())
@@ -945,6 +970,12 @@ class NativeCoreAccess:
     def __init__(self, foundation):
         self.foundation = foundation
         self._originals = {}
+
+    def _settlement_phase(self, handle):
+        phase = self.foundation.lifecycle.phase
+        return (phase in (NativePhase.DRAINING, NativePhase.QUARANTINED)
+                or phase is NativePhase.FENCED and self.foundation.spec.selected_coding
+                and handle.role == 'CODING_WORKER')
 
     def _register(self, value, facts):
         with self.foundation.lifecycle.lock:
@@ -1004,7 +1035,7 @@ class NativeCoreAccess:
                              and lifecycle.phase in (NativePhase.DRAINING, NativePhase.QUARANTINED))
             if use is NativeAccessUse.SETTLEMENT:
                 phase_allowed = (
-                    lifecycle.phase in (NativePhase.ACTIVE, NativePhase.DRAINING, NativePhase.QUARANTINED)
+                    lifecycle.phase is NativePhase.ACTIVE or self._settlement_phase(settlement)
                     or lifecycle.phase is NativePhase.CAPACITY_ADMIN
                     and type(settlement.parent) is NativeOwnedWorkHandle
                     and lifecycle._handles.get(settlement.parent.task_id) is settlement.parent
@@ -1034,7 +1065,7 @@ class NativeCoreAccess:
             with lifecycle.lock:
                 deny(expected == lifecycle._snapshot() and not owner._closed
                      and (lifecycle.phase in (NativePhase.CAPACITY_ADMIN, NativePhase.ACTIVE)
-                          or use is NativeAccessUse.SETTLEMENT and lifecycle.phase in (NativePhase.DRAINING, NativePhase.QUARANTINED)
+                          or use is NativeAccessUse.SETTLEMENT and self._settlement_phase(settlement)
                           or use is NativeAccessUse.READ and purpose is Capability.READ
                           and lifecycle.phase in (NativePhase.DRAINING, NativePhase.QUARANTINED)))
                 return _original(NativeAuthorityCapture, self, owner=owner, core=owner.core, runner=owner.runner,
@@ -1064,7 +1095,7 @@ class NativeCoreAccess:
                  and capture.auth_deadline == owner._auth_deadline and capture.tls_expires == owner._tls_expires
                  and (capture.use is not NativeAccessUse.CONTROL or capture.phase is lifecycle.phase)
                  and (lifecycle.phase in (NativePhase.CAPACITY_ADMIN, NativePhase.ACTIVE)
-                      or capture.use is NativeAccessUse.SETTLEMENT and lifecycle.phase in (NativePhase.DRAINING, NativePhase.QUARANTINED)
+                      or capture.use is NativeAccessUse.SETTLEMENT and self._settlement_phase(capture.work_handle)
                       or capture.use is NativeAccessUse.READ and purpose is Capability.READ
                       and lifecycle.phase in (NativePhase.DRAINING, NativePhase.QUARANTINED))
                  and owner.tls_verified is True)
@@ -1123,7 +1154,10 @@ class NativeAuthorityFoundation:
                 'native-mobile-chat-v1', limits, limits, limits, max_clock_step_seconds=3600))
         self.governor = existing
         deny(existing.policy.digest == spec.to_dict()['bootstrap_policy_digest'])
-        self.intent_journal = CoreIntentJournal(self.ledger, self.governor)
+        self.intent_journal = CoreIntentJournal(
+            self.ledger, self.governor,
+            worker_no_post_signer=owner.identity.spki if spec.selected_coding else None,
+        )
         self.liability = CoreLiabilityLedger(self.core, self.runner, self.ledger.scope)
         self.target_projection = CoreTargetProjection(self.intent_journal, self.liability, spec.portable.binding)
         owner.intent_journal = self.intent_journal
@@ -1180,6 +1214,7 @@ class NativeAuthorityFoundation:
              and self.governor.runner is self.runner and self.governor.policy.scope == self.ledger.scope
              and type(self.intent_journal) is CoreIntentJournal and self.intent_journal.ledger is self.ledger
              and self.intent_journal.governor is self.governor and owner.intent_journal is self.intent_journal
+             and self.intent_journal._worker_no_post_signer == (self.identity.spki if self.spec.selected_coding else None)
              and type(self.liability) is CoreLiabilityLedger and self.liability.core is self.core
              and self.liability.runner is self.runner and self.liability.scope == self.ledger.scope
              and self.target_projection.journal is self.intent_journal and self.target_projection.liability is self.liability

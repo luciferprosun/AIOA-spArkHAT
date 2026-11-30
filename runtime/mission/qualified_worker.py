@@ -11,17 +11,23 @@ import json
 import re
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from runtime.core_admission import Capability
 from runtime.memory_patch.contracts.serialization import canonical_sha256
-from runtime.memory_patch.persistence.ports import RecordKind, StoredRecord
+from runtime.memory_patch.persistence.ports import (
+    LocalCoreRecordFactory,
+    RecordKind,
+    StoredRecord,
+    transaction_active,
+)
 from runtime.mission.warrant import require as core_require
 from runtime.mission.intent import CoreIntentJournal
 from runtime.mission.worker import (
     Task,
+    WorkerError,
     WorkerFailure,
     WorkerResult,
     WorkerMailbox,
@@ -30,14 +36,16 @@ from runtime.mission.worker import (
 )
 from runtime.providers.exact import (
     CancellationToken,
+    ExactCallError,
     ExactRequest,
     exact_request_body,
     generate_http_exact,
 )
 from runtime.providers.live_gate import LiveCallGate, require_transport_authorization
 from runtime.providers.messages import ChatMessage
+from runtime.providers.coding_contracts import NEBIUS_CODING_MODEL
 
-MODEL = "nvidia/Nemotron-3_5-Lightning"
+MODEL = NEBIUS_CODING_MODEL
 BASE_URL = "https://api.tokenfactory.nebius.com/v1"
 OP_CLASS = "MODEL_WORKER_ADVICE_V1"
 # USD per million tokens: input 0.06, output (including reasoning) 0.24.
@@ -52,6 +60,11 @@ class _Connection:
     api_key: str = field(repr=False)
     provider: str = "nebius"
     model: str = MODEL
+
+
+def _check_candidate_key(candidate, key):
+    require(all(key not in (item.text or "") and key not in item.path for item in candidate.files),
+            "WORKER_CREDENTIAL_IN_RESPONSE")
 
 
 def worker_lease_digest(principal, epoch):
@@ -149,6 +162,7 @@ class QualifiedModelWorker:
         price_checked_at,
         connection,
         scope,
+        coding_context=None,
     ):
         require(
             type(task) is Task
@@ -185,6 +199,7 @@ class QualifiedModelWorker:
             ),
             "WORKER_HOST_BINDING",
         )
+        self.coding_context = coding_context
         self.mailbox = WorkerMailbox(task, worker_id="nebius-worker")
         self.connection, self.scope, self.gate = connection, scope, gate
         self.pins = {
@@ -201,6 +216,15 @@ class QualifiedModelWorker:
             "task_digest": s.task_digest,
             "files": [{"path": "...", "text": "..."}],
         }
+        prompt = task.instruction
+        timeout, input_limit, response_limit = 20, 2048, 16384
+        if coding_context is not None:
+            from runtime.mission.coding_advice import CodingAdviceContext
+            require(type(coding_context) is CodingAdviceContext and coding_context.task == task,
+                    'WORKER_CONTEXT_BINDING')
+            prompt = coding_context.prompt()
+            require(scope != "LIVE" or connection.api_key not in prompt, "WORKER_CREDENTIAL_IN_CONTEXT")
+            timeout, input_limit, response_limit = coding_context.request_limits
         self.request = ExactRequest(
             "nebius",
             MODEL,
@@ -210,12 +234,12 @@ class QualifiedModelWorker:
                     "Return only a JSON candidate with these exact bindings and proposed files: "
                     + json.dumps(envelope, separators=(",", ":")),
                 ),
-                ChatMessage("user", task.instruction),
+                ChatMessage("user", prompt),
             ),
             task.max_output_tokens,
-            max_input_tokens=2048,
-            max_response_bytes=16384,
-            timeout_seconds=20,
+            max_input_tokens=input_limit,
+            max_response_bytes=response_limit,
+            timeout_seconds=timeout,
             transport_scope=scope,
             bound_reasoning_tokens=True,
         )
@@ -228,6 +252,7 @@ class QualifiedModelWorker:
         self.provider_receipt = None
         self._receipt_failure = None
         self._finished = False
+        self._post_begun = False
 
     @classmethod
     def live(cls, task, *, api_key, **pins):
@@ -266,7 +291,7 @@ class QualifiedModelWorker:
             "provider": "nebius",
             "model": MODEL,
             "max_cost_nano": MAX_COST_NANO,
-            "deadline_at": task.deadline_at,
+            "deadline_at": self.coding_context.expires_at if self.coding_context is not None else task.deadline_at,
         }
         return {
             "operation_class": OP_CLASS,
@@ -298,12 +323,15 @@ class QualifiedModelWorker:
             and host.core is journal.ledger.core
             and host.missions.runner is journal.ledger.runner
             and host.missions.scope == journal.ledger.scope
-            and host.foundation.spec.to_dict()["profile"] == "OWNED_WORKER_MODEL_B_V1",
+            and (host.foundation.spec.selected_coding if self.coding_context is not None else
+                 host.foundation.spec.to_dict()["profile"] == "OWNED_WORKER_MODEL_B_V1"),
             "QUALIFIED_WORKER_HOST_REQUIRED",
         )
         host.foundation.require_bindings()
         host.missions._native_execution_gate()
         host._require_qualified_operator()
+        if self.coding_context is not None:
+            host._native_coding.require_model_call(self, warrant, reservation)
         require(
             host.source == (self.gate.permit.git_sha, self.pins["capsule_digest"])
             and host.operator_principal().actor_session_id
@@ -337,10 +365,30 @@ class QualifiedModelWorker:
     def _check_time(self):
         now = time.time()
         require(
-            0 < self.mailbox.task.deadline_at - now <= 60
+            0 < (self.coding_context.expires_at if self.coding_context is not None else self.mailbox.task.deadline_at) - now <= 60
             and 0 <= now - self.pins["price_checked_at"] <= 86400,
             "WORKER_WINDOW",
         )
+
+    @contextmanager
+    def _start_scope(self, task):
+        if self.scope != "LIVE" or self.coding_context is None:
+            yield
+            return
+        controller = self._live_host.coding_tasks
+        journal = self._bound[0]
+        factory = journal.ledger.runner._factory
+        with self._call_scope(self.mailbox.session) as handle, controller._active_lock:
+            with factory.lock:
+                slot = controller._active.get(task.task_id)
+                require(slot is not None and not controller.closed
+                        and slot["native_handle"] is handle and slot["cancel"] is handle.cancel
+                        and slot["thread"] is threading.current_thread() and not handle.cancel.cancelled,
+                        "CODING_MODEL_START_FENCED")
+                self._live_host.foundation.lifecycle.require_execution()
+                self._check_time()
+                self._token = handle.cancel
+                yield
 
     def start(self, task):
         with self._lock:
@@ -358,12 +406,10 @@ class QualifiedModelWorker:
         journal, principal, warrant, reservation = self._bound
         if self.scope == "LIVE":
             self._qualified_host(journal, principal, warrant, reservation)
-        released = journal.start_paid_worker(
-            principal,
-            warrant,
-            self.operation(principal, warrant.lease_epoch),
-            reservation,
-        )
+        operation = self.operation(principal, warrant.lease_epoch)
+        # Use the controller's existing STOP lock through the durable START ACK.
+        with self._start_scope(task):
+            released = journal.start_paid_worker(principal, warrant, operation, reservation)
         if released["worker_step_now"] is not True:
             raise WorkerOutcomeUnknown()
         with self._lock:
@@ -399,6 +445,8 @@ class QualifiedModelWorker:
                 == hashlib.sha256(body).hexdigest(),
                 "WORKER_RELEASE_DENIED",
             )
+        def record_release(tx):
+            check(tx)
             if self.scope == "LIVE":
                 tx.insert(
                     StoredRecord(
@@ -410,7 +458,8 @@ class QualifiedModelWorker:
                     )
                 )
 
-        journal._run(principal, Capability.COMMIT, check)
+        selected_live = self.scope == "LIVE" and self.coding_context is not None
+        journal._run(principal, Capability.COMMIT, check if selected_live else record_release)
         params = dict(
             transport=self.connection,
             payload=body,
@@ -421,6 +470,53 @@ class QualifiedModelWorker:
         require_transport_authorization(
             auth, self.scope, provider_id="nebius", model_id=MODEL, **params
         )
+        if selected_live:
+            return self._post_scope(journal, principal, record_release)
+
+    @contextmanager
+    def _post_scope(self, journal, principal, record_release):
+        factory = journal.ledger.runner._factory
+        require(type(factory) is LocalCoreRecordFactory and factory.core is journal.ledger.core
+                and not transaction_active(), "CODING_MODEL_CORE_DISPATCH_REQUIRED")
+        # This is the existing serializer for kill/revoke transactions. Hold it
+        # through the bounded request write. The SQL transaction ends first.
+        with factory.lock:
+            self._check_time()
+            require(not self._token.cancelled, "CODING_MODEL_STOPPED")
+            self._live_host.foundation.lifecycle.require_execution()
+            journal._run(principal, Capability.COMMIT, record_release)
+            yield
+
+    def _begin_post(self):
+        # Called inside the Core serializer, after the release ACK and the
+        # transport's final cancellation/monotonic deadline check.
+        journal, principal, warrant, _ = self._bound
+        journal.ledger.core.require(principal, Capability.COMMIT, scope=journal.ledger.scope)
+        journal.ledger._check(warrant)
+        require(time.monotonic() < self._live_host._auth_deadline
+                and time.time() < self._live_host._tls_expires, "WORKER_SESSION_EXPIRED")
+        self._check_time()
+        require(not self._token.cancelled, "CODING_MODEL_STOPPED")
+        self._post_begun = True
+
+    def _call_scope(self, session):
+        if self.scope != "LIVE":
+            return nullcontext(None)
+        if self.coding_context is None:
+            return self._live_host.missions._native_synchronous(session.session_id, "WORKER_MODEL_CALL")
+        from runtime.meta_hackathon.native_authority import NativeOwnedWorkHandle
+
+        lifecycle = self._live_host.foundation.lifecycle
+        with lifecycle.lock:
+            lifecycle.require_execution()
+            handle = getattr(lifecycle._boundary, "work_handle", None)
+            require(type(handle) is NativeOwnedWorkHandle
+                    and lifecycle._handles.get(session.task_id) is handle
+                    and handle.role == "CODING_WORKER" and handle.started and not handle.quarantined
+                    and handle.producer is self._live_host.coding_tasks and handle.foundation is lifecycle.foundation
+                    and handle.thread is threading.current_thread() and not handle.cancel.cancelled,
+                    "NATIVE_WORKER_HANDLE_REQUIRED")
+        return nullcontext(handle)
 
     def poll(self, session):
         self.mailbox._check(session)
@@ -429,47 +525,47 @@ class QualifiedModelWorker:
             send = not self._sending and not self._closed
             self._sending = True
         if send:
+            selected_live = self.scope == "LIVE" and self.coding_context is not None
             try:
                 self._check_time()
                 deadline = (
-                    time.monotonic() + self.mailbox.task.deadline_at - time.time()
+                    time.monotonic() + (self.coding_context.expires_at if self.coding_context is not None
+                                        else self.mailbox.task.deadline_at) - time.time()
                 )
-                guard = (
-                    self._live_host.missions._native_synchronous(
-                        session.session_id, "WORKER_MODEL_CALL"
-                    )
-                    if self.scope == "LIVE"
-                    else nullcontext(None)
-                )
-                with guard as handle:
+                with self._call_scope(session) as handle:
                     with self._lock:
                         require(not self._closed, "WORKER_CLOSED")
                         if self.scope == "LIVE":
                             require(handle is not None, "NATIVE_WORKER_HANDLE_REQUIRED")
                             self._token = handle.cancel
-                    result = generate_http_exact(
-                        self.connection,
-                        self.request,
-                        self._token,
-                        deadline,
-                        fixture=self.scope == "TEST",
-                        before_send=self._release,
-                    )
-                    with self._lock:
-                        require(
-                            not self._closed and not self._token.cancelled,
-                            "WORKER_CLOSED",
+                    try:
+                        post_guard = {"begin_post": self._begin_post} if selected_live else {}
+                        result = generate_http_exact(
+                            self.connection, self.request, self._token, deadline,
+                            fixture=self.scope == "TEST", before_send=self._release,
+                            **post_guard,
                         )
-                        self._accept_result(session, result)
+                    except ExactCallError as error:
+                        with self._lock:
+                            if not selected_live:
+                                require(not self._closed and not self._token.cancelled, "WORKER_CLOSED")
+                            self._accept_incomplete(session, error)
+                    else:
+                        with self._lock:
+                            if not selected_live:
+                                require(not self._closed and not self._token.cancelled, "WORKER_CLOSED")
+                            self._accept_result(session, result)
             except Exception:
                 with self._lock:
-                    self._receipt_failure = WorkerFailure(
-                        session.session_id,
-                        session.task_id,
-                        session.run_id,
-                        "OUTCOME_UNKNOWN",
-                    )
-                    self.mailbox.fail(session, "OUTCOME_UNKNOWN")
+                    if selected_live and not self._post_begun:
+                        try:
+                            self._record_no_post()
+                        except (ValueError, RuntimeError, OSError):
+                            self._fail_with(session, "OUTCOME_UNKNOWN")
+                        else:
+                            self._fail_with(session, "CANCELLED" if self._token.cancelled else "TIMEOUT")
+                    else:
+                        self._fail_with(session, "OUTCOME_UNKNOWN")
             finally:
                 with self._lock:
                     self._finished = True
@@ -477,7 +573,7 @@ class QualifiedModelWorker:
             if self._sending and not self._finished and not self._closed:
                 return ()
             events = self.mailbox.drain(session)
-            if self._receipt_failure:
+            if self._receipt_failure or (self.coding_context is not None and self._token.cancelled):
                 return tuple(
                     event
                     for event in events
@@ -485,32 +581,69 @@ class QualifiedModelWorker:
                 )
             return events
 
-    def _accept_result(self, session, result):
-        usage = result.usage
+    def _fail_with(self, session, code):
+        self._receipt_failure = WorkerFailure(session.session_id, session.task_id, session.run_id, code)
+        self.mailbox.fail(session, code)
+
+    def _accept_incomplete(self, session, error):
+        metadata = error.safe_metadata
+        require(self.coding_context is not None and error.code == "INCOMPLETE_COMPLETION"
+                and metadata.get("http_status") == 200 and metadata.get("provider") == "nebius"
+                and metadata.get("requested_model") == metadata.get("reported_model") == MODEL
+                and metadata.get("finish_reason") == "length", "WORKER_TERMINAL_UNVERIFIED")
+        request_id, usage = metadata.get("request_id"), metadata.get("usage")
+        self._check_usage(request_id, usage)
+        self.mailbox.fail(session, "CANCELLED" if self._token.cancelled else "PROTOCOL")
+        self._store_observation(session, self.mailbox.result(session), MODEL, request_id, usage, "length")
+
+    def _check_usage(self, request_id, usage):
         require(
-            result.request_id
-            and usage
+            type(request_id) is str and 0 < len(request_id) <= 256
+            and type(usage) is dict
             and set(usage) == {"prompt_tokens", "completion_tokens", "total_tokens"}
+            and all(type(value) is int for value in usage.values())
             and usage["prompt_tokens"] > 0
             and usage["completion_tokens"] > 0
             and usage["total_tokens"]
             == usage["prompt_tokens"] + usage["completion_tokens"],
             "WORKER_USAGE_UNVERIFIED",
         )
-        self.mailbox.complete_json(
-            session,
-            result.content.encode("utf-8"),
-            completion_tokens=usage["completion_tokens"],
-        )
-        candidate = self.mailbox.result(session)
+        if self.coding_context is not None:
+            require(usage['prompt_tokens'] <= self.request.max_input_tokens
+                    and usage['completion_tokens'] <= self.request.max_output_tokens, 'WORKER_USAGE_BOUND')
+
+    def _accept_result(self, session, result):
+        usage = result.usage
+        self._check_usage(result.request_id, usage)
+        selected_live = self.coding_context is not None and self.scope == "LIVE"
+        if selected_live and (self._closed or self._token.cancelled):
+            self._fail_with(session, "CANCELLED")
+        elif selected_live and self.connection.api_key in result.content:
+            self._fail_with(session, "PROTOCOL")
+        else:
+            self.mailbox.complete_json(
+                session,
+                result.content.encode("utf-8"),
+                completion_tokens=usage["completion_tokens"],
+            )
+            candidate = self.mailbox.result(session)
+            if selected_live and type(candidate) is WorkerResult:
+                try:
+                    _check_candidate_key(candidate.candidate, self.connection.api_key)
+                except WorkerError:
+                    self._fail_with(session, "PROTOCOL")
+        candidate = self._receipt_failure or self.mailbox.result(session)
+        self._store_observation(session, candidate, result.reported_model, result.request_id, usage, "stop")
+
+    def _store_observation(self, session, candidate, model, request_id, usage, finish_reason):
         receipt = {
             "schema": "aioa.qualified-worker-observation.v1",
             "authority": "NONE",
             "scope": self.scope,
             "task_digest": session.task_digest,
             "worker_session_id": session.session_id,
-            "model": result.reported_model,
-            "request_id_sha256": hashlib.sha256(result.request_id.encode()).hexdigest(),
+            "model": model,
+            "request_id_sha256": hashlib.sha256(request_id.encode()).hexdigest(),
             "usage": usage,
             "candidate_digest": candidate.candidate.digest
             if type(candidate) is WorkerResult
@@ -518,7 +651,9 @@ class QualifiedModelWorker:
             "mailbox_status": candidate.status,
             "permit_digest": self.gate.permit.permit_digest,
         }
-        journal, principal, warrant, reservation = self._bound
+        _, _, warrant, reservation = self._bound
+        if self.coding_context is not None:
+            receipt["finish_reason"] = finish_reason
         receipt.update(
             warrant_digest=warrant.digest(),
             operation_hash=warrant.operation_hash,
@@ -530,15 +665,42 @@ class QualifiedModelWorker:
             if self.scope == "LIVE"
             else None,
         }
-        row = StoredRecord(
-            RecordKind.RECEIPT,
-            "worker-" + canonical_sha256(receipt["warrant_digest"]),
-            journal.ledger.scope,
-            1,
-            packet,
-        )
-        journal._run(principal, Capability.COMMIT, lambda tx: tx.insert(row))
+        self._store_transport_record("worker-", packet)
         self.provider_receipt = packet
+
+    def _record_no_post(self):
+        require(self._released and not self._post_begun, "WORKER_NO_POST_UNPROVEN")
+        _, _, warrant, reservation = self._bound
+        proof = {
+            "schema": "aioa.coding-model-no-post.v1",
+            "warrant_digest": warrant.digest(),
+            "operation_hash": warrant.operation_hash,
+            "reservation_digest": canonical_sha256(reservation),
+            "worker_session_id": self.mailbox.session.session_id,
+        }
+        self._store_transport_record(
+            "worker-no-post-", {"proof": proof, "signature": self._live_host.identity.sign(proof)}
+        )
+
+    def _store_transport_record(self, prefix, packet):
+        journal, principal, warrant, reservation = self._bound
+        row = StoredRecord(
+            RecordKind.RECEIPT, prefix + canonical_sha256(warrant.digest()),
+            journal.ledger.scope, 1, packet,
+        )
+        def retain(tx):
+            if self.scope == "LIVE" and self.coding_context is not None:
+                _, intent = journal._load(tx, warrant)
+                require(intent is not None and intent["resolution"] is None
+                        and intent["reservation"] == canonical_sha256(reservation)
+                        and intent["operation"]["payload"]["worker_session_id"] == self.mailbox.session.session_id,
+                        "WORKER_OBSERVATION_BINDING")
+            tx.insert(row)
+
+        # The original Core COMMIT principal may append evidence for its
+        # existing START even after execution is fenced. Fresh settlement
+        # authority independently verifies the receipt before changing budget.
+        journal._run(principal, Capability.COMMIT, retain)
 
     def result(self, session):
         with self._lock:
@@ -556,13 +718,23 @@ class QualifiedModelWorker:
     def close(self):
         with self._lock:
             self._closed = True
+            # The selected call borrows the controller's STOP token. A finished
+            # transport has nothing to interrupt; validation and Git still use it.
+            if self.coding_context is not None and self._finished:
+                return
             started = self._started
-            if started and not self._finished:
+            awaiting_evidence = (
+                self.scope == "LIVE" and self.coding_context is not None
+                and self._sending and not self._finished
+            )
+            if started and not self._finished and not awaiting_evidence:
                 s = self.mailbox.session
                 self._receipt_failure = WorkerFailure(
                     s.session_id, s.task_id, s.run_id, "OUTCOME_UNKNOWN"
                 )
         self._token.cancel()
+        if awaiting_evidence:
+            return
         self.mailbox.fail(
             self.mailbox.session, "OUTCOME_UNKNOWN" if started else "CLOSED"
         )

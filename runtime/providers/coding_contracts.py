@@ -12,6 +12,7 @@ from runtime.memory_patch.contracts.serialization import (
 )
 
 _SCHEMA = "aioa.selected-coding-profile.v2"
+NEBIUS_CODING_MODEL = 'nvidia/Nemotron-3_5-Lightning'
 _PRICE_SCHEMA = "aioa.coding-pricing-evidence.v1"
 # A bounded data envelope, separate from the profile's provider payload limits.
 _MAX_PROFILE_BYTES = 16384
@@ -32,6 +33,7 @@ _PRICE_FIELDS = frozenset((
     "output_nano_usd_per_million", "fixed_nano_usd", "reasoning_accounting",
 ))
 _PAIRS = {
+    "NEBIUS": ("nebius", "https://api.tokenfactory.nebius.com/v1/chat/completions", "NEBIUS_API_KEY"),
     "CODEX": ("codex_app_server", "owned-stdio://codex-app-server-0.167.0",
               "CODEX_OWNER_APPROVED_ISOLATED_AUTH_REF"),
     "META_MUSE": ("meta_model_api", "https://api.meta.ai/v1/chat/completions",
@@ -40,6 +42,7 @@ _PAIRS = {
                    "OPENROUTER_SELECTED_ENV_REF"),
 }
 _OPTIONS = {
+    "NEBIUS": frozenset(("api", "output_token_parameter", "bound_reasoning_tokens")),
     "CODEX": frozenset(("model_provider", "effort", "binary_sha256",
                         "schema_manifest_sha256", "isolation_profile_digest")),
     "META_MUSE": frozenset(("api", "reasoning_effort", "output_token_parameter")),
@@ -149,6 +152,10 @@ def _validate(body) -> None:
         _match(options["model_provider"], _LOGICAL_PROVIDER)
         for name in ("binary_sha256", "schema_manifest_sha256", "isolation_profile_digest"):
             _match(options[name], _HEX64)
+    elif backend == 'NEBIUS':
+        _require(body['model_id'] == NEBIUS_CODING_MODEL and options == {'api':'CHAT_COMPLETIONS_V1',
+                 'output_token_parameter':'max_completion_tokens', 'bound_reasoning_tokens':True}
+                 and options['bound_reasoning_tokens'] is True and price['reasoning_accounting'] == 'BOUNDED_IN_OUTPUT')
     else:
         _require(options["api"] == "CHAT_COMPLETIONS_V1")
         effort = options["reasoning_effort"]
@@ -244,6 +251,8 @@ def _choice_snapshot(value):
     _require(type(body["backend"]) is str and body["backend"] in _PAIRS)
     if body["backend"] == "CODEX":
         _require(body["model_id"] == "gpt-6.1-sol")
+    elif body["backend"] == "NEBIUS":
+        _require(body['model_id'] == NEBIUS_CODING_MODEL)
     elif body["backend"] == "META_MUSE":
         _require(body["model_id"] == "muse-spark-1.3")
     else:

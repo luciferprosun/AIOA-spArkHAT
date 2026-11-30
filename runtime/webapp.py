@@ -272,7 +272,7 @@ class WebRuntimeService:
 
     def coding_request(self,action,payload,*,intent=None):
         purpose={'read_status':'READ','get_receipts':'READ','review_effect':'READ','runtime_status':'READ',
-            'create_task':'MANAGE','start':'MANAGE','cancel':'MANAGE','stop':'MANAGE','recover':'MANAGE',
+            'create_task':'MANAGE','bind_backend':'MANAGE','review_model':'READ','approve_model':'OWNER_APPROVAL','reconcile_model':'COMMIT','start':'MANAGE','cancel':'MANAGE','stop':'MANAGE','recover':'MANAGE',
             'approve':'OWNER_APPROVAL','deny':'OWNER_APPROVAL','apply':'COMMIT','reconcile':'COMMIT'}.get(action)
         if (self._coding_principals is None and not self.native_coding) or purpose is None:
             raise ValueError('CODING_WEB_BINDING_REQUIRED')
@@ -289,7 +289,7 @@ class WebRuntimeService:
         # controller's registered historical child may obtain SETTLEMENT COMMIT.
         reader = Capability.READ if action == 'reconcile' else capability
         capture = self.native_access.capture(reader,
-            use=(NativeAccessUse.CONTROL if action == 'recover' else
+            use=(NativeAccessUse.CONTROL if action in ('recover', 'reconcile_model') else
                  NativeAccessUse.READ if reader is Capability.READ else NativeAccessUse.EXECUTION))
         try:
             self.native_access.require_capture(capture, reader)
@@ -429,9 +429,9 @@ def _native_coding_route(method, path):
     import re
     if method == 'GET':
         return (path in ('/coding', '/api/agent/coding/runtime')
-                or re.fullmatch(r'/api/agent/coding/(?:tasks|receipts|review)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}', path) is not None)
+                or re.fullmatch(r'/api/agent/coding/(?:tasks|receipts|review|model-review)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}', path) is not None)
     return method == 'POST' and path in frozenset('/api/agent/coding/' + action for action in (
-        'create_task','start','cancel','stop','recover','approve','deny','apply','reconcile'))
+        'create_task','bind_backend','approve_model','reconcile_model','start','cancel','stop','recover','approve','deny','apply','reconcile'))
 
 
 class AOIAWebHandler(SimpleHTTPRequestHandler):
@@ -545,14 +545,20 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                 if capture is not None:capture.close()
             return
         if parsed.path=='/api/native-operator/session' and self._service().mobile_only:
-            if not self._check_console_cookie():return
+            service = self._service()
             try:
                 with failure_boundary('HTTP_CALLBACK_FAILED'):
-                    self._service().meta_owner._require_qualified_operator()
-                    if self._service()._mobile_console_uid != self._service().meta_owner.uid:raise ValueError('LOCAL_OPERATOR_REQUIRED')
-                    self._write_json(200,{'ok':True,'csrf_token':self._service().csrf_token,
-                        'profile':self._service().meta_owner.profile,'coding_profile':self._service().native_coding})
-            except (ValueError, RepairBoundaryError):self._write_json(403,{'ok':False,'error':'LOCAL_OPERATOR_REQUIRED'})
+                    with service.lock:
+                        self._require_console_cookie(service._mobile_console_cookie)
+                        service.meta_owner._require_qualified_operator()
+                        if service._mobile_console_uid != service.meta_owner.uid:
+                            raise ValueError('LOCAL_OPERATOR_REQUIRED')
+                        session = {'ok': True, 'csrf_token': service.csrf_token,
+                                   'profile': service.meta_owner.profile, 'coding_profile': service.native_coding}
+            except (ValueError, RepairBoundaryError):
+                self._write_json(403, {'ok': False, 'error': 'LOCAL_OPERATOR_REQUIRED', 'automatic_retry': False})
+            else:
+                self._write_json(200, session)
             return
         if parsed.path=='/devices' or parsed.path=='/coding' and self._service().native_coding:
             self.path='/index.html'
@@ -717,7 +723,7 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                 '/api/agent/reconcile':'agent-readback-v2'}
             if parsed.path.startswith('/api/agent/coding/'):
                 action=parsed.path.removeprefix('/api/agent/coding/')
-                if action in ('create_task','start','cancel','stop','recover','approve','deny','apply','reconcile'):
+                if action in ('create_task','bind_backend','approve_model','reconcile_model','start','cancel','stop','recover','approve','deny','apply','reconcile'):
                     intents[parsed.path]='coding-'+action+'-v1'
             expected=intents.get(parsed.path)
             if expected is None or self.headers.get_all('X-AIOA-Intent',[]) != [expected]:
@@ -960,11 +966,22 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                             action, payload = 'runtime_status', {}
                         else:
                             prefix,separator,task_id=route.partition('/')
-                            action={'tasks':'read_status','receipts':'get_receipts','review':'review_effect'}.get(prefix)
+                            action={'tasks':'read_status','receipts':'get_receipts','review':'review_effect','model-review':'review_model'}.get(prefix)
                             if not separator or action is None:raise ValueError('CODING_ROUTE_DENIED')
                             payload={'task_id':task_id}
                     else:action=route
-                    result=self._service().coding_request(action,payload,intent=self.headers.get('X-AIOA-Intent'))
+                    service = self._service()
+                    intent = self.headers.get('X-AIOA-Intent')
+                    if (method == 'POST' and service.native_access is not None
+                            and service.native_access.foundation.spec.selected_coding):
+                        # Body parsing can outlive the authenticated console.
+                        # Serialize the fresh cookie check with console rotation.
+                        with service.lock:
+                            if not self._check_console_cookie() or not self._check_token():
+                                return
+                            result = service.coding_request(action, payload, intent=intent)
+                    else:
+                        result = service.coding_request(action, payload, intent=intent)
                     self._write_json(HTTPStatus.OK,result)
                     return
                 fixed={('GET','/api/agent/status'):'status',('GET','/api/agent/providers'):'providers',
@@ -1041,14 +1058,15 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                     service.meta_owner.operator_principal()
                     service.meta_owner.public_settings()
                     body=(WEB_DIR/'index.html').read_bytes()
-                    service._mobile_console_cookie=secrets.token_urlsafe(32)
+                    console_cookie=secrets.token_urlsafe(32)
+                    service._mobile_console_cookie=console_cookie
                     service._mobile_console_uid=pending[2]
         except (ValueError, RepairBoundaryError):
             self._write_json(403,{'ok':False,'error':'LOCAL_OPERATOR_REQUIRED','automatic_retry':False});return
         self.send_response(200)
         self.send_header('Content-Type','text/html; charset=utf-8')
         self.send_header('Content-Length',str(len(body)))
-        self.send_header('Set-Cookie','__Host-aioa-console='+service._mobile_console_cookie+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600')
+        self.send_header('Set-Cookie','__Host-aioa-console='+console_cookie+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600')
         self.end_headers()
         self.wfile.write(body)
 
@@ -1197,16 +1215,21 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
             self._write_json(403,{'ok':False,'error':'LOCAL_OPERATOR_REQUIRED','automatic_retry':False})
             return False
 
-    def _check_console_cookie(self):
+    def _require_console_cookie(self, expected):
         from http.cookies import SimpleCookie
-        service=self._service()
+        values = self.headers.get_all('Cookie', [])
+        if len(values) != 1 or values[0].count('__Host-aioa-console=') != 1:
+            raise ValueError('LOCAL_OPERATOR_REQUIRED')
+        cookie = SimpleCookie()
+        cookie.load(values[0])
+        supplied = cookie['__Host-aioa-console'].value
+        if not expected or not hmac.compare_digest(supplied, expected):
+            raise ValueError('LOCAL_OPERATOR_REQUIRED')
+
+    def _check_console_cookie(self):
         try:
             with failure_boundary('HTTP_CALLBACK_FAILED'):
-                values=self.headers.get_all('Cookie',[])
-                if len(values)!=1 or values[0].count('__Host-aioa-console=')!=1:raise ValueError()
-                cookie=SimpleCookie();cookie.load(values[0])
-                supplied=cookie['__Host-aioa-console'].value
-                if not service._mobile_console_cookie or not hmac.compare_digest(supplied,service._mobile_console_cookie):raise ValueError()
+                self._require_console_cookie(self._service()._mobile_console_cookie)
                 return True
         except (ValueError, RepairBoundaryError):
             self._write_json(403,{'ok':False,'error':'LOCAL_OPERATOR_REQUIRED','automatic_retry':False});return False
@@ -1333,6 +1356,8 @@ def make_mobile_operator_server(owner, *, service=None):
                         owner.public_settings()  # Requires current source and qualified TLS.
                         with service.lock:
                             import time
+                            if owner.foundation is not None and owner.foundation.spec.selected_coding:
+                                owner.foundation.lifecycle.stop_selected_console_work()
                             service.csrf_token=secrets.token_urlsafe(32)
                             service._mobile_console_uid=None
                             service._mobile_console_cookie=None

@@ -103,6 +103,23 @@ class ObservationBindingInput:
 
 
 @dataclass(frozen=True, slots=True)
+class SourceTestBinding:
+    """Identity for testing the original Git tree before any model proposal."""
+
+    task: object
+    base_tree_sha256: str
+
+    def __post_init__(self):
+        from runtime.mission.worker import Task
+        require(type(self.task) is Task, 'SANDBOX_BINDING_TASK')
+        digest(self.base_tree_sha256)
+
+    @property
+    def observation_digest(self):
+        return canonical_sha256(['aioa.source-test.v1', self.task.digest, self.base_tree_sha256])
+
+
+@dataclass(frozen=True, slots=True)
 class CapturedSandboxConfig:
     config: object
     identity_bytes: bytes
@@ -153,7 +170,7 @@ def validate_payload(value,scope,deployment,workspace,task):
             'SANDBOX_BINDING_INTEGRITY')
     provenance=value['provenance']
     require(type(provenance) is dict and set(provenance)==PROVENANCE_FIELDS
-            and provenance['kind'] in ('MATERIALIZE','OBSERVE'), 'SANDBOX_BINDING_INTEGRITY')
+            and provenance['kind'] in ('MATERIALIZE','OBSERVE','SOURCE_TEST'), 'SANDBOX_BINDING_INTEGRITY')
     for name in ('repository_recipe_digest','source_snapshot_digest','coding_task_digest',
                  'patchset_sha256','final_tree_sha256'):
         digest(provenance[name])
@@ -161,6 +178,11 @@ def validate_payload(value,scope,deployment,workspace,task):
     require(type(provenance['source_identity']) is dict, 'SANDBOX_BINDING_INTEGRITY')
     source=SourceIdentity(**provenance['source_identity'])
     require(source.workspace_id==workspace,'SANDBOX_BINDING_SOURCE')
+    if provenance['kind'] == 'SOURCE_TEST':
+        marker = canonical_sha256(['aioa.source-test.v1', provenance['coding_task_digest'], source.base_tree_sha256])
+        require(provenance['patchset_sha256'] == marker and provenance['worker_session_id'] == 'source-test'
+                and provenance['final_tree_sha256'] == source.base_tree_sha256
+                and provenance['recipe_stages'] == [['0', 'FAST_TESTS']], 'SANDBOX_BINDING_SOURCE')
     for name in ('coding_task_id','coding_run_id','worker_session_id'):
         logical_id(provenance[name])
     stages=provenance['recipe_stages']

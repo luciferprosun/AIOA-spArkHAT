@@ -5,6 +5,7 @@ import unittest
 import ssl
 import socket
 import http.client
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime,timedelta,timezone
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes,serialization
@@ -15,7 +16,7 @@ from unittest.mock import patch
 import test_mobile_pairing as pairing_fixture
 from runtime.mobile_gateway import wire
 from runtime.core_admission import AdmissionError
-from runtime.webapp import WebRuntimeService, make_mobile_operator_server, mobile_operator_client,make_server
+from runtime.webapp import AOIAWebHandler, WebRuntimeService, make_mobile_operator_server, mobile_operator_client,make_server
 
 
 class DeviceConsoleTests(unittest.TestCase):
@@ -343,6 +344,120 @@ class DeviceConsoleTests(unittest.TestCase):
         code,raw=self.redeem(request,fresh)
         self.assertEqual(403,code);self.assertNotIn(service.csrf_token.encode(),raw)
         with self.assertRaises(wire.MobileError):service.mobile_operator_request({'op':'pairing_list'})
+
+    def test_each_console_delivery_sets_its_current_session_cookie(self):
+        from http.cookies import SimpleCookie
+
+        service = self.service()
+        request = self.tls(service)
+        control = self.console_socket(service)
+        issued = []
+        for _ in range(2):
+            grant = control({"op": "console"})["data"]
+            self.assertEqual(200, self.redeem(request, grant)[0])
+            cookie = SimpleCookie(request.response_headers["Set-Cookie"])["__Host-aioa-console"]
+            self.assertTrue(cookie["secure"])
+            self.assertTrue(cookie["httponly"])
+            self.assertEqual(cookie.value, service._mobile_console_cookie)
+            issued.append(cookie.value)
+        self.assertNotEqual(*issued)
+
+    def test_console_delivery_keeps_its_cookie_during_rotation(self):
+        service = self.service()
+        first_client = self.tls(service)
+        second_client = self.tls(service)
+        control = self.console_socket(service)
+        first_grant = control({"op": "console"})["data"]
+        response_ready, respond = threading.Event(), threading.Event()
+        send_response = AOIAWebHandler.send_response
+
+        def pause_first_delivery(handler, status, *args):
+            if handler.path == "/devices" and status == 200 and not response_ready.is_set():
+                response_ready.set()
+                if not respond.wait(5):
+                    raise AssertionError("first delivery did not resume")
+            return send_response(handler, status, *args)
+
+        with (patch.object(AOIAWebHandler, "send_response", pause_first_delivery),
+              ThreadPoolExecutor(max_workers=1) as clients):
+            first = clients.submit(self.redeem, first_client, first_grant)
+            try:
+                self.assertTrue(response_ready.wait(5))
+                first_cookie = service._mobile_console_cookie
+                self.assertIsNotNone(first_cookie)
+                self.activate(service, second_client, control)
+                second_cookie = service._mobile_console_cookie
+                self.assertNotEqual(first_cookie, second_cookie)
+            finally:
+                respond.set()
+            self.assertEqual(first.result(timeout=5)[0], 200)
+        for client, cookie in ((first_client, first_cookie), (second_client, second_cookie)):
+            self.assertEqual(client.response_headers["Set-Cookie"].split(";", 1)[0],
+                             "__Host-aioa-console=" + cookie)
+        self.assertEqual(first_client("GET", "/api/native-operator/session")[0], 403)
+        self.assertEqual(second_client("GET", "/api/native-operator/session")[0], 200)
+
+    def test_console_session_uses_one_snapshot_during_rotation(self):
+        service = self.service()
+        first_client = self.tls(service)
+        second_client = self.tls(service)
+        control = self.console_socket(service)
+        first_token = self.activate(service, first_client, control)
+        session_path = "/api/native-operator/session"
+        response_ready, respond = threading.Event(), threading.Event()
+        write_json = AOIAWebHandler._write_json
+        snapshot_reads = []
+        session_threads = set()
+        require_cookie = AOIAWebHandler._require_console_cookie
+
+        def check_cookie(handler, expected):
+            if handler.path == session_path:
+                session_threads.add(threading.get_ident())
+                snapshot_reads.append(("cookie", service.lock.locked()))
+            return require_cookie(handler, expected)
+
+        def read_token(instance):
+            if threading.get_ident() in session_threads:
+                snapshot_reads.append(("csrf", instance.lock.locked()))
+            return instance.__dict__["csrf_token"]
+
+        def write_token(instance, token):
+            instance.__dict__["csrf_token"] = token
+
+        def pause_session_response(handler, status, payload):
+            if handler.path == session_path and status == 200 and not response_ready.is_set():
+                response_ready.set()
+                if not respond.wait(5):
+                    raise AssertionError("session response did not resume")
+            return write_json(handler, status, payload)
+
+        with (patch.object(AOIAWebHandler, "_write_json", pause_session_response),
+              patch.object(AOIAWebHandler, "_require_console_cookie", check_cookie),
+              patch.object(WebRuntimeService, "csrf_token", property(read_token, write_token), create=True),
+              ThreadPoolExecutor(max_workers=1) as clients):
+            first = clients.submit(first_client, "GET", session_path)
+            try:
+                self.assertTrue(response_ready.wait(5))
+                self.assertEqual(snapshot_reads, [("cookie", True), ("csrf", True)])
+                second_token = self.activate(service, second_client, control)
+                self.assertNotEqual(first_token, second_token)
+            finally:
+                respond.set()
+            status, body = first.result(timeout=5)
+        self.assertEqual(status, 200)
+        self.assertEqual(wire.strict_json(body)["csrf_token"], first_token)
+        status, body = first_client("GET", session_path)
+        self.assertEqual(status, 403)
+        self.assertNotIn("csrf_token", wire.strict_json(body))
+        status, body = second_client("GET", session_path)
+        self.assertEqual(status, 200)
+        self.assertEqual(wire.strict_json(body)["csrf_token"], second_token)
+        for client, token, expected in ((first_client, first_token, 403),
+                                       (second_client, first_token, 403),
+                                       (second_client, second_token, 200)):
+            status, _ = client("POST", "/api/native-operator", {"op": "status"},
+                               {"Origin": self.app.origin, "X-AIOA-Session-Token": token})
+            self.assertEqual(status, expected)
 
     def test_delivery_expiry_and_lost_response_never_reissue_credential(self):
         service=self.service();request=self.tls(service);control=self.console_socket(service)

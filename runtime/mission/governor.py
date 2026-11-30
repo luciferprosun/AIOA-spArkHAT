@@ -610,13 +610,17 @@ and human-authority checks must still pass. Do not send after an exception.
             _deny(entry is not None,'RESERVATION_REQUIRED')
             if entry['state'] == 'RELEASED': return entry,False
             _deny(entry['state'] == 'RESERVED','NO_DISPATCH_PROOF_REQUIRED')
-            entry['no_dispatch_proof']={'kind':'DURABLE_NO_DISPATCH_MARKER',
-                'request_digest':entry['request_digest'],'epoch':epoch,'version':state['version']+1}
-            entry['state']='RELEASED'
-            circuit=state['circuits'][entry['provider_id']]
-            if circuit['probe'] == request_id:circuit['probe']=None
+            self._release_state(state, entry, epoch)
             return entry,True
         return self._change(principal,Capability.COMMIT,change,reconciliation=True)
+
+    @staticmethod
+    def _release_state(state, entry, epoch):
+        entry['no_dispatch_proof']={'kind':'DURABLE_NO_DISPATCH_MARKER',
+            'request_digest':entry['request_digest'],'epoch':epoch,'version':state['version']+1}
+        entry['state']='RELEASED'
+        circuit=state['circuits'][entry['provider_id']]
+        if circuit['probe'] == entry['request_id']:circuit['probe']=None
 
     def _unknown_state(self,state,request_id,epoch,evidence_digest,now):
         self._epoch(state,epoch)

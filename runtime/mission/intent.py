@@ -10,7 +10,7 @@ there is no atomic database/target transaction or distributed exactly-once claim
 import json
 import re
 
-from lab.archaioa.outcome import Unknown
+from lab.archaioa.outcome import NotApplied, Unknown
 from lab.archaioa.warrant import EffectWarrant
 
 from runtime.core_admission import Capability
@@ -34,13 +34,38 @@ WORKER_KIND = 'aioa-effect-intent-paid-worker-v1'
 INTENT_KINDS = (KIND, LOCAL_ZERO_KIND, REMOTE_ZERO_KIND, WORKER_KIND)
 
 
+def _worker_no_post(tx, warrant, intent, resolution, signer):
+    if not (intent['schema'] == WORKER_KIND and type(resolution.outcome) is NotApplied
+            and resolution.receipt.evidence_id == 'coding-no-post'):
+        return False
+    from runtime.mobile_gateway.wire import verify
+
+    ref = canonical_sha256(warrant.digest())
+    row = tx.get(RecordKind.RECEIPT, 'worker-no-post-' + ref)
+    require(signer is not None and row is not None and intent['operation']['payload']['scope'] == 'LIVE'
+            and tx.get(RecordKind.RECEIPT, 'worker-' + ref) is None, 'WORKER_NO_POST_UNPROVEN')
+    row.verify()
+    proof = json.loads(canonical_json_bytes(row.payload['proof']))
+    require(proof == {
+        'schema': 'aioa.coding-model-no-post.v1',
+        'warrant_digest': warrant.digest(),
+        'operation_hash': warrant.operation_hash,
+        'reservation_digest': intent['reservation'],
+        'worker_session_id': intent['operation']['payload']['worker_session_id'],
+    } and resolution.receipt.digest == 'sha256:' + canonical_sha256(proof),
+        'WORKER_NO_POST_UNPROVEN')
+    verify(signer, row.payload['signature'], proof)
+    return True
+
+
 class CoreIntentJournal:
-    def __init__(self, ledger, governor, *, verifier=None):
+    def __init__(self, ledger, governor, *, verifier=None, worker_no_post_signer=None):
         require(type(ledger) is CoreWarrantLedger and type(governor) is CoreDualGovernor
                 and ledger.core is governor.core and ledger.runner is governor.runner
                 and ledger.scope == governor.policy.scope
                 and (verifier is None or callable(verifier)), 'INVALID_INTENT_BINDINGS')
         self.ledger, self.governor, self.verifier = ledger, governor, verifier
+        self._worker_no_post_signer = worker_no_post_signer
 
     def _key(self, warrant):
         require(type(warrant) is EffectWarrant, 'INVALID_INTENT_WARRANT')
@@ -66,12 +91,15 @@ class CoreIntentJournal:
         if variant == 'Unknown':
             require(Unknown.from_dict(state['outcome']).liability_id == state['liability_id']
                     and state['resolution'] is None, 'INTENT_INTEGRITY')
+            reservation_state = 'UNKNOWN'
         else:
             require(variant in ('Applied', 'NotApplied') and state['resolution'] is not None,
                     'INTENT_INTEGRITY')
             resolution = Reconciliation.from_dict(state['resolution'])
             require(resolution.operation_digest == warrant.operation_hash
                     and resolution.outcome.to_dict() == state['outcome'], 'INTENT_INTEGRITY')
+            reservation_state = ('RELEASED' if _worker_no_post(tx, warrant, state, resolution, self._worker_no_post_signer)
+                                 else 'COMMITTED')
         outbox = tx.get(RecordKind.OUTBOX, self._key(warrant))
         require(outbox is not None and set(outbox.payload) == {'state', 'intent_digest'}
                 and outbox.payload['state'] in ('HELD', 'PENDING', 'DELIVERED')
@@ -87,7 +115,7 @@ class CoreIntentJournal:
                 and reservation['request_digest'] == canonical_sha256(state['operation'])
                 and reservation['task_id'] == warrant.task_id
                 and reservation['epoch'] == state['epoch']
-                and reservation['state'] == ('UNKNOWN' if variant == 'Unknown' else 'COMMITTED')
+                and reservation['state'] == reservation_state
                 and reservation['evidence_digest'] == canonical_sha256(
                     state['liability_id'] if variant == 'Unknown' else resolution),
                 'INTENT_RESERVATION_INTEGRITY')
@@ -316,8 +344,17 @@ class CoreIntentJournal:
             require(intent['resolution'] == resolution.to_dict(), 'RESOLUTION_CONFLICT')
             return self._public(intent)
         state = json.loads(canonical_json_bytes(before)); gov._clock(state, now)
-        gov._settle_state(state, warrant.risk_reservation_id if intent['schema'] in (LOCAL_ZERO_KIND,REMOTE_ZERO_KIND)
-                          else warrant.money_reservation_id, epoch, canonical_sha256(resolution))
+        evidence_digest = canonical_sha256(resolution)
+        reservation_id = (warrant.risk_reservation_id if intent['schema'] in (LOCAL_ZERO_KIND, REMOTE_ZERO_KIND)
+                          else warrant.money_reservation_id)
+        if _worker_no_post(tx, warrant, intent, resolution, self._worker_no_post_signer):
+            # _load verified the original UNKNOWN reservation. Only the
+            # selected host's pinned signer can attest a local no-POST.
+            entry = state['reservations'][reservation_id]
+            gov._release_state(state, entry, epoch)
+            entry['evidence_digest'] = evidence_digest
+        else:
+            gov._settle_state(state, reservation_id, epoch, evidence_digest)
         intent.update(outcome=resolution.outcome.to_dict(), resolution=resolution.to_dict())
         self._save(tx, warrant, intent, row); gov._write(tx, before, state, now)
         return self._public(intent)

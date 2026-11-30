@@ -27,7 +27,7 @@ from runtime.mission.intent import CoreIntentJournal
 from runtime.mission.patch_capsule import KIND as CAPSULE_KIND
 from runtime.mission.patch_capsule import CorePatchCapsules
 from runtime.mission.warrant import WarrantError, require
-from runtime.mission.worker import Task
+from runtime.mission.worker import Task, WorkerError
 from runtime.mobile_gateway.wire import verify
 from runtime.providers.coding_contracts import (
     CodingBackendBindingV1,
@@ -56,6 +56,10 @@ STATES = (
     "FAILED",
     "CANCELLED",
 )
+
+
+class CodingModelAdmissionDenied(WarrantError):
+    """Definite rejection from the pure selected-model admission checks."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,6 +178,15 @@ def _loop_audit_binding(row):
         "coding-loop-" + row.record_id, "CODING_LOOP_RECEIPT",
         {"record_digest": row.payload_digest},
     )
+
+
+def _require_selected_policy_fit(task, selection, policy, now):
+    from runtime.mission.coding_advice import require_selected_policy_fit
+
+    try:
+        require_selected_policy_fit(task, selection, policy, now=now)
+    except WorkerError as error:
+        raise CodingModelAdmissionDenied(str(error)) from None
 
 
 def _read_loop_result(tx, row, task):
@@ -404,11 +417,16 @@ class CoreCodingTasks:
             require(len(work) <= 4, "CODING_OWNERSHIP_LIMIT")
             return CodingLifecycleSnapshot(self.closed, work)
 
+    def _stop_serializer(self):
+        if self.coding_access is not None and self.coding_access.foundation.spec.selected_coding:
+            return self.journal.ledger.runner._factory.lock
+        return nullcontext()
+
     def drain(self, timeout_seconds):
         require(type(timeout_seconds) in (int, float) and 0 <= timeout_seconds <= 30, "CODING_DRAIN_BOUND")
         gate = getattr(self.journal.ledger.runner, "execution_gate", None)
         with gate.hold() if gate is not None else nullcontext():
-            with self._active_lock:
+            with self._active_lock, self._stop_serializer():
                 self.closed = True
                 work = (tuple(self._active.values()) + tuple(self._effect_ownership.values())
                         + tuple(child for item in self._effect_ownership.values()
@@ -462,7 +480,7 @@ class CoreCodingTasks:
 
         require(not self.closed, "CODING_CONTROLLER_CLOSED")
         self._require_principal(principal, Capability.MANAGE, scope=self.scope)
-        require(principal.actor is CoreActor.OWNER_HUMAN, "CODING_BACKEND_OWNER_REQUIRED")
+        require(principal is not None and principal.actor is CoreActor.OWNER_HUMAN, "CODING_BACKEND_OWNER_REQUIRED")
         require(type(choice) is CodingBackendChoiceV1 and type(run_policy) is CodingRunPolicyV1,
                 "CODING_BACKEND_DATA_REQUIRED")
         logical_id(task_id)
@@ -494,6 +512,10 @@ class CoreCodingTasks:
                 _, data, task = self._load(tx, task_id)
                 require(data["receipts"][-1]["receipt"]["state"] == "QUEUED",
                         "CODING_BACKEND_TASK_NOT_QUEUED")
+                source = access.foundation.spec.project_source
+                require((task.repository_id, task.workspace_id, task.source_base_sha) ==
+                        (source.repository_id, source.workspace_id, source.source_base_sha),
+                        "CODING_BACKEND_REPOSITORY_BINDING")
                 now, monotonic_now = time.time(), time.monotonic()
                 require(policy["task_digest"] == task.digest
                         and policy["selection_digest"] == profile.selection_digest,
@@ -505,6 +527,8 @@ class CoreCodingTasks:
                         and policy["expires_at"] <= capture.tls_expires
                         and policy["expires_at"] <= now + (capture.auth_deadline - monotonic_now),
                         "CODING_BACKEND_POLICY_EXPIRED")
+                if selection["backend"] == "NEBIUS":
+                    _require_selected_policy_fit(task, selection, policy, now)
                 row = tx.get(RecordKind.OPERATION, "coding-backend-" + task.digest)
                 if row is not None:
                     retained = decode_coding_backend_binding_row(row, task, self.scope)
@@ -526,7 +550,14 @@ class CoreCodingTasks:
             with self._active_lock:
                 # The existing runner retries proven rollback 40001 only. An
                 # unknown commit acknowledgment propagates without caller replay.
-                return self._run(capture.principal, Capability.MANAGE, publish)
+                def captured_publish(tx):
+                    # Native requires identity with the principal that opened
+                    # this transaction. Recheck that same capture on exit.
+                    try:
+                        return publish(tx)
+                    finally:
+                        access.require_capture(capture, Capability.MANAGE, tx=tx)
+                return self.journal._run(capture.principal, Capability.MANAGE, captured_publish)
         finally:
             capture.close()
 
@@ -542,12 +573,26 @@ class CoreCodingTasks:
 
         return self._run(principal, Capability.READ, read)
 
-    def _require_legacy_coding_task(self, tx, task_id):
+    def _require_runnable_task(self, tx, task_id):
         task = self._load(tx, task_id)[2]
         row = tx.get(RecordKind.OPERATION, "coding-backend-" + task.digest)
         if row is not None:
-            decode_coding_backend_binding_row(row, task, self.scope)
-            require(False, "CODING_MODEL_WORKER_NOT_READY")
+            binding = decode_coding_backend_binding_row(row, task, self.scope).to_dict()
+            from runtime.meta_hackathon.native_coding import NativeCodingHost
+            from types import MethodType
+            access = self.native_access
+            if not (access is not None and self.coding_access is access
+                    and self.coding_backend_registry is access.foundation.coding_backend_registry
+                    and access.foundation.spec.selected_coding
+                    and type(self.run_factory) is MethodType and self.run_factory.__func__ is NativeCodingHost.run_factory
+                    and self.run_factory.__self__ is access.foundation.owner._native_coding
+                    and access.foundation.owner.coding_tasks is self):
+                raise CodingModelAdmissionDenied('CODING_MODEL_WORKER_NOT_READY')
+            _require_selected_policy_fit(task, binding['selection'], binding['run_policy'], self.clock())
+            if not (binding['selected_by_session_digest'] == canonical_sha256(self.journal.ledger.core._session)
+                    and binding['selection']['model_id'] in self.journal.ledger.core._assignment.model_binding_ids):
+                raise CodingModelAdmissionDenied('CODING_MODEL_SESSION_CHANGED')
+            return task
         require(self.coding_backend_registry is None, "CODING_BACKEND_BINDING_REQUIRED")
         return task
 
@@ -663,7 +708,7 @@ class CoreCodingTasks:
                 require(self._active.get(task_id) is owned_active and not self.closed
                         and not owned_active['cancel'].cancelled, "CODING_CANCELLED")
             if admission:
-                self._require_legacy_coding_task(tx, task_id)
+                self._require_runnable_task(tx, task_id)
                 # This is the SAME Core transaction as QUEUED -> RUNNING.
                 # A restart must inspect prior claims, not reset local capacity.
                 rows = self._complete_history(tx)
@@ -752,7 +797,7 @@ class CoreCodingTasks:
                 def require_ready(tx):
                     view = self._view(self._load(tx, task_id)[1])
                     require(view["state"] == "QUEUED", "CODING_TRANSITION_DENIED")
-                    self._require_legacy_coding_task(tx, task_id)
+                    self._require_runnable_task(tx, task_id)
 
                 # A definite admission refusal requires no worker or recovery slot.
                 # The durable transition repeats its own checks.
@@ -766,6 +811,7 @@ class CoreCodingTasks:
                 active = existing
         if existing is not None:
             return self._run(principal, Capability.MANAGE, lambda tx: self._view(self._load(tx, task_id)[1]))
+        running_ack = False
         try:
             if self.native_access is not None:
                 lifecycle = self.native_access.foundation.lifecycle
@@ -775,20 +821,24 @@ class CoreCodingTasks:
                 require(not active['cancel'].cancelled and not self.closed, "CODING_CANCELLED")
                 self._transition(fresh, task_id, ('QUEUED',), 'RUNNING', idempotent=False,
                                  admission=True, owned_active=active)
+                running_ack = True
             if self.native_access is not None:
                 lifecycle.before_start(active['native_handle'])
             with self._active_lock:
                 require(not active['cancel'].cancelled and not self.closed, "CODING_CANCELLED")
                 active['thread'].start()
-        except BaseException:
+        except BaseException as error:
             gate = getattr(self.journal.ledger.runner, "execution_gate", None)
             with gate.hold() if gate is not None else nullcontext():
                 active['cancel'].cancel()
-            active['done'].set()
-            # A lost durable claim ACK is unresolved and never starts a thread.
-            # Keep the published ownership until canonical recovery proves idle.
-            active['quarantined'] = True
-            if self.native_access is not None and active.get('native_handle') is not None:
+            denied = isinstance(error, CodingModelAdmissionDenied) and not running_ack
+            with self._active_lock:
+                active['completed' if denied else 'quarantined'] = True
+                active['done'].set()
+            if denied:
+                self._retire_finished()
+            # A lost durable claim ACK retains ownership for canonical recovery.
+            elif self.native_access is not None and active.get('native_handle') is not None:
                 self.native_access.foundation.lifecycle.quarantine(active['native_handle'])
             raise
         return self._run(principal, Capability.MANAGE, lambda tx: self._view(self._load(tx, task_id)[1]))
@@ -857,7 +907,7 @@ class CoreCodingTasks:
                 task = self._run(
                     principal,
                     Capability.COMMIT,
-                    lambda tx: self._require_legacy_coding_task(tx, task_id),
+                    lambda tx: self._require_runnable_task(tx, task_id),
                 )
                 run = self.run_factory(task, active["cancel"])
                 require(
@@ -887,6 +937,7 @@ class CoreCodingTasks:
                     base_root=run.base_root,
                     producer=run.producer,
                     validator=run.validator,
+                    max_repairs=run.producer.repair_limit,
                     cancelled=lambda: active["cancel"].cancelled,
                     on_state=observe,
                 )
@@ -932,10 +983,18 @@ class CoreCodingTasks:
                         if result.status in ("DENIED", "CANCELLED", "UNKNOWN")
                         else "FAILED"
                     )
-        except (ValueError, RepairBoundaryError):
-            # A partial materialization can have an UNKNOWN Core intent. Do
-            # not turn cleanup failure into a clean cancellation receipt.
-            terminal = "UNKNOWN"
+        except (ValueError, RepairBoundaryError) as error:
+            if (active["producer"] is None and self.coding_access is not None
+                    and self.coding_access.foundation.spec.selected_coding
+                    and isinstance(error, (WarrantError, WorkerError))
+                    and str(error) in ("CODING_MODEL_POLICY_EXPIRED", "CODING_MODEL_BUDGET_DENIED",
+                                       "CODING_MODEL_SESSION_CHANGED", "CODING_MODEL_WORKER_NOT_READY")):
+                # Preflight may expire between the RUNNING ACK and thread scheduling.
+                # The final history check still governs any unresolved effect.
+                terminal = "CANCELLED" if active["cancel"].cancelled else "FAILED"
+            else:
+                # A partial materialization can have an UNKNOWN Core intent.
+                terminal = "UNKNOWN"
         finally:
             if terminal is not None:
                 try:
@@ -983,7 +1042,10 @@ class CoreCodingTasks:
             active = self._active.get(task_id)
             if active is None:
                 return None
-            active["cancel"].cancel()
+            # Match paid START's active-lock -> Core-lock ordering. STOP's
+            # token invalidation is ordered against approval, START and POST.
+            with self._stop_serializer():
+                active["cancel"].cancel()
             producer = active["producer"]
             completed = active.get("completed") is True and not active.get("quarantined")
         if producer is not None and not completed:
@@ -1657,11 +1719,77 @@ class CoreCodingTasks:
         return self._request(principal, action, payload)
 
     def _request(self, principal, action, payload):
-        if self.native_access is not None and action not in ('runtime_status','read_status','get_receipts','review_effect','reconcile','recover'):
+        if self.native_access is not None and action not in ('runtime_status','read_status','get_receipts','review_effect','reconcile','recover','reconcile_model'):
             self.native_access.foundation.lifecycle.require_execution()
         if action == 'runtime_status':
             require(type(payload) is dict and not payload, 'CODING_REQUEST_SCHEMA')
             return self.runtime_view(principal)
+        if action == 'bind_backend':
+            self._require_principal(principal, Capability.MANAGE, scope=self.scope)
+            require(type(payload) is dict and set(payload) == {'task_id', 'choice', 'run_policy'},
+                    'CODING_REQUEST_SCHEMA')
+            binding = self.bind_coding_backend(principal, payload['task_id'],
+                CodingBackendChoiceV1.from_dict(payload['choice']),
+                CodingRunPolicyV1.from_dict(payload['run_policy']))
+            return {'task_id': payload['task_id'], 'binding_digest': binding.digest,
+                    'selection_digest': binding.to_dict()['selection_digest']}
+        if action == 'reconcile_model':
+            from runtime.meta_hackathon.selected_coding import retained_model_turn
+            require(self.native_access is not None and self.native_access is self.coding_access
+                    and principal is not None and not self.closed and type(payload) is dict
+                    and set(payload) == {'task_id', 'attempt'}, 'CODING_MODEL_RECONCILE_DENIED')
+            self._require_principal(principal, Capability.COMMIT, scope=self.scope)
+            task_id = logical_id(payload['task_id'])
+
+            def reconcile_turn(tx):
+                with lifecycle.lock:
+                    require(lifecycle.phase is NativePhase.CAPACITY_ADMIN and lifecycle._fence is None
+                            and not lifecycle._handles, 'CODING_MODEL_RECOVERY_STATE')
+                _, data, task = self._load(tx, task_id)
+                require(data['receipts'][-1]['receipt']['state'] in ('UNKNOWN', 'CANCELLED', 'FAILED'),
+                        'CODING_MODEL_RECOVERY_STATE')
+                row = tx.get(RecordKind.OPERATION, 'coding-backend-' + task.digest)
+                require(row is not None, 'CODING_MODEL_BINDING')
+                binding = decode_coding_backend_binding_row(row, task, self.scope)
+                body = binding.to_dict()
+                attempt = payload['attempt']
+                require(body['selection']['backend'] == 'NEBIUS' and type(attempt) is int
+                        and 0 <= attempt < min(3, body['run_policy']['max_model_calls']), 'CODING_MODEL_ATTEMPT_BOUND')
+                view = retained_model_turn(tx, self.journal, self.capsules.identity, task, binding, attempt, settle=True)
+                require(view is not None and view['state'] == 'SETTLED', 'CODING_MODEL_EVIDENCE_HELD')
+                return view
+
+            from runtime.meta_hackathon.native_authority import NativePhase
+            lifecycle = self.native_access.foundation.lifecycle
+            gate = getattr(self.journal.ledger.runner, 'execution_gate', None)
+            with gate.hold() if gate is not None else nullcontext():
+                # A concurrent status read may be invalidating admission through
+                # the same sequencer. It owns the controller lock in that path.
+                require(self._active_lock.acquire(blocking=False), 'CODING_MODEL_RECOVERY_BUSY')
+                try:
+                    with lifecycle.lock:
+                        require(lifecycle.phase is NativePhase.CAPACITY_ADMIN and lifecycle._fence is None
+                                and not lifecycle._handles and not self._active and not self._effects
+                                and self.native_access.foundation.spec.selected_coding, 'CODING_MODEL_RECOVERY_STATE')
+                    return self._run(principal, Capability.COMMIT, reconcile_turn)
+                finally:
+                    self._active_lock.release()
+        if action in ('review_model', 'approve_model'):
+            from runtime.meta_hackathon.selected_coding import SelectedCodingWorker
+            approval = action == 'approve_model'
+            purpose = Capability.OWNER_APPROVAL if approval else Capability.READ
+            self._require_principal(principal, purpose, scope=self.scope)
+            require(not self.closed and type(payload) is dict
+                    and set(payload) == ({'task_id', 'review_digest'} if approval else {'task_id'}), 'CODING_REQUEST_SCHEMA')
+            task_id = logical_id(payload['task_id'])
+            with self._active_lock:
+                slot = self._active.get(task_id)
+                producer = slot.get('producer') if slot is not None else None
+                worker = getattr(producer, 'worker', None)
+            require(type(worker) is SelectedCodingWorker and not slot['cancel'].cancelled, 'CODING_MODEL_REVIEW_UNAVAILABLE')
+            if approval:
+                return worker.approve(principal, payload['review_digest'])
+            return worker.review()
         if action in (
             "start",
             "recover",
@@ -1697,6 +1825,11 @@ class CoreCodingTasks:
                 "CODING_REQUEST_SCHEMA",
             )
             task = Task(**payload["task"])
+            if self.coding_access is not None:
+                source = self.coding_access.foundation.spec.project_source
+                require((task.repository_id, task.workspace_id, task.source_base_sha) ==
+                        (source.repository_id, source.workspace_id, source.source_base_sha),
+                        'CODING_BACKEND_REPOSITORY_BINDING')
             signed = self._signed(task, "QUEUED", [])
 
             def create(tx):
@@ -1723,6 +1856,15 @@ class CoreCodingTasks:
                 result = self._view(data)
                 if action == "get_receipts":
                     result["receipts"] = data["receipts"]
+                    retained = tx.get(RecordKind.OPERATION, "coding-backend-" + task.digest)
+                    if retained is not None:
+                        binding = decode_coding_backend_binding_row(retained, task, self.scope)
+                        body = binding.to_dict()
+                        if body["selection"]["backend"] == "NEBIUS":
+                            from runtime.meta_hackathon.selected_coding import retained_model_turn
+                            result["model_turns"] = [view for attempt in range(min(3, body["run_policy"]["max_model_calls"]))
+                                if (view := retained_model_turn(tx, self.journal, self.capsules.identity, task, binding, attempt)) is not None]
+                            result.update(self._selected_validation_receipts(tx, task, result["capsule_digest"]))
                     row = tx.get(
                         RecordKind.OPERATION,
                         canonical_sha256([LOOP_KIND, task.digest]),
@@ -1790,6 +1932,43 @@ class CoreCodingTasks:
             return self._view(data)
 
         return self._run(principal, purpose, cancel)
+
+    def _selected_validation_receipts(self, tx, task, capsule_digest):
+        from runtime.mission.repair import TEST_STAGES
+        from runtime.mission.repair_validation import read_validation_evidence
+
+        reason = 'CODING_MODEL_VALIDATION_INTEGRITY'
+        source_rows = [row for row in self._complete_history(tx)
+                       if row.payload.get('schema') == 'aioa.coding-source-test.v1'
+                       and row.payload.get('task_digest') == task.digest]
+        require(len(source_rows) <= 1, reason)
+        result = {}
+        if source_rows:
+            baseline = read_validation_evidence(tx, source_rows[0])
+            require(baseline['source_sha'] == task.source_base_sha and baseline['status'] in ('PASS', 'FAIL')
+                    and type(baseline['tests_run']) is int and 1 <= baseline['tests_run'] <= 256, reason)
+            result['baseline_test'] = {key: baseline[key] for key in ('status', 'tests_run', 'evidence')}
+        if capsule_digest is None:
+            return result
+        row = tx.get(RecordKind.OPERATION, canonical_sha256([CAPSULE_KIND, capsule_digest]))
+        require(row is not None, reason)
+        capsule = self.capsules._decode(row)
+        require(capsule.digest == capsule_digest and capsule.task_digest == task.digest, reason)
+        result['patch_review'] = json.loads(canonical_json_bytes(row.payload))
+        checks = []
+        for stage, warrant, evidence in zip(TEST_STAGES, capsule.validation_warrants,
+                                            capsule.validation_receipts, strict=True):
+            key = canonical_sha256(['aioa.trusted-validation.v1', warrant])
+            validation = read_validation_evidence(tx, tx.get(RecordKind.OPERATION, key))
+            require(validation['stage'] == stage and validation['status'] == 'PASS'
+                    and validation['exit_code'] == 0 and validation['evidence_digest'] == evidence
+                    and validation['profile_digest'] == capsule.test_profile_digest
+                    and validation['patchset_sha256'] == capsule.patchset_sha256
+                    and validation['source_base_sha'] == task.source_base_sha
+                    and type(validation['test_count']) is int and 1 <= validation['test_count'] <= 256, reason)
+            checks.append({'stage': stage, 'status': 'PASS', 'tests_run': validation['test_count'], 'evidence': evidence})
+        result['validation_tests'] = checks
+        return result
 
     def attach_review(self, principal, task_id, capsule_digest):
         with self._active_lock:
@@ -1862,6 +2041,10 @@ def run_coding_cli(argv, *, runtime, principal):
         "action",
         choices=(
             "create_task",
+            "bind_backend",
+            "review_model",
+            "approve_model",
+            "reconcile_model",
             "read_status",
             "cancel",
             "stop",
