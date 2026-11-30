@@ -143,11 +143,13 @@ class InstallationCredential:
     mode: str
     repository_id: int = DEMO_REPOSITORY_ID
     repository: str = DEMO_REPOSITORY
+    permission_scope: tuple[tuple[str, str], ...] = tuple(PERMISSIONS.items())
+    plan_digest: str | None = None
 
     def evidence(self):
         return {'schema':'aioa.github-scoped-credential.v1','mode':self.mode,
             'installation_id':self.installation_id,'repository_id':self.repository_id,'repository':self.repository,
-            'permissions':dict(PERMISSIONS),'expires_at':self.expires_at,
+            'permissions':dict(self.permission_scope),'expires_at':self.expires_at,
             'scope_readback_sha256':self.proof_digest,'credential_disclosed':False}
 
 
@@ -174,16 +176,26 @@ class GitHubAppCredentialSource:
         except (OSError,ValueError,TypeError,UnsupportedAlgorithm):
             raise ValueError('GITHUB_PRIVATE_CREDENTIAL_REQUIRED') from None
 
-    def mint(self,*,cancel,check,request_budget=None,artifact_plan=None,fixture_transport=None):
+    def mint(self,*,cancel,check,request_budget=None,artifact_plan=None,fixture_transport=None,
+             collaboration_plan=None):
         require(self.mode!='DISABLED' and callable(check),'GITHUB_CREDENTIAL_DISABLED')
-        require(artifact_plan is None and fixture_transport is None or
-                type(artifact_plan) is ArtifactGitPlan and self.mode=='OFFLINE_FIXTURE' and callable(fixture_transport),
-                'GITHUB_ARTIFACT_FIXTURE_REQUIRED')
+        if collaboration_plan is not None:
+            from runtime.mcp_bridge.github_collaboration import CollaborationPlan
+
+            require(type(collaboration_plan) is CollaborationPlan and artifact_plan is None
+                    and self.mode=='OFFLINE_FIXTURE' and callable(fixture_transport),
+                    'GITHUB_COLLABORATION_FIXTURE_REQUIRED')
+        else:
+            require(artifact_plan is None and fixture_transport is None or
+                    type(artifact_plan) is ArtifactGitPlan and self.mode=='OFFLINE_FIXTURE' and callable(fixture_transport),
+                    'GITHUB_ARTIFACT_FIXTURE_REQUIRED')
         config,key=self.configuration();now=int(self.clock());check()
         repository_id,repository=DEMO_REPOSITORY_ID,DEMO_REPOSITORY
-        if artifact_plan is not None:
-            require(config['installation_id']==artifact_plan.installation_id,'GITHUB_INSTALLATION_BINDING')
-            repository_id,repository=artifact_plan.repository_id,artifact_plan.repository
+        scoped_plan=artifact_plan if collaboration_plan is None else collaboration_plan
+        if scoped_plan is not None:
+            require(config['installation_id']==scoped_plan.installation_id,'GITHUB_INSTALLATION_BINDING')
+            repository_id,repository=scoped_plan.repository_id,scoped_plan.repository
+        requested_permissions=PERMISSIONS if collaboration_plan is None else collaboration_plan.permissions
         require(not cancel.cancelled,'GITHUB_STOPPED')
         encode=lambda b:base64.urlsafe_b64encode(b).rstrip(b'=')
         data=b'.'.join((encode(canonical({'alg':'RS256','typ':'JWT'})),
@@ -194,18 +206,18 @@ class GitHubAppCredentialSource:
             transport=fixture_transport
         try:
             status,raw=_bounded_send(request_budget,transport,'POST','/app/installations/'+str(config['installation_id'])+'/access_tokens',
-                {'repository_ids':[repository_id],'permissions':dict(PERMISSIONS)},jwt,cancel,15)
+                {'repository_ids':[repository_id],'permissions':dict(requested_permissions)},jwt,cancel,15)
             require(status==201,'GITHUB_CREDENTIAL_UNKNOWN_NO_RETRY')
             value=strict_json(raw,limit=RESPONSE_LIMIT)
         except Exception:
             raise ValueError('GITHUB_CREDENTIAL_UNKNOWN_NO_RETRY') from None
         permissions=value.get('permissions');repositories=value.get('repositories')
-        require(type(permissions) is dict and set(permissions) in (set(PERMISSIONS),set(PERMISSIONS)|{'metadata'})
-            and all(permissions.get(k)==v for k,v in PERMISSIONS.items())
+        require(type(permissions) is dict and set(permissions) in (set(requested_permissions),set(requested_permissions)|{'metadata'})
+            and all(permissions.get(k)==v for k,v in requested_permissions.items())
             and permissions.get('metadata','read')=='read' and value.get('repository_selection')=='selected',
             'GITHUB_CREDENTIAL_SCOPE_DENIED')
         expected=[(repository_id,repository)]
-        require(type(repositories) is list and all(type(r) is dict for r in repositories)
+        require(type(repositories) is list and all(type(r) is dict and type(r.get('id')) is int for r in repositories)
             and [(r.get('id'),r.get('full_name')) for r in repositories]==expected,'GITHUB_CREDENTIAL_SCOPE_DENIED')
         token=value.get('token')
         # Installation tokens are opaque, including GitHub's 2026 stateless
@@ -223,12 +235,14 @@ class GitHubAppCredentialSource:
         except Exception:raise ValueError('GITHUB_CREDENTIAL_UNKNOWN_NO_RETRY') from None
         listed=result.get('repositories')
         require(type(result.get('total_count')) is int and result['total_count']==1 and type(listed) is list
-            and all(type(r) is dict for r in listed)
+            and all(type(r) is dict and type(r.get('id')) is int for r in listed)
             and [(r.get('id'),r.get('full_name')) for r in listed]==expected,'GITHUB_CREDENTIAL_SCOPE_DENIED')
         require(int(self.clock())<expiry and not cancel.cancelled,'GITHUB_CREDENTIAL_EXPIRED')
         proof=sha256(canonical({'installation_id':config['installation_id'],'repository_ids':[repository_id],
             'repositories':expected,'permissions':permissions,'expires_at':int(expiry)}))
-        return InstallationCredential(token,config['installation_id'],int(expiry),proof,self.mode,repository_id,repository)
+        return InstallationCredential(token,config['installation_id'],int(expiry),proof,self.mode,repository_id,repository,
+                                      tuple(requested_permissions.items()),
+                                      None if collaboration_plan is None else collaboration_plan.digest)
 
 
 def _require_workflow_free_base(snapshot):
@@ -257,6 +271,7 @@ class GitHubCreateOnly:
         require(credential is None or type(credential.proof_digest) is str and re.fullmatch('[a-f0-9]{64}',credential.proof_digest)
             and type(credential.installation_id) is int and credential.installation_id>0
             and credential.repository_id==plan.repository_id and credential.repository==plan.repository
+            and credential.plan_digest is None and dict(credential.permission_scope)==PERMISSIONS
             and (not artifact or credential.installation_id==plan.installation_id),
             'GITHUB_CREDENTIAL_SCOPE_DENIED')
         self.plan,self.base,self.credential,self.mode=plan,base,credential,mode

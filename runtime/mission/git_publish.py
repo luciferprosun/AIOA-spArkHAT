@@ -23,6 +23,8 @@ DEMO_REPOSITORY_ID = 1445911975
 ARTIFACT_FIXTURE_REPOSITORY = "aioa-fixture/acr-coding"
 ARTIFACT_FIXTURE_REPOSITORY_ID = 9007199254740991
 ARTIFACT_OPERATION_SCHEMA = "aioa.github-artifact-remote-operation.v1"
+COLLABORATION_OPERATION_CLASS = "GITHUB_COLLABORATION_WRITE_V1"
+COLLABORATION_OPERATION_SCHEMA = "aioa.github-collaboration-operation.v1"
 # v3 host fixture pin: Ubuntu git 1:2.43.0-1ubuntu7.4; dpkg -V git clean.
 # Historical SyntheticGitPlan's v1 pin remains unchanged.
 LOCAL_GIT_SHA256 = "eb54b535467e0975c1284d4c4d08eea779aeb248a5d34b02e2ee171382e22201"
@@ -794,6 +796,38 @@ def verify_retained_github_result(payload, *, operation_id, plan_digest, mode, s
     except (ValueError, TypeError):
         raise WarrantError(error) from None
     return result
+
+
+def _save_github_record(tx, key, data, *, scope, plan_digest, clock):
+    from runtime.memory_patch.audit import append_domain_event
+    from runtime.memory_patch.contracts.serialization import canonical_sha256
+    from runtime.memory_patch.persistence.idempotency import OperationBinding
+    from runtime.memory_patch.persistence.ports import RecordKind, StoredRecord
+
+    prior = tx.get(RecordKind.OPERATION, key)
+    row = StoredRecord(RecordKind.OPERATION, key, scope, prior.revision + 1 if prior else 1, data)
+    if prior:
+        tx.replace(row, expected_revision=prior.revision)
+    else:
+        tx.insert(row)
+    identity = canonical_sha256([key, row.revision])
+    operation = OperationBinding.bind(
+        "github-op-" + identity,
+        "GITHUB_CORE_RECORD",
+        {"record_digest": row.payload_digest, "plan_digest": plan_digest},
+    )
+    append_domain_event(
+        tx,
+        operation,
+        event_id="github-audit-" + identity,
+        proof_id="github-outbox-" + identity,
+        resource_id=key,
+        before=prior.payload["state"] if prior else None,
+        after=data["state"],
+        content_digest=row.payload_digest,
+        at=clock(),
+    )
+    return row
 
 
 class CoreRemoteGitRoute:
@@ -1849,44 +1883,12 @@ class CoreRemoteGitRoute:
             self.publication._require_clear(tx, current=warrant if consumed else None)
 
     def _save(self, tx, key, data, *, _prepared_plan=None, _prepared_plan_digest=None):
-        from runtime.memory_patch.audit import append_domain_event
-        from runtime.memory_patch.contracts.serialization import canonical_sha256
-        from runtime.memory_patch.persistence.idempotency import OperationBinding
-        from runtime.memory_patch.persistence.ports import RecordKind, StoredRecord
-
         if _prepared_plan is not None or _prepared_plan_digest is not None:
             self._require_native_local_plan(_prepared_plan, _prepared_plan_digest)
-        prior = tx.get(RecordKind.OPERATION, key)
-        row = StoredRecord(
-            RecordKind.OPERATION,
-            key,
-            self.scope,
-            prior.revision + 1 if prior else 1,
-            data,
+        return _save_github_record(
+            tx, key, data, scope=self.scope, clock=self.journal.ledger.clock,
+            plan_digest=self.plan.digest if _prepared_plan is None else _prepared_plan_digest,
         )
-        if prior:
-            tx.replace(row, expected_revision=prior.revision)
-        else:
-            tx.insert(row)
-        identity = canonical_sha256([key, row.revision])
-        operation = OperationBinding.bind(
-            "github-op-" + identity,
-            "GITHUB_CORE_RECORD",
-            {"record_digest": row.payload_digest, "plan_digest": (self.plan.digest
-                if _prepared_plan is None else _prepared_plan_digest)},
-        )
-        append_domain_event(
-            tx,
-            operation,
-            event_id="github-audit-" + identity,
-            proof_id="github-outbox-" + identity,
-            resource_id=key,
-            before=prior.payload["state"] if prior else None,
-            after=data["state"],
-            content_digest=row.payload_digest,
-            at=self.journal.ledger.clock(),
-        )
-        return row
 
     def begin_step(self, principal, warrant, operation, step, digest):
         from runtime.core_admission import Capability

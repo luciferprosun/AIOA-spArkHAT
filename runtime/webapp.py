@@ -274,6 +274,7 @@ class WebRuntimeService:
         purpose={'read_status':'READ','get_receipts':'READ','review_effect':'READ','runtime_status':'READ',
             'get_cpl':'READ','plan_cpl':'MANAGE','approve_cpl':'OWNER_APPROVAL',
             'get_github_ci':'READ','observe_github_ci':'MANAGE',
+            'github_mission_status':'READ','read_github_collaboration':'READ','get_github_collaboration':'READ',
             'create_task':'MANAGE','bind_backend':'MANAGE','review_model':'READ','approve_model':'OWNER_APPROVAL','reconcile_model':'COMMIT','start':'MANAGE','cancel':'MANAGE','stop':'MANAGE','recover':'MANAGE',
             'approve':'OWNER_APPROVAL','deny':'OWNER_APPROVAL','apply':'COMMIT','reconcile':'COMMIT'}.get(action)
         if (self._coding_principals is None and not self.native_coding) or purpose is None:
@@ -435,6 +436,7 @@ def _native_coding_route(method, path):
     return method == 'POST' and path in frozenset('/api/agent/coding/' + action for action in (
         'create_task','bind_backend','approve_model','reconcile_model','plan_cpl','approve_cpl','get_cpl',
         'get_github_ci','observe_github_ci',
+        'github_mission_status','read_github_collaboration','get_github_collaboration',
         'start','cancel','stop','recover','approve','deny','apply','reconcile'))
 
 

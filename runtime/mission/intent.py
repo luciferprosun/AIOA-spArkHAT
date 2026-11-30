@@ -211,25 +211,30 @@ class CoreIntentJournal:
             from runtime.mission.qualified_worker import verify_worker_operation
             verify_worker_operation(operation, warrant, reservation, principal)
         if zero:
-            classes=('GITHUB_CREATE_COMMIT_PR_V1',) if remote_zero else ('READ', 'WORKSPACE_WRITE', 'SANDBOX_EXEC',
-                    'DEPENDENCY_INSTALL', 'GIT_COMMIT', 'GIT_PUSH', 'GITHUB_DRAFT_PR', 'PORTABLE_RELEASE_ELASTIC_IP',
-                     'PORTABLE_REARM_DEMO_V1')
+            collaboration_remote = False
+            if remote_zero:
+                from runtime.mission.git_publish import (
+                    ARTIFACT_OPERATION_SCHEMA, COLLABORATION_OPERATION_CLASS, COLLABORATION_OPERATION_SCHEMA,
+                )
+
+                classes = ('GITHUB_CREATE_COMMIT_PR_V1', COLLABORATION_OPERATION_CLASS)
+                collaboration_remote = warrant.operation_class == COLLABORATION_OPERATION_CLASS
+            else:
+                classes = ('READ', 'WORKSPACE_WRITE', 'SANDBOX_EXEC', 'DEPENDENCY_INSTALL', 'GIT_COMMIT',
+                           'GIT_PUSH', 'GITHUB_DRAFT_PR', 'PORTABLE_RELEASE_ELASTIC_IP', 'PORTABLE_REARM_DEMO_V1')
             require(warrant.operation_class in classes
                     and warrant.money_reservation_id == 'NONE'
                     and warrant.authority_scope.monetary_ceiling.amount == 0
                     and reservation.money_nano == 0, 'LOCAL_ZERO_CONTRACT')
             payload = operation['payload']
             portable = not remote_zero and warrant.operation_class in ('PORTABLE_RELEASE_ELASTIC_IP', 'PORTABLE_REARM_DEMO_V1')
-            if portable:
+            if portable or collaboration_remote:
                 require(warrant.authority_scope.monetary_ceiling.currency == 'USD', 'LOCAL_ZERO_USD_REQUIRED')
             native_v3 = (not remote_zero and not portable
                          and payload.get('schema') == 'aioa.local-operation.v3')
-            artifact_remote = False
-            if remote_zero:
-                from runtime.mission.git_publish import ARTIFACT_OPERATION_SCHEMA
-
-                artifact_remote = payload.get('schema') == ARTIFACT_OPERATION_SCHEMA
-            expected_schema = (ARTIFACT_OPERATION_SCHEMA if artifact_remote else
+            artifact_remote = remote_zero and payload.get('schema') == ARTIFACT_OPERATION_SCHEMA
+            expected_schema = (COLLABORATION_OPERATION_SCHEMA if collaboration_remote else
+                               ARTIFACT_OPERATION_SCHEMA if artifact_remote else
                                'aioa.github-remote-operation.v1' if remote_zero else
                                'aioa.portable-rearm-operation.v1' if warrant.operation_class == 'PORTABLE_REARM_DEMO_V1' else
                                'aioa.portable-operation.v1' if portable else
@@ -253,7 +258,12 @@ class CoreIntentJournal:
                         and re.fullmatch(r'[a-f0-9]{40}', payload['new_oid'])
                         and payload.get('new_oid') == payload.get('commit_sha'),
                         'LOCAL_ZERO_PHYSICAL_BINDING')
-            if remote_zero:
+            if collaboration_remote:
+                from runtime.mission.github_collaboration import validate_collaboration_operation
+
+                validate_collaboration_operation(operation, principal.actor_session_id, warrant.lease_epoch)
+                require(reservation.risk_units == 1, 'GITHUB_RESOURCE_BINDING')
+            elif remote_zero:
                 from runtime.mission.git_publish import (
                     ARTIFACT_FIXTURE_REPOSITORY, ARTIFACT_FIXTURE_REPOSITORY_ID, DEMO_REPOSITORY_ID,
                 )

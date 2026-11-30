@@ -308,6 +308,7 @@ class CoreCodingTasks:
         self.closed = False
         self.cpl = None
         self.github_ci = None
+        self.github_collaboration = None
         if cpl_binding is not None:
             from runtime.mission.coding_cpl import CoreCodingCPL
 
@@ -321,6 +322,14 @@ class CoreCodingTasks:
         with self._active_lock:
             require(not self.closed and self.github_ci is None, "CODING_CI_BINDING_ALREADY_SET")
             self.github_ci = CoreCodingCI(self, binding)
+
+    def bind_github_collaboration(self, service):
+        """Register the scoped collaboration port on the original coding controller."""
+        from runtime.mission.coding_collaboration import CodingGitHubCollaboration
+
+        with self._active_lock:
+            require(not self.closed and self.github_collaboration is None, "CODING_COLLABORATION_ALREADY_BOUND")
+            self.github_collaboration = CodingGitHubCollaboration(self, service)
 
     def _require_native_binding(self):
         from runtime.meta_hackathon.native_authority import NativeAuthorityFoundation, NativeCoreAccess
@@ -637,6 +646,8 @@ class CoreCodingTasks:
                     'github_ci': {'status': 'IMPLEMENTED' if self.github_ci is not None else 'BLOCKED',
                                   'mode': 'OFFLINE_FIXTURE' if self.github_ci is not None else 'UNBOUND',
                                   'authority': 'NONE'},
+                    'github_collaboration': {'status': 'IMPLEMENTED' if self.github_collaboration is not None else 'BLOCKED',
+                                             'live_effects': 'HELD', 'authority': 'NONE'},
                     'unresolved_effects': self._unresolved_intents(rows),
                     'task_counts': counts,
                 }
@@ -1742,6 +1753,17 @@ class CoreCodingTasks:
         return self._request(principal, action, payload)
 
     def _request(self, principal, action, payload):
+        if action == "github_mission_status":
+            from runtime.mission.coding_collaboration import github_mission_status
+
+            self._require_principal(principal, Capability.READ)
+            require(type(payload) is dict and set(payload) == {"task_id"}, "CODING_REQUEST_SCHEMA")
+            return github_mission_status(self, principal, logical_id(payload["task_id"]))
+        if action in ("read_github_collaboration", "prepare_github_collaboration", "prepare_github_report",
+                      "approve_github_collaboration", "dispatch_github_collaboration", "reconcile_github_collaboration",
+                      "stop_github_collaboration", "get_github_collaboration"):
+            require(self.github_collaboration is not None, "CODING_COLLABORATION_UNBOUND")
+            return self.github_collaboration.request(principal, action, payload)
         if self.native_access is not None and action not in ('runtime_status','read_status','get_receipts','review_effect','reconcile','recover','reconcile_model','get_cpl','get_github_ci'):
             self.native_access.foundation.lifecycle.require_execution()
         if action in ("observe_github_ci", "get_github_ci"):
@@ -2100,6 +2122,15 @@ def run_coding_cli(argv, *, runtime, principal):
             "get_receipts",
             "get_github_ci",
             "observe_github_ci",
+            "github_mission_status",
+            "read_github_collaboration",
+            "prepare_github_collaboration",
+            "prepare_github_report",
+            "approve_github_collaboration",
+            "dispatch_github_collaboration",
+            "reconcile_github_collaboration",
+            "stop_github_collaboration",
+            "get_github_collaboration",
             "start",
             "recover",
             "review_effect",
