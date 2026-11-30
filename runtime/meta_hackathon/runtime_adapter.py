@@ -480,6 +480,10 @@ class NativeMobileComposition:
             if self._host_composition.coding_backend_registry is not None:
                 models.discard('NO_MODEL_PAIRING')
                 models.update(self._host_composition.coding_model_ids())
+            if self._coding_cpl_service is not None and self._coding_cpl_service.scope == 'TEST':
+                from runtime.mission.coding_cpl import FIXTURE_MODEL
+
+                models.add(FIXTURE_MODEL)
         self._native_initialization_stage='CORE_ACQUISITION_STARTED'
         self.core=CoreAdmission(LocalOwnerAssignment(scope,frozenset(capabilities),
             frozenset(hats),frozenset(models),operator_approved=admitted))

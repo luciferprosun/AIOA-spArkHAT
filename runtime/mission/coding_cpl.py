@@ -1,11 +1,13 @@
 """Join coding receipts to the Core-owned, advisory Critical Prompt Loop."""
 
-from dataclasses import dataclass, replace
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 import json
 from pathlib import Path
 import threading
+from typing import Literal
 
 from critical_loop.policy import Limits, money
 from critical_loop.review import CODING_ROLES, SUPPORTED_SLOT_IDS, canonical_sha256 as cpl_sha256, coding_verdict
@@ -20,16 +22,18 @@ from providers.exact import CancellationToken, ExactCallError
 from runtime.core_admission import Capability
 from runtime.memory_patch.contracts.serialization import canonical_json_bytes, canonical_sha256
 from runtime.memory_patch.errors import MemoryPatchError
-from runtime.memory_patch.persistence.ports import RecordKind, StoredRecord
-from runtime.mission.git_publish import GitSourceSnapshot
+from runtime.memory_patch.persistence.ports import LocalCoreRecordFactory, RecordKind, StoredRecord
+from runtime.mission.coding_advice import observed_failure
+from runtime.mission.git_publish import CoreRemoteGitRoute, GitSourceSnapshot, VerifiedPatchSet
 from runtime.mission.governor import ReservationRequest
 from runtime.mission.liability import Reconciliation
-from runtime.mission.patch_capsule import KIND as CAPSULE_KIND
-from runtime.mission.patchset import BoundedPatchSetPolicy, SourceIdentity
+from runtime.mission.patch_capsule import KIND as CAPSULE_KIND, ExecutionCapsule
+from runtime.mission.patchset import BoundedPatchSetPolicy, PatchSet, SourceIdentity
 from runtime.mission.project_recipe import PythonRepositoryRecipe
 from runtime.mission.repair import TEST_STAGES, RepairLoopResult, digest
-from runtime.mission.repair_validation import read_validation_evidence
+from runtime.mission.repair_validation import read_materialization_evidence, read_validation_evidence
 from runtime.mission.warrant import WarrantError, approval_digest, require
+from runtime.mission.worker import Task
 from runtime.mobile_gateway.wire import verify
 from runtime.secret_redaction import contains_sensitive_material
 
@@ -79,9 +83,9 @@ class CoreCodingCPLBinding:
 
 @dataclass(frozen=True, slots=True)
 class _Candidate:
-    task: object
-    capsule: object
-    patch: object
+    task: Task
+    capsule: ExecutionCapsule
+    patch: PatchSet
     evidence: dict
 
     def identity(self):
@@ -94,6 +98,24 @@ class _Candidate:
         }
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class VerifiedCodingArtifact:
+    """Core-resolved evidence and exact patch bytes for a future publisher."""
+
+    task: Task
+    capsule: ExecutionCapsule
+    patch: VerifiedPatchSet
+    source_git_tree: str
+    source_snapshot_digest: str
+    review_receipt_id: str
+    review_receipt_digest: str
+    scope: Literal["TEST"] = field(init=False, default="TEST")
+
+    @property
+    def authority(self) -> Literal["NONE"]:
+        return "NONE"
+
+
 class CoreCodingCPL:
     """Adapter on the existing coding controller, warrant and intent journal."""
 
@@ -104,6 +126,9 @@ class CoreCodingCPL:
         self.journal = tasks.journal
         self.ledger = self.journal.ledger
         self.signer = tasks.capsules.identity
+        self.factory = self.ledger.runner._factory
+        require(type(self.factory) is LocalCoreRecordFactory and self.factory.core is self.ledger.core,
+                "CODING_CPL_LOCAL_CORE_REQUIRED")
         if tasks.native_access is not None:
             spec = tasks.native_access.foundation.spec
             require(spec.selected_coding and binding.source == spec.source_snapshot
@@ -174,7 +199,9 @@ class CoreCodingCPL:
                     "CODING_CPL_VALIDATION_UNSETTLED")
             resolution = Reconciliation.from_dict(intent["resolution"])
             require(
-                report["stage"] == step.stage == stage and report["status"] == step.status == "PASS"
+                report["schema"] == "aioa.trusted-validation.v1"
+                and warrant.operation_class == "SANDBOX_EXEC"
+                and report["stage"] == step.stage == stage and report["status"] == step.status == "PASS"
                 and report["exit_code"] == 0 and report["patchset_sha256"] == capsule.patchset_sha256
                 and report["source_base_sha"] == capsule.source_base_sha
                 and report["profile_digest"] == step.profile_digest == capsule.test_profile_digest
@@ -204,19 +231,40 @@ class CoreCodingCPL:
         selected = binding.to_dict()
         profile = selected["selection"]
         require(profile["backend"] == "NEBIUS", "CODING_CPL_MODEL_BINDING")
-        baseline = self.tasks._selected_validation_receipts(tx, task, None).get("baseline_test")
-        require(baseline is not None and baseline["status"] == "FAIL", "CODING_CPL_BASELINE_REQUIRED")
+        source, recipe = self.binding.source, self.binding.recipe
+        rows = [record for record in self.tasks._complete_history(tx)
+                if record.payload.get("schema") == "aioa.coding-source-test.v1"
+                and record.payload.get("task_digest") == task.digest]
+        require(len(rows) == 1, "CODING_CPL_BASELINE_REQUIRED")
+        baseline = read_validation_evidence(tx, rows[0])
+        require(baseline["status"] == "FAIL" and baseline["source_sha"] == source.source_base_sha
+                and baseline["tree"] == source.export_tree_sha256 and baseline["profile"] == recipe.digest
+                and baseline["tests_run"] == len(dict(recipe.stages)["FAST_TESTS"]),
+                "CODING_CPL_BASELINE_BINDING")
+        failures = tuple(tuple(failure) for failure in baseline["failures"])
+        observation = observed_failure(task, recipe, "FAST_TESTS", failures, baseline["evidence"], baseline["warrant"])
+        observation_digest = canonical_sha256(observation)
         turns = []
         for attempt in result.attempts:
             turn = retained_model_turn(tx, self.journal, self.signer, task, binding, attempt.attempt)
             require(turn is not None and turn["state"] == "SETTLED", "CODING_CPL_MODEL_UNSETTLED")
+            approval = turn["owner_approval"]["approval"]
+            warrant = EffectWarrant.from_dict(approval["warrant"])
+            dependencies = {ref.evidence_id: ref.digest for ref in warrant.decision_dependency_root.evidence_refs}
             receipt = turn["observation"].get("receipt", {})
             require(receipt.get("mailbox_status") == "SUCCEEDED"
                     and receipt.get("worker_session_id") == attempt.worker_session_id
-                    and turn["signed_release"] is not None,
+                    and turn["signed_release"] is not None
+                    and approval["source_snapshot"] == source.digest
+                    and dependencies["recipe"] == "sha256:" + recipe.digest
+                    and (attempt.attempt != 0 or approval["test_observation"] == observation_digest),
                     "CODING_CPL_MODEL_CANDIDATE_BINDING")
+            material, material_digest = read_materialization_evidence(tx, attempt.patchset_sha256)
+            self._require_materialization(tx, material, task, result, attempt, receipt["candidate_digest"])
             readback = turn["readback"]
-            turns.append({"warrant": turn["warrant_digest"], "candidate": receipt["candidate_digest"],
+            turns.append({"warrant": turn["warrant_digest"], "worker_candidate_digest": receipt["candidate_digest"],
+                          "worker_session_id": attempt.worker_session_id, "patchset_sha256": attempt.patchset_sha256,
+                          "materialization_receipt": material_digest,
                           "approval": canonical_sha256(turn["owner_approval"]),
                           "release": canonical_sha256(turn["signed_release"]),
                           "observation": canonical_sha256(turn["observation"]),
@@ -225,20 +273,43 @@ class CoreCodingCPL:
                           "estimated_nano_usd": readback["proof"]["estimated_nano_usd"],
                           "settlement": turn["resolution"]})
         return {"scope": "LIVE", "provider": profile["provider_id"], "model": profile["model_id"],
-                "binding": binding.digest, "baseline_test": baseline,
+                "binding": binding.digest, "baseline_test": {"record": rows[0].payload_digest,
+                    **{name: baseline[name] for name in ("status", "tests_run", "evidence", "warrant")}},
                 "budget": selected["run_policy"], "turns": turns}
 
-    def _fresh(self, candidate):
+    def _require_materialization(self, tx, material, task, result, attempt, worker_digest):
+        patch = result.final_patchset
+        warrant = EffectWarrant.from_dict(material["warrant"])
+        _, intent = self.journal._load(tx, warrant)
+        require(intent is not None and intent["resolution"] is not None, "CODING_CPL_MATERIALIZATION_UNSETTLED")
+        resolution = Reconciliation.from_dict(intent["resolution"])
+        require(material["task_digest"] == task.digest and material["source_base_sha"] == task.source_base_sha
+                and material["profile_digest"] == self.binding.recipe.digest
+                and material["source_readback_digest"] == self.binding.source.digest
+                and (attempt != result.attempts[-1] or material["final_tree_sha256"] == patch.final_tree_sha256)
+                # PR #92 records already joined the worker session in the audited attempt.
+                and material.get("worker_candidate_digest", worker_digest) == worker_digest
+                and material["warrant_digest"] == warrant.digest() and warrant.operation_class == "SANDBOX_EXEC"
+                and type(resolution.outcome) is Applied and resolution.receipt.digest == "sha256:" + material["evidence_digest"],
+                "CODING_CPL_MATERIALIZATION_BINDING")
+
+    def _fresh(self, candidate, *, prepare_artifact=False):
         paths = self.binding
         with self.tasks.capsules.target_guard():
             self.tasks.capsules._fresh(candidate.capsule)
             source = SourceIdentity(paths.source.repository_id, paths.source.workspace_id,
                                     paths.source.source_base_sha, paths.source.export_tree_sha256)
-            BoundedPatchSetPolicy().recheck(
-                candidate.patch, base_root=paths.base_root,
-                final_root=paths.candidate_root / ("candidate-" + candidate.capsule.worker_session_id),
-                source=source, task=candidate.task, worker_session_id=candidate.capsule.worker_session_id,
-            )
+            worker = candidate.capsule.worker_session_id
+            final_root = paths.candidate_root / ("candidate-" + worker)
+            if prepare_artifact:
+                prepared = CoreRemoteGitRoute.prepare_patchset(
+                    paths.base_root, final_root, source=source, task=candidate.task,
+                    worker_session_id=worker, capsule_digest=candidate.capsule.digest,
+                )
+                require(prepared.patchset == candidate.patch, "CODING_CPL_CANDIDATE_CHANGED")
+                return prepared
+            BoundedPatchSetPolicy().recheck(candidate.patch, base_root=paths.base_root, final_root=final_root,
+                                           source=source, task=candidate.task, worker_session_id=worker)
 
     def plan(self, principal, task_id, capsule_digest):
         digest(capsule_digest)
@@ -375,12 +446,15 @@ class CoreCodingCPL:
         key = self._key(task_id, candidate.capsule.digest)
         started = False
 
+        @contextmanager
         def admit_stage():
             nonlocal started
-            try:
-                self._fresh(candidate)
-                with tasks._active_lock, tasks._stop_serializer():
-                    require(not tasks.closed and not token.cancelled, "CODING_CPL_STOPPED")
+            gate = getattr(self.ledger.runner, "execution_gate", None)
+            with (gate.hold() if gate is not None else nullcontext()), tasks._active_lock, self.factory.lock:
+                try:
+                    require(not tasks.closed and tasks._active.get(task_id) is active and not token.cancelled,
+                            "CODING_CPL_STOPPED")
+                    self._fresh(candidate)
 
                     def check(tx):
                         require(self._candidate(tx, task_id, candidate.capsule.digest) == candidate,
@@ -393,21 +467,26 @@ class CoreCodingCPL:
                                     "CODING_CPL_GOVERNOR_FENCED")
                             require(intent is not None and intent["resolution"] is None
                                     and intent["operation"] == operation
-                                    and intent["reservation"] == canonical_sha256(request)
-                                    and gov["reservations"][request.request_id]["state"] == "UNKNOWN",
+                                    and intent["reservation"] == canonical_sha256(request),
                                     "CODING_CPL_RESERVATION_CHANGED")
                         else:
                             release = self.journal._start_in_transaction(tx, warrant, operation, request, local_zero=True)
                             require(release["local_step_now"], "CODING_CPL_REPLAY_DENIED")
 
                     tasks._run(tasks.run_principal, Capability.COMMIT, check)
-                started = True
-            except (ValueError, OSError, MemoryPatchError):
-                raise ExactCallError("CODING_CPL_STAGE_FENCED") from None
+                    started = True
+                except (ValueError, OSError, MemoryPatchError):
+                    raise ExactCallError("CODING_CPL_STAGE_FENCED") from None
+                yield
 
         try:
-            self.service.run_coding(self, run_id, plan_hash, nonce, token=token, guard=admit_stage)
+            observed = self.service.run_coding(self, run_id, plan_hash, nonce, token=token, guard=admit_stage)
+            reference = observed.pop("evidence_chain")
+            observed.pop("response_comparison")
             result = self.service.trace.reopen(run_id)
+            verification = result.pop("evidence_chain")
+            require(verification["manifest"] == reference and result == observed, "CODING_CPL_TRACE_CHANGED")
+            result["evidence_chain"] = verification
             self._retain(candidate, plan, plan_hash, key, result, warrant, token)
         except (ValueError, OSError, ExactCallError, MemoryPatchError):
             # START and the original owner decision remain durable. A missing
@@ -429,10 +508,12 @@ class CoreCodingCPL:
                 and cpl_sha256(result["plan"]) == plan_hash and result["plan"] == plan
                 and type(count) is int and len(requests) == count and 0 <= len(stages) <= count <= len(SEQUENCE),
                 "CODING_CPL_TRACE_BINDING")
+        budget_digest = cpl_sha256(plan["cost"])
         for request, expected, model in zip(requests, SEQUENCE[:count], models[:count], strict=True):
             require(request["stage"] == expected and request["provider_connection_id"] == "openrouter"
                     and request["requested_model"] == model and request["transport_scope"] == "TEST"
-                    and request["candidate_digest"] == selected["patchset_sha256"] and request["plan_hash"] == plan_hash,
+                    and request["candidate_digest"] == selected["patchset_sha256"] and request["plan_hash"] == plan_hash
+                    and request["budget_digest"] == budget_digest,
                     "CODING_CPL_STAGE_BINDING")
             digest(request["request_sha256"])
         for request, stage in zip(requests[:len(stages)], stages, strict=True):
@@ -455,6 +536,7 @@ class CoreCodingCPL:
 
         def save(tx):
             _, intent = self.journal._load(tx, warrant)
+            require(not count or intent is not None, "CODING_CPL_INTENT_REQUIRED")
             settlement = "NOT_DISPATCHED" if intent is None else "HELD"
             resolution = None
             if intent is not None and len(stages) == count:
@@ -483,42 +565,91 @@ class CoreCodingCPL:
         with self.tasks._active_lock, self.tasks._stop_serializer():
             self.tasks._run(self.tasks.run_principal, Capability.COMMIT, save)
 
+    def _review_proof(self, tx, task_id, capsule_digest):
+        key = self._key(task_id, capsule_digest)
+        row = tx.get(RecordKind.RECEIPT, key)
+        field, schema = "receipt", RECEIPT
+        if row is None:
+            row = tx.get(RecordKind.APPROVAL, key)
+            field, schema = "approval", APPROVAL
+        if row is None:
+            return None, None
+        row.verify()
+        packet = _plain(row.payload)
+        proof = packet[field]
+        verify(self.signer.spki, packet["signature"], proof)
+        require(row.revision == 1 and row.scope == self.tasks.scope and proof["schema"] == schema
+                and proof["candidate"]["capsule_digest"] == capsule_digest,
+                "CODING_CPL_RECEIPT_BINDING")
+        return row, packet
+
     def read(self, principal, task_id, capsule_digest):
         digest(capsule_digest)
-        key = self._key(task_id, capsule_digest)
 
         def read(tx):
             self.tasks._load(tx, task_id)
-            packet = tx.get(RecordKind.RECEIPT, key)
+            _, packet = self._review_proof(tx, task_id, capsule_digest)
             if packet is None:
-                pending = tx.get(RecordKind.APPROVAL, key)
-                if pending is None:
-                    return None, None
-                approval = _plain(pending.payload)
-                verify(self.signer.spki, approval["signature"], approval["approval"])
-                return approval, None
-            packet = _plain(packet.payload)
-            receipt = packet["receipt"]
-            verify(self.signer.spki, packet["signature"], receipt)
-            require(receipt["schema"] == RECEIPT and receipt["candidate"]["capsule_digest"] == capsule_digest,
-                    "CODING_CPL_RECEIPT_BINDING")
+                return None, None
             try:
                 candidate = self._candidate(tx, task_id, capsule_digest)
-            except WarrantError:
+            except (ValueError, MemoryPatchError):
                 candidate = None
             return packet, candidate
 
         packet, candidate = self.tasks._run(principal, Capability.READ, read)
-        if packet is None or "receipt" not in packet:
-            return {"status": "UNREVIEWED" if packet is None else "PENDING_OR_HELD", "proof": packet,
-                    "publication_authorized": False}
-        receipt = packet["receipt"]
+        if packet is None:
+            return {"status": "UNREVIEWED", "proof": None, "publication_authorized": False}
+        receipt = packet.get("receipt")
+        proof = receipt if receipt is not None else packet["approval"]
         try:
-            require(candidate is not None and candidate.identity() == receipt["candidate"], "CODING_CPL_CANDIDATE_CHANGED")
+            require(candidate is not None and candidate.identity() == proof["candidate"], "CODING_CPL_CANDIDATE_CHANGED")
             self._fresh(candidate)
-            require(self.service.verify(receipt["run_id"], receipt["trace_manifest"])["ok"], "CODING_CPL_TRACE_CHANGED")
-            current = True
+            if receipt is not None:
+                require(self.service.verify(receipt["run_id"], receipt["trace_manifest"])["ok"],
+                        "CODING_CPL_TRACE_CHANGED")
         except (ValueError, OSError, ExactCallError, MemoryPatchError):
-            current = False
-        return {"status": receipt["status"] if current else "INVALIDATED", "proof": packet,
-                "verdict": receipt["verdict"] if current else None, "publication_authorized": False}
+            return {"status": "INVALIDATED", "proof": packet, "verdict": None, "publication_authorized": False}
+        if receipt is None:
+            return {"status": "PENDING_OR_HELD", "proof": packet, "publication_authorized": False}
+        return {"status": receipt["status"], "proof": packet, "verdict": receipt["verdict"],
+                "publication_authorized": False}
+
+    def verified_artifact(self, principal, task_id: str, capsule_digest: str) -> VerifiedCodingArtifact:
+        """Resolve accepted TEST evidence from the current Core, without an effect route."""
+        require(principal is not None, "CODING_CPL_READ_REQUIRED")
+        digest(capsule_digest)
+
+        def resolve(tx):
+            self._budget(tx)
+            candidate = self._candidate(tx, task_id, capsule_digest)
+            row, packet = self._review_proof(tx, task_id, capsule_digest)
+            receipt = packet.get("receipt") if packet is not None else None
+            require(receipt is not None and receipt["scope"] == "TEST" and receipt["status"] == "COMPLETED"
+                    and receipt["verdict"] == "ACCEPTED" and receipt["budget"]["settlement"] == "SETTLED"
+                    and receipt["candidate"] == candidate.identity() and receipt["evidence"] == candidate.evidence
+                    and receipt["publication_authorized"] is False,
+                    "CODING_CPL_ACCEPTED_REVIEW_REQUIRED")
+            approval_row = tx.get(RecordKind.APPROVAL, row.record_id)
+            require(approval_row is not None and approval_row.revision == 1, "CODING_CPL_APPROVAL_REQUIRED")
+            approval_row.verify()
+            signed = _plain(approval_row.payload)
+            approval = signed["approval"]
+            verify(self.signer.spki, signed["signature"], approval)
+            warrant = EffectWarrant.from_dict(approval["warrant"])
+            _, intent = self.journal._load(tx, warrant)
+            require(approval["schema"] == APPROVAL and approval["candidate"] == receipt["candidate"]
+                    and approval["run_id"] == receipt["run_id"] and approval["plan_hash"] == receipt["plan_hash"]
+                    and warrant.digest() == receipt["budget"]["warrant"]
+                    and intent is not None and intent["operation"] == approval["operation"]
+                    and intent["resolution"] is not None and intent["resolution"] == receipt["settlement_receipt"],
+                    "CODING_CPL_SETTLEMENT_BINDING")
+            return candidate, row, receipt
+
+        with self.tasks._active_lock:
+            candidate, row, receipt = self.tasks._run(principal, Capability.READ, resolve)
+            require(self.service.verify(receipt["run_id"], receipt["trace_manifest"])["ok"],
+                    "CODING_CPL_TRACE_CHANGED")
+            patch = self._fresh(candidate, prepare_artifact=True)
+        return VerifiedCodingArtifact(candidate.task, candidate.capsule, patch, self.binding.source.git_tree_sha,
+                                      self.binding.source.digest, row.record_id, row.payload_digest)

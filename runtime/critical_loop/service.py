@@ -1,6 +1,7 @@
 """Single advisory CPL service used by AgentRuntime, its CLI and its web UI."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 import datetime as dt
 from decimal import Decimal
@@ -223,7 +224,7 @@ class CriticalPromptLoopService:
             if run is None:
                 raise ExactCallError('RUN_NOT_FOUND')
             view = json.loads(canonical_json(run.view))
-            view['evidence_chain'] = run.manifest
+            view['evidence_chain'] = dict(run.manifest) if run.manifest is not None else None
             # Derived read projection only: existing evidence bytes stay intact.
             view['response_comparison'] = (compare_responses(view.get('draft'), view.get('final_answer'))
                                            if view['execution_status'] == 'COMPLETED' else None)
@@ -236,6 +237,8 @@ class CriticalPromptLoopService:
         self._require_coding_owner(owner)
         if self.scope != 'TEST':
             raise ExactCallError('CPL_CODING_LIVE_QUALIFICATION_REQUIRED')
+        if not callable(guard):
+            raise ExactCallError('CPL_CODING_WARRANT_REQUIRED')
         self._start(run_id, plan_hash, nonce, approval_source='CORE_CODING_WARRANT',
                     coding_token=token, coding_guard=guard)
         # The coding controller already owns and tracks this thread and token.
@@ -365,8 +368,6 @@ class CriticalPromptLoopService:
     def _call(self, run, model, messages, output_tokens, schema=None):
         run.token.check(run.deadline)
         self._check_execution_guard()
-        if run.coding_guard is not None:
-            run.coding_guard()
         config = run.plan.payload()
         limits = Limits.from_dict(config['limits'])
         provider_connection_id = config['provider_connection_id']
@@ -385,22 +386,44 @@ class CriticalPromptLoopService:
         with self._lock:
             if run.view['execution_status'] in TERMINAL:
                 raise ExactCallError('CANCELLED')
-            if run.view['generation_requests'] >= 5:
+            index = run.view['generation_requests']
+            if index >= len(SEQUENCE):
                 raise ExactCallError('GENERATION_COUNT_EXCEEDED')
             stage = run.view['execution_status']
-            if stage != SEQUENCE[run.view['generation_requests']]:
+            expected_model = (*config['models'], config['models'][0])[index]
+            if stage != SEQUENCE[index] or model != expected_model:
                 raise ExactCallError('GENERATION_STAGE_MISMATCH')
-            run.view['generation_requests'] += 1
-            if run.coding_guard is not None:
-                dispatch = {'stage': stage, 'provider_connection_id': provider_connection_id,
-                            'requested_model': model, 'transport_scope': self.scope,
-                            'candidate_digest': config['coding_candidate']['patchset_sha256'],
-                            'plan_hash': run.plan.plan_hash,
-                            'request_sha256': hashlib.sha256(exact_request_body(request)).hexdigest()}
-                run.view.setdefault('stage_requests', []).append(dispatch)
-                self._progress(run, stage)
-        result = self.manager.generate_exact(request, run.token, run.deadline)
-        run.token.check(run.deadline)
+            if run.coding_guard is None:
+                run.view['generation_requests'] += 1
+        if run.coding_guard is not None:
+            dispatch = {'stage': stage, 'provider_connection_id': provider_connection_id,
+                        'requested_model': model, 'transport_scope': self.scope,
+                        'candidate_digest': config['coding_candidate']['patchset_sha256'],
+                        'plan_hash': run.plan.plan_hash, 'budget_digest': canonical_sha256(config['cost']),
+                        'request_sha256': hashlib.sha256(exact_request_body(request)).hexdigest()}
+
+            @contextmanager
+            def before_send(body):
+                if hashlib.sha256(body).hexdigest() != dispatch['request_sha256']:
+                    raise ExactCallError('CPL_CODING_REQUEST_CHANGED')
+                self._check_execution_guard()
+                with run.coding_guard():
+                    yield
+
+            def begin_post():
+                with self._lock:
+                    run.token.check(run.deadline)
+                    if run.view['execution_status'] != stage or run.view['generation_requests'] != index:
+                        raise ExactCallError('CPL_CODING_STAGE_CHANGED')
+                    run.view['generation_requests'] += 1
+                    run.view.setdefault('stage_requests', []).append(dispatch)
+                    self._progress(run, stage)
+
+            result = self.manager.generate_exact(request, run.token, run.deadline,
+                                                 fixture_dispatch=(before_send, begin_post))
+        else:
+            result = self.manager.generate_exact(request, run.token, run.deadline)
+            run.token.check(run.deadline)
         if (result.requested_model != model or result.reported_model != model
                 or result.identity_status != 'EXACT_MATCH'
                 or result.provider_connection_id != provider_connection_id
@@ -424,6 +447,8 @@ class CriticalPromptLoopService:
             if run.coding_guard is not None and (contains_sensitive_material(result.content)
                                                 or safe_result.content != result.content):
                 raise ExactCallError('CPL_CODING_SENSITIVE_RESPONSE')
+        if run.coding_guard is not None:
+            run.token.check(run.deadline)
         return safe_result
 
     def _check_execution_guard(self):

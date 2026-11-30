@@ -9904,8 +9904,8 @@
     },
     "runtime/providers/config.py": {
       "path": "runtime/providers/config.py",
-      "git_blob": "9c58be38485ea5473f0484e708985a6c4d6ea7a7",
-      "sha256": "6849af1d27787054f31188eb3a6cba464e4fe5c1a68ee69874d4b84d2d896b1f",
+      "git_blob": "4eeba664e48e5c924a908728cb5439596fd44feb",
+      "sha256": "b85148a3df2b0d42d92eec0db4dada7ca8732b977980f412e0da5dac6ea5bdab",
       "definitions": [
         {
           "name": "ProviderConfig",
@@ -9981,71 +9981,71 @@
         },
         {
           "name": "strict_known_secrets",
-          "line": 314
-        },
-        {
-          "name": "generate_with_fallback",
           "line": 322
         },
         {
+          "name": "generate_with_fallback",
+          "line": 330
+        },
+        {
           "name": "switch_model",
-          "line": 357
+          "line": 365
         },
         {
           "name": "describe",
-          "line": 378
+          "line": 386
         },
         {
           "name": "active_fallback_chain",
-          "line": 383
+          "line": 391
         },
         {
           "name": "available_models",
-          "line": 388
+          "line": 396
         },
         {
           "name": "provider_status",
-          "line": 400
+          "line": 408
         },
         {
           "name": "unified_catalog",
-          "line": 424
+          "line": 432
         },
         {
           "name": "model_notice",
-          "line": 455
+          "line": 463
         },
         {
           "name": "normalize_model_name",
-          "line": 479
+          "line": 487
         },
         {
           "name": "_fallback_candidates",
-          "line": 503
+          "line": 511
         },
         {
           "name": "_load_provider_chain",
-          "line": 514
+          "line": 522
         },
         {
           "name": "_load_model_name",
-          "line": 555
+          "line": 563
         },
         {
           "name": "_build_provider",
-          "line": 568
+          "line": 576
         },
         {
           "name": "_load_env_key",
-          "line": 611
+          "line": 619
         },
         {
           "name": "_load_xai_key",
-          "line": 618
+          "line": 626
         },
         {
           "name": "_provider_is_available",
-          "line": 624
+          "line": 632
         }
       ],
       "symbolic_callees": [
@@ -10081,6 +10081,7 @@
         "diagnostic.get",
         "errors.append",
         "frozenset",
+        "generate_http_exact",
         "isinstance",
         "item.get",
         "json.dumps",
@@ -10160,8 +10161,8 @@
         "values.get",
         "values.get().strip"
       ],
-      "call_site_count": 237,
-      "call_sites_sha256": "7b00cef347c7bf595b7bb57a4b2a4ff5f9819a27fc65c3ce5532bb20c984fbc8"
+      "call_site_count": 239,
+      "call_sites_sha256": "8d8fb66e534378d96878da1f27e1492fa7c5a5f53faa8cc9daa8ddf5fc23a61d"
     },
     "runtime/webapp.py": {
       "path": "runtime/webapp.py",
@@ -14526,8 +14527,8 @@
     },
     "runtime/mission/repair_validation.py": {
       "path": "runtime/mission/repair_validation.py",
-      "git_blob": "cefcacfa4d827771b48a6d35910a519b74eb4cee",
-      "sha256": "9d52c268eaa81d06a454d099b2b667869b00a3fd0f596f172e371f2379406608",
+      "git_blob": "67390aaf45a2bceeefbf990c98d402348c7ad020",
+      "sha256": "b7627f996523ce6b63de2246772d8ac3a01cb6c9c3308825f73167861a4390a2",
       "definitions": [
         {
           "name": "TrustedTestProfile",
@@ -14583,23 +14584,27 @@
         },
         {
           "name": "_validation_evidence_binding",
-          "line": 582
+          "line": 583
         },
         {
           "name": "read_validation_evidence",
-          "line": 587
+          "line": 588
+        },
+        {
+          "name": "read_materialization_evidence",
+          "line": 607
         },
         {
           "name": "_store_validation_evidence",
-          "line": 606
+          "line": 629
         },
         {
           "name": "CoreSandboxValidation",
-          "line": 632
+          "line": 655
         },
         {
           "name": "_CoreValidationSession",
-          "line": 833
+          "line": 856
         },
         {
           "name": "__post_init__",
@@ -14631,43 +14636,43 @@
         },
         {
           "name": "save",
-          "line": 613
+          "line": 636
         },
         {
           "name": "__init__",
-          "line": 633
+          "line": 656
         },
         {
           "name": "render",
-          "line": 668
+          "line": 691
         },
         {
           "name": "read_render",
-          "line": 732
+          "line": 755
         },
         {
           "name": "_read_render_record",
-          "line": 745
+          "line": 768
         },
         {
           "name": "open",
-          "line": 777
+          "line": 800
         },
         {
           "name": "__init__",
-          "line": 834
+          "line": 857
         },
         {
           "name": "run",
-          "line": 840
+          "line": 863
         },
         {
           "name": "close",
-          "line": 941
+          "line": 964
         },
         {
           "name": "save",
-          "line": 547
+          "line": 548
         }
       ],
       "symbolic_callees": [
@@ -14802,8 +14807,8 @@
         "warrant.to_dict",
         "workspace_tree_digest"
       ],
-      "call_site_count": 419,
-      "call_sites_sha256": "82e529ee499cdb9412b4c024d8722892c0c767d4a074409a5228ef023bc125fc"
+      "call_site_count": 434,
+      "call_sites_sha256": "6a730f869d6b88f4c39524ee7e206a218994aa1ded3c3dc9d949b7a1a33df0d2"
     },
     "runtime/mission/sandbox_contracts.py": {
       "path": "runtime/mission/sandbox_contracts.py",
@@ -16422,8 +16427,8 @@
     },
     "runtime/meta_hackathon/runtime_adapter.py": {
       "path": "runtime/meta_hackathon/runtime_adapter.py",
-      "git_blob": "dc06344336e75cb4e5a8c73d69a878bfd0a00554",
-      "sha256": "e997781c1c6203100c1fdc74063a60b8bfa921c6be37681f53fb5d6bd4395414",
+      "git_blob": "0715c2e62735f5ebaca86dfd12b5c516f282e675",
+      "sha256": "0020d7f54196927b0905cfdbd63a3e65015b2a7e7f318b4726fba5d5bdaad5e4",
       "definitions": [
         {
           "name": "__getattr__",
@@ -16471,63 +16476,63 @@
         },
         {
           "name": "readiness",
-          "line": 548
-        },
-        {
-          "name": "operator_principal",
           "line": 552
         },
         {
+          "name": "operator_principal",
+          "line": 556
+        },
+        {
           "name": "_chat_authority",
-          "line": 567
+          "line": 571
         },
         {
           "name": "_chat_credit_authority",
-          "line": 587
+          "line": 591
         },
         {
           "name": "qualify_tls",
-          "line": 609
+          "line": 613
         },
         {
           "name": "_require_qualified_operator",
-          "line": 656
+          "line": 660
         },
         {
           "name": "public_settings",
-          "line": 662
+          "line": 666
         },
         {
           "name": "model_calls",
-          "line": 668
+          "line": 672
         },
         {
           "name": "operator_auth_status",
-          "line": 674
+          "line": 678
         },
         {
           "name": "renew_operator",
-          "line": 689
+          "line": 693
         },
         {
           "name": "_renew_foundation",
-          "line": 761
+          "line": 765
         },
         {
           "name": "operator_request",
-          "line": 837
+          "line": 841
         },
         {
           "name": "_operator_request",
-          "line": 845
+          "line": 849
         },
         {
           "name": "_close_native",
-          "line": 915
+          "line": 919
         },
         {
           "name": "close",
-          "line": 969
+          "line": 973
         },
         {
           "name": "fixture",
@@ -16535,19 +16540,19 @@
         },
         {
           "name": "inspect",
-          "line": 902
+          "line": 906
         },
         {
           "name": "record",
-          "line": 811
+          "line": 815
         },
         {
           "name": "revoke",
-          "line": 894
+          "line": 898
         },
         {
           "name": "record",
-          "line": 736
+          "line": 740
         }
       ],
       "symbolic_callees": [
@@ -16770,8 +16775,8 @@
         "worker.is_alive",
         "x509.load_der_x509_certificate"
       ],
-      "call_site_count": 535,
-      "call_sites_sha256": "49104d4b4c8dfd8f6cf6fec03e5c430ffa108ed4891f78df5a3afad40ed5ff39"
+      "call_site_count": 536,
+      "call_sites_sha256": "70b5deac48a4e215e9f0fd86f8ef26f00cf18ba7b2709f66ba63e1b42376e9ac"
     },
     "runtime/mission/dependency_lock.py": {
       "path": "runtime/mission/dependency_lock.py",
