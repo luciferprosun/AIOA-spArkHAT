@@ -534,6 +534,7 @@ class CoreRepositoryMaterializer:
             "state": "MATERIALIZED",
             "task_digest": task.digest,
             "patchset_sha256": patch.patchset_sha256,
+            "worker_candidate_digest": candidate.digest,
             "profile_digest": self.profile.digest,
             "source_base_sha": task.source_base_sha,
             "source_readback_digest": self.source_snapshot.digest,
@@ -601,6 +602,28 @@ def read_validation_evidence(tx, row):
             and event.resource_id == row.record_id and event.state_before is None and event.state_after == data['status']
             and event.content_hashes == {'content': row.payload_digest, 'operation': binding.payload_digest}, reason)
     return data
+
+
+def read_materialization_evidence(tx, patchset_sha256):
+    """Read the original Core-audited join from a worker proposal to a patchset."""
+    schema = 'aioa.materialization.v1'
+    key = canonical_sha256([schema, patchset_sha256])
+    reason = 'MATERIALIZATION_RECORD_INTEGRITY'
+    row = tx.get(RecordKind.OPERATION, key)
+    require(row is not None and row.revision == 1 and row.scope == tx.context.scope, reason)
+    row.verify()
+    data = json.loads(canonical_json_bytes(row.payload))
+    require(data.get('schema') == schema and data.get('state') == 'MATERIALIZED'
+            and data.get('patchset_sha256') == patchset_sha256, reason)
+    audit = tx.get(RecordKind.AUDIT, 'materialize-audit-' + key)
+    require(audit is not None and audit.revision == 1, reason)
+    event = decode_audit(audit)
+    binding = OperationBinding.bind('materialize-' + key, 'CODING_MATERIALIZATION',
+                                    {'record_digest': row.payload_digest})
+    require(event.event_type == binding.operation_kind and event.resource_type == 'memory_patch_domain'
+            and event.resource_id == key and event.state_before is None and event.state_after == data['state']
+            and event.content_hashes == {'content': row.payload_digest, 'operation': binding.payload_digest}, reason)
+    return data, row.payload_digest
 
 
 def _store_validation_evidence(journal, step, data, stored):

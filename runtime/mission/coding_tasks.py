@@ -262,6 +262,7 @@ class CoreCodingTasks:
         coding_access=None,
         native_access=None,
         native_witness_recovery_port=None,
+        cpl_binding=None,
     ):
         require(
             type(journal) is CoreIntentJournal
@@ -305,6 +306,12 @@ class CoreCodingTasks:
         self._active_lock = threading.RLock()
         self._active, self._effects, self._effect_ownership = {}, {}, {}
         self.closed = False
+        self.cpl = None
+        if cpl_binding is not None:
+            from runtime.mission.coding_cpl import CoreCodingCPL
+
+            require(effect_factory is None, "CODING_CPL_PUBLICATION_UNBOUND")
+            self.cpl = CoreCodingCPL(self, cpl_binding)
 
     def _require_native_binding(self):
         from runtime.meta_hackathon.native_authority import NativeAuthorityFoundation, NativeCoreAccess
@@ -792,6 +799,7 @@ class CoreCodingTasks:
         self._retire_finished()
         with self._active_lock:
             require(not self.closed, "CODING_CONTROLLER_CLOSED")
+            require(not any("cpl" in active for active in self._active.values()), "CODING_CPL_WORKER_BUSY")
             existing = self._active.get(task_id)
             if existing is None:
                 def require_ready(tx):
@@ -886,7 +894,10 @@ class CoreCodingTasks:
         if lifecycle is not None:
             lifecycle._boundary.work_handle = active['native_handle']
         try:
-            self._execute_body(task_id, active)
+            if "cpl" in active:
+                active["cpl"]()
+            else:
+                self._execute_body(task_id, active)
         finally:
             if lifecycle is not None:
                 del lifecycle._boundary.work_handle
@@ -1719,8 +1730,26 @@ class CoreCodingTasks:
         return self._request(principal, action, payload)
 
     def _request(self, principal, action, payload):
-        if self.native_access is not None and action not in ('runtime_status','read_status','get_receipts','review_effect','reconcile','recover','reconcile_model'):
+        if self.native_access is not None and action not in ('runtime_status','read_status','get_receipts','review_effect','reconcile','recover','reconcile_model','get_cpl'):
             self.native_access.foundation.lifecycle.require_execution()
+        if action in ("plan_cpl", "approve_cpl", "get_cpl"):
+            approval = action == "approve_cpl"
+            purpose = {"plan_cpl": Capability.MANAGE, "approve_cpl": Capability.OWNER_APPROVAL,
+                       "get_cpl": Capability.READ}[action]
+            self._require_principal(principal, purpose, scope=self.scope)
+            fields = {"task_id", "capsule_digest"}
+            if approval:
+                fields.update(("run_id", "plan_hash", "nonce"))
+            require(self.cpl is not None and principal is not None, "CODING_CPL_UNBOUND")
+            require(type(payload) is dict and set(payload) == fields, "CODING_REQUEST_SCHEMA")
+            task_id = logical_id(payload["task_id"])
+            capsule_digest = payload["capsule_digest"]
+            if approval:
+                return self.cpl.approve(principal, task_id, capsule_digest,
+                                        payload["run_id"], payload["plan_hash"], payload["nonce"])
+            if action == "plan_cpl":
+                return self.cpl.plan(principal, task_id, capsule_digest)
+            return self.cpl.read(principal, task_id, capsule_digest)
         if action == 'runtime_status':
             require(type(payload) is dict and not payload, 'CODING_REQUEST_SCHEMA')
             return self.runtime_view(principal)

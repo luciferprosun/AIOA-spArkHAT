@@ -270,7 +270,7 @@ class ProviderManager:
                 "configured": self.fixture_base_url is not None or self._provider_is_available(provider),
                 "fallback": False, "retry": False}
 
-    def generate_exact(self, request, cancel, deadline):
+    def generate_exact(self, request, cancel, deadline, *, fixture_dispatch=None):
         """CPL policy on the same manager; never mutates current_model."""
         self._reject_legacy_coding()
         from .exact import ExactCallError
@@ -282,6 +282,8 @@ class ProviderManager:
         if (request.transport_scope == "TEST") != fixture:
             raise ExactCallError("TRANSPORT_SCOPE_MISMATCH")
         provider = request.provider_connection_id
+        if fixture_dispatch is not None and (not fixture or provider != "openrouter"):
+            raise ExactCallError("FIXTURE_DISPATCH_REQUIRED")
         if not fixture and provider != "nebius" and not self._provider_is_available(provider):
             raise ExactCallError("PROVIDER_UNCONFIGURED")
         if fixture:
@@ -309,6 +311,12 @@ class ProviderManager:
             )
         else:
             raise ExactCallError("UNSUPPORTED_STRICT_CPL")
+        if fixture_dispatch is not None:
+            from .exact import generate_http_exact
+
+            before_send, begin_post = fixture_dispatch
+            return generate_http_exact(adapter, request, cancel, deadline, fixture=True,
+                                       before_send=before_send, begin_post=begin_post)
         return adapter.generate_exact(request, cancel, deadline, fixture=fixture)
 
     def strict_known_secrets(self) -> tuple[str, ...]:
