@@ -1257,6 +1257,9 @@ class LocalCodingTests(unittest.TestCase):
     def test_loopback_stop_during_body_stays_held_across_restart(self):
         self._cold_model_turn("partial-stop", loopback="interrupted")
 
+    def test_loopback_stop_during_trailer_keeps_restart_held(self):
+        self._cold_model_turn("partial-stop", loopback="paused-trailer")
+
     def test_loopback_complete_chunked_response_settles_once_across_restart(self):
         self._cold_model_turn("loopback-complete", loopback="chunked")
 
@@ -1289,7 +1292,7 @@ class LocalCodingTests(unittest.TestCase):
         from runtime.mission.warrant import CoreWarrantLedger
         from runtime.mobile_gateway.wire import Identity
         from runtime.mission.worker import WorkerMailbox
-        from runtime.providers.exact import ExactCallError, _SettlementHTTPResponse, generate_http_exact
+        from runtime.providers.exact import ExactCallError, _SettlementHTTPResponse, decode_response, generate_http_exact
 
         case = QualifiedWorkerTests(
             "test_one_post_yields_inert_advice_and_separate_usage"
@@ -1561,6 +1564,9 @@ class LocalCodingTests(unittest.TestCase):
             transport_errors = []
             read1 = _SettlementHTTPResponse.read1
             parsed_bytes = []
+            body_chunks = []
+            read_trailers = _SettlementHTTPResponse._read_and_discard_trailer
+            trailer_complete = []
 
             def stop_after_read(response, size):
                 chunk = read1(response, size)
@@ -1569,14 +1575,31 @@ class LocalCodingTests(unittest.TestCase):
                     worker.cancel(session)
                 return chunk
 
+            def track_body(response, size):
+                chunk = read1(response, size)
+                body_chunks.append(chunk)
+                return chunk
+
+            def stop_at_trailer(response):
+                # The peer sends the ordinary terminating line when released.
+                # STOP closes this connection while that line is still pending.
+                worker.cancel(session)
+                try:
+                    return read_trailers(response)
+                finally:
+                    trailer_complete.append(response.trailers_complete)
+
             if loopback:
                 case.response_framing = loopback
-            parser_hook = (patch.object(_SettlementHTTPResponse, "read1", stop_after_read)
-                           if loopback == "interrupted" else nullcontext())
+            body_hook = (patch.object(_SettlementHTTPResponse, "read1", stop_after_read)
+                         if loopback == "interrupted" else nullcontext())
+            trailer_hook = (patch.multiple(_SettlementHTTPResponse, read1=track_body,
+                                           _read_and_discard_trailer=stop_at_trailer)
+                            if loopback == "paused-trailer" else nullcontext())
             with (patch.object(worker, "_call_scope", return_value=nullcontext(SimpleNamespace(cancel=cancel))),
                   patch("runtime.mission.qualified_worker.generate_http_exact",
                         side_effect=loopback_transport if loopback else stopped_transport) as send,
-                  parser_hook):
+                  body_hook, trailer_hook):
                 self.addCleanup(case.finish_response.set)
                 self.assertEqual(any(event.kind == "CANDIDATE" for event in worker.poll(session)),
                                  terminal == "loopback-complete")
@@ -1589,7 +1612,14 @@ class LocalCodingTests(unittest.TestCase):
                 self.assertEqual(transport_errors, {
                     "length": ["CANCELLED"], "short": ["INCOMPLETE_HTTP_BODY"],
                     "interrupted": ["CANCELLED"], "short-chunk": ["TRANSPORT_ERROR"], "chunked": [],
+                    "paused-trailer": ["INCOMPLETE_HTTP_TRAILERS"],
                 }[loopback])
+                if loopback == "paused-trailer":
+                    self.assertEqual(trailer_complete, [False])
+                    self.assertTrue(cancel.cancelled)
+                    decoded = decode_response(b"".join(body_chunks), worker.request)
+                    self.assertEqual(decoded.request_id, "test-only")
+                    self.assertEqual(decoded.usage, receipt["usage"])
                 self.assertEqual([path for path, _ in case.calls], [] if no_post else ["/v1/chat/completions"])
                 if not no_post:
                     self.assertEqual([hashlib.sha256(raw).hexdigest() for raw in case.wire_bodies],

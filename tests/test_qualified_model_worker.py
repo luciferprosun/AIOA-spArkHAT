@@ -111,7 +111,7 @@ class QualifiedWorkerTests(unittest.TestCase):
                     del response["usage"]
                 body = json.dumps(response).encode()
                 self.send_response(200)
-                if test.response_framing in {"chunked", "short-chunk"}:
+                if test.response_framing in {"chunked", "short-chunk", "paused-trailer"}:
                     self.send_header("Transfer-Encoding", "chunked")
                     self.send_header("Trailer", "X-Fixture")
                     self.end_headers()
@@ -120,7 +120,14 @@ class QualifiedWorkerTests(unittest.TestCase):
                         self.wfile.write(body[: len(body) // 2])
                         return
                     self.wfile.write(body + b"\r\n")
-                    self.wfile.write(b"0\r\nX-Fixture: complete\r\n\r\n")
+                    self.wfile.write(b"0\r\nX-Fixture: complete\r\n")
+                    if test.response_framing == "paused-trailer":
+                        test.finish_response.wait(5)
+                    try:
+                        self.wfile.write(b"\r\n")
+                    except OSError:
+                        if test.response_framing != "paused-trailer":
+                            raise
                     return
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
