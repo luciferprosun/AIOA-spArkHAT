@@ -145,6 +145,19 @@ class CoreLiabilityLedger:
         else:
             tx.replace(record, expected_revision=stored.revision)
 
+    def require_clear_in_transaction(self, tx, rows):
+        """Check existing owner-scoped obligations before admitting a new effect."""
+        require(tx.context.scope == self.scope, 'INVALID_LIABILITY_CONTEXT')
+        for row in rows:
+            if row.payload.get('schema') != KIND:
+                continue
+            task_id = row.payload.get('graph', {}).get('task_id')
+            require(type(task_id) is str and row.record_id == self._key(task_id))
+            retained, state = self._load(tx, task_id)
+            require(retained == row and all(entry['record']['status'] == LiabilityStatus.CLOSED.value
+                                            for entry in state['entries'].values()),
+                    'BLOCKED_OWNER_LIABILITY_UNKNOWN')
+
     def initialize(self, principal, graph):
         """Explicit immutable graph initialization; absent state never means clean.
 

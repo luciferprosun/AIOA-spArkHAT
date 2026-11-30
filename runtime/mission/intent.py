@@ -224,7 +224,13 @@ class CoreIntentJournal:
                 require(warrant.authority_scope.monetary_ceiling.currency == 'USD', 'LOCAL_ZERO_USD_REQUIRED')
             native_v3 = (not remote_zero and not portable
                          and payload.get('schema') == 'aioa.local-operation.v3')
-            expected_schema = ('aioa.github-remote-operation.v1' if remote_zero else
+            artifact_remote = False
+            if remote_zero:
+                from runtime.mission.git_publish import ARTIFACT_OPERATION_SCHEMA
+
+                artifact_remote = payload.get('schema') == ARTIFACT_OPERATION_SCHEMA
+            expected_schema = (ARTIFACT_OPERATION_SCHEMA if artifact_remote else
+                               'aioa.github-remote-operation.v1' if remote_zero else
                                'aioa.portable-rearm-operation.v1' if warrant.operation_class == 'PORTABLE_REARM_DEMO_V1' else
                                'aioa.portable-operation.v1' if portable else
                                'aioa.local-operation.v3' if native_v3 else 'aioa.local-operation.v2')
@@ -248,8 +254,20 @@ class CoreIntentJournal:
                         and payload.get('new_oid') == payload.get('commit_sha'),
                         'LOCAL_ZERO_PHYSICAL_BINDING')
             if remote_zero:
-                require(type(payload.get('repository_id')) is int and payload['repository_id']==1445911975,
-                    'GITHUB_REPOSITORY_DENIED')
+                from runtime.mission.git_publish import (
+                    ARTIFACT_FIXTURE_REPOSITORY, ARTIFACT_FIXTURE_REPOSITORY_ID, DEMO_REPOSITORY_ID,
+                )
+
+                repository_id = ARTIFACT_FIXTURE_REPOSITORY_ID if artifact_remote else DEMO_REPOSITORY_ID
+                require(type(payload.get('repository_id')) is int and payload['repository_id'] == repository_id,
+                        'GITHUB_REPOSITORY_DENIED')
+                if artifact_remote:
+                    plan = payload.get('plan')
+                    require(payload.get('mode') == 'OFFLINE_FIXTURE' and type(plan) is dict
+                            and plan.get('schema') == 'aioa.github-artifact-plan.v1' and plan.get('scope') == 'TEST'
+                            and plan.get('repository') == ARTIFACT_FIXTURE_REPOSITORY
+                            and plan.get('repository_id') == repository_id,
+                            'GITHUB_ARTIFACT_FIXTURE_REQUIRED')
         else:
             require(reservation.request_id == warrant.money_reservation_id
                     and 0 < reservation.money_nano <= warrant.authority_scope.monetary_ceiling.amount * 10**9,

@@ -90,9 +90,14 @@ class CoreServiceGuard:
                 return route._dispatch_local_patch(principal,warrant,operation,release,cancel)
             api=route.bind_api(release,cancel)
             route.record_credential_scope(principal,warrant,operation,api)
+            publication=getattr(route,'publication',None)
+            options=({'reader':publication._readback_api(route.plan,route.base,route.request_budget)}
+                     if publication is not None else {})
             observation=api.execute(check=release,cancel=cancel,
-                begin_step=lambda step,digest:route.begin_step(principal,warrant,operation,step,digest))
+                begin_step=lambda step,digest:route.begin_step(principal,warrant,operation,step,digest),**options)
             release()
+            if publication is not None:
+                return route._complete_remote(principal,warrant,observation)
             return route.complete(principal,warrant,observation)
 
     @staticmethod
