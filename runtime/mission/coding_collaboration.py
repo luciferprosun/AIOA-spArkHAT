@@ -10,6 +10,7 @@ from runtime.mcp_bridge.github_collaboration import (
     GitHubCollaborationReader,
 )
 from runtime.memory_patch.contracts.serialization import canonical_sha256
+from runtime.mission import mission_capabilities
 from runtime.mission.contracts import logical_id
 from runtime.mission.git_publish import (
     ARTIFACT_FIXTURE_REPOSITORY,
@@ -100,10 +101,16 @@ class CodingGitHubCollaboration:
         fields = set(CollaborationRead.__dataclass_fields__)
         require("kind" in payload and set(payload) <= fields, "CODING_REQUEST_SCHEMA")
         query = CollaborationRead(**payload)
+        adapter = mission_capabilities.checked_adapter_binding(
+            mission_capabilities.GITHUB_COLLABORATION_ADAPTER, scope="TEST",
+        )
 
         def check():
             require(not self.tasks.closed, "CODING_CONTROLLER_CLOSED")
             self.tasks._require_principal(principal, Capability.READ)
+            mission_capabilities.require_current_adapter_binding(
+                mission_capabilities.GITHUB_COLLABORATION_ADAPTER, adapter, scope="TEST",
+            )
 
         port = GitHubCollaborationReader(ARTIFACT_FIXTURE_REPOSITORY_ID, ARTIFACT_FIXTURE_REPOSITORY,
                                          transport=self.service._read_transport)

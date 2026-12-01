@@ -68,12 +68,17 @@ class PublicationTests(unittest.TestCase):
         plan = self.case.plan()
         self.case.approve(plan)
         self.case.result()
-        return self.publication.prepare(self.p(Capability.READ), **self.case.payload,
-                                        title="Normalize slugs", body="Verified fixture change.")
+        plan, self.publication_review = self.publication.prepare_review(
+            self.p(Capability.READ), **self.case.payload,
+            title="Normalize slugs", body="Verified fixture change.",
+        )
+        return plan
 
-    def approve(self, plan):
+    def approve(self, plan, *, reviewed_digest=None):
+        if reviewed_digest is None:
+            reviewed_digest = self.publication_review["adapter_review_digest"]
         return self.publication.approve(self.p(Capability.OWNER_APPROVAL), self.p(Capability.READ),
-                                        plan, reviewed_digest=plan.digest)
+                                        plan, reviewed_digest=reviewed_digest)
 
     def dispatch(self, plan, *, cancel=None):
         return self.publication.dispatch(self.p(), self.p(Capability.READ), plan.operation_id,
@@ -324,9 +329,12 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(self.posts(), [])
 
     def test_unverified_artifact_digest_cannot_obtain_an_owner_warrant(self):
+        from runtime.mission.mission_capabilities import adapter_review_digest
+
         plan = replace(self.prepare(), source_reply_sha256="0" * 64)
+        reviewed = adapter_review_digest(plan.digest, self.publication_review["adapter_binding"])
         with self.assertRaisesRegex(ValueError, "ARTIFACT_CHANGED"):
-            self.approve(plan)
+            self.approve(plan, reviewed_digest=reviewed)
         self.assertEqual(self.calls, [])
 
     def test_existing_unknown_reservation_blocks_existing_approval(self):

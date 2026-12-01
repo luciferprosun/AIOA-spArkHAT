@@ -49,7 +49,8 @@ class CodingCollaborationTests(unittest.TestCase):
         self.assertIn(self.task.digest, preview["plan"]["body"])
         self.assertEqual(preview["plan"]["report_kind"], "TASK_PROGRESS")
         self.assertFalse(preview["remote_write_allowed"])
-        request = {"task_id": self.task.task_id, "plan": preview["plan"], "reviewed_digest": preview["plan_digest"]}
+        request = {"task_id": self.task.task_id, "plan": preview["plan"],
+                   "reviewed_digest": preview["adapter_review_digest"]}
         with self.assertRaisesRegex(ValueError, "CORE_ADMISSION_DENIED"):
             self.request("approve_github_collaboration", request)
         result = self.request("approve_github_collaboration", request, Capability.OWNER_APPROVAL)

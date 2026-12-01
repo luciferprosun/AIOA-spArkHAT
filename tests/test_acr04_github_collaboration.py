@@ -109,8 +109,13 @@ class CoreGitHubCollaborationTests(unittest.TestCase):
                   "kind": "issue_comment", "installation_id": 73, "number": 8, "target_id": 35, "body": body}
         return CollaborationPlan(**(fields | updates))
 
-    def approve(self, plan):
-        return self.route.approve(self.p(Capability.OWNER_APPROVAL), plan, reviewed_digest=plan.digest)
+    def prepare(self, plan):
+        return self.route.prepare(self.p(Capability.READ), plan)
+
+    def approve(self, plan, *, reviewed_digest=None):
+        if reviewed_digest is None:
+            reviewed_digest = self.prepare(plan)["adapter_review_digest"]
+        return self.route.approve(self.p(Capability.OWNER_APPROVAL), plan, reviewed_digest=reviewed_digest)
 
     def dispatch(self, plan):
         self.expected = plan
@@ -186,11 +191,12 @@ class CoreGitHubCollaborationTests(unittest.TestCase):
         preview = self.route.prepare(self.p(Capability.READ), plan)
         self.assertEqual(("NONE", "TEST", plan.request_digest),
                          (preview["authority"], preview["scope"], preview["request_digest"]))
+        reviewed = preview["adapter_review_digest"]
         with self.assertRaises(AdmissionError):
-            self.route.approve(self.core.critic_candidate(), plan, reviewed_digest=plan.digest)
+            self.route.approve(self.core.critic_candidate(), plan, reviewed_digest=reviewed)
         with self.assertRaisesRegex(ValueError, "EXACT_REVIEW_REQUIRED"):
-            self.route.approve(self.p(Capability.OWNER_APPROVAL), replace(plan, body="Changed"), reviewed_digest=plan.digest)
-        warrant_digest = self.approve(plan)
+            self.route.approve(self.p(Capability.OWNER_APPROVAL), replace(plan, body="Changed"), reviewed_digest=reviewed)
+        warrant_digest = self.approve(plan, reviewed_digest=reviewed)
         with self.assertRaises(AdmissionError):
             self.route.dispatch(self.p(Capability.OWNER_APPROVAL), plan.operation_id, cancel=CancellationToken())
         self.assertEqual([], self.calls)

@@ -107,6 +107,16 @@ class CoreCodingPublication:
         plan.tree_for(self._base(plan))
         return plan
 
+    def prepare_review(self, reader, task_id, capsule_digest, *, title, body, mode=FIXTURE_MODE):
+        """Present a standalone review of the exact plan and registered adapter."""
+        plan = self.prepare(reader, task_id, capsule_digest, title=title, body=body, mode=mode)
+        require(not plan.patch.patchset.task_id.startswith(MISSION_TASK_PREFIX), "CODING_MISSION_TASK_RESERVED")
+        binding = mission_capabilities.checked_adapter_binding(
+            mission_capabilities.GITHUB_PUBLICATION_ADAPTER, scope="TEST",
+        )
+        return plan, {**plan.preview(), "adapter_binding": binding,
+                      "adapter_review_digest": mission_capabilities.adapter_review_digest(plan.digest, binding)}
+
     def _require_current(self, reader, plan):
         def read(tx):
             return self.cpl._artifact_records(tx, plan.patch.patchset.task_id, plan.capsule_digest)
@@ -171,7 +181,7 @@ class CoreCodingPublication:
 
     def approve(self, owner, reader, plan, *, reviewed_digest, mission_id=None):
         """Record the human's exact publication decision and separate warrant."""
-        require(type(plan) is ArtifactGitPlan and plan.digest == reviewed_digest, "GITHUB_EXACT_REVIEW_REQUIRED")
+        require(type(plan) is ArtifactGitPlan and type(reviewed_digest) is str, "GITHUB_EXACT_REVIEW_REQUIRED")
         task_id = plan.patch.patchset.task_id
         mission = self.cpl.tasks._coding_mission
         require(task_id.startswith(MISSION_TASK_PREFIX) == (mission_id is not None)
@@ -181,6 +191,12 @@ class CoreCodingPublication:
         ledger.core.require(owner, Capability.OWNER_APPROVAL, scope=ledger.scope)
         with self._serialized():
             self._check()
+            adapter = mission_capabilities.GITHUB_PUBLICATION_ADAPTER
+            adapter_binding = mission_capabilities.checked_adapter_binding(adapter, scope="TEST")
+            plan_digest = plan.digest
+            expected_review = (plan_digest if mission_id is not None else
+                               mission_capabilities.adapter_review_digest(plan_digest, adapter_binding))
+            require(reviewed_digest == expected_review, "GITHUB_EXACT_REVIEW_REQUIRED")
             artifact = self._require_current(reader, plan)
             route = self._route(plan, self._base(plan))
             epoch = self.journal._run(owner, Capability.OWNER_APPROVAL, self._require_clear)
@@ -191,12 +207,8 @@ class CoreCodingPublication:
             operation = route.operation(owner.actor_session_id, epoch)
             require(len(canonical_json_bytes(operation)) <= 65536, "GITHUB_ARTIFACT_OPERATION_LIMIT")
             warrant = reviewed_remote_warrant(ledger, route, operation, now=now, expiry=expiry)
-            adapter_manifest_sha256 = mission_capabilities.require_adapter(
-                mission_capabilities.GITHUB_PUBLICATION_ADAPTER, scope="TEST",
-            )
             proof = json.loads(canonical_json_bytes({
-                "schema": APPROVAL_SCHEMA, "reviewed_digest": reviewed_digest,
-                "adapter_manifest_sha256": adapter_manifest_sha256,
+                "schema": APPROVAL_SCHEMA, "reviewed_digest": plan_digest, "adapter_binding": adapter_binding,
                 "operation": operation, "warrant": warrant.to_dict(), "base_entries": dict(route.base.entries),
                 "patchset": asdict(plan.patch.patchset),
                 "preimages": [(path, data.decode() if data is not None else None) for path, data in plan.patch.preimages],
@@ -208,9 +220,7 @@ class CoreCodingPublication:
             def save(tx):
                 require(tx.get(RecordKind.OPERATION, key) is None, "GITHUB_ARTIFACT_APPROVAL_ALREADY_RECORDED")
                 require(self._require_clear(tx) == epoch, "GITHUB_POLICY_EPOCH_CHANGED")
-                mission_capabilities.require_current_adapter(
-                    mission_capabilities.GITHUB_PUBLICATION_ADAPTER, adapter_manifest_sha256, scope="TEST",
-                )
+                mission_capabilities.require_current_adapter_binding(adapter, adapter_binding, scope="TEST")
                 if mission_id is not None:
                     mission.claim_publication_approval(tx, mission_id, artifact, plan)
                 ledger.approve_in_transaction(tx, warrant)
@@ -238,8 +248,8 @@ class CoreCodingPublication:
         proof = self._approval(tx, plan.operation_id)
         require(proof["reviewed_digest"] == plan.digest and proof["warrant"] == warrant.to_dict()
                 and proof["operation"] == operation, "GITHUB_ARTIFACT_APPROVAL_BINDING")
-        mission_capabilities.require_current_adapter(
-            mission_capabilities.GITHUB_PUBLICATION_ADAPTER, proof.get("adapter_manifest_sha256"), scope="TEST",
+        mission_capabilities.require_current_adapter_binding(
+            mission_capabilities.GITHUB_PUBLICATION_ADAPTER, proof.get("adapter_binding"), scope="TEST",
         )
 
     def retained_ci_publication(self, tx, task, operation_id):

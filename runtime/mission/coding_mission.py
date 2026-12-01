@@ -222,7 +222,8 @@ class CoreCodingMission:
                  "source_snapshot_digest": proposal.source_snapshot_digest, "recipe_digest": proposal.recipe_digest}
         adapter = _ADAPTER_BY_STAGE.get(stage)
         if adapter is not None:
-            scope["adapter_manifest_sha256"] = mission_capabilities.require_adapter(adapter, scope="TEST")
+            scope["mission_id"] = proposal.mission_id
+            scope["adapter_binding"] = mission_capabilities.checked_adapter_binding(adapter, scope="TEST")
         if stage in {"PUBLICATION_APPROVAL", "PUBLICATION", "CI_OBSERVATION", "COLLABORATION_REPORT",
                      "REPORT_APPROVAL", "REPORT_PUBLICATION"}:
             scope["installation_id"] = self.publication.installation_id

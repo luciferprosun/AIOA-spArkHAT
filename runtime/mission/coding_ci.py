@@ -92,7 +92,7 @@ class CoreCodingCI:
         require(not self.tasks.closed, "CODING_CONTROLLER_CLOSED")
         self.tasks._require_principal(principal, Capability.MANAGE)
 
-    def _observe(self, principal, *, guard=None, cancel=None):
+    def _observe(self, principal, adapter, *, guard=None, cancel=None):
         deadline = time.monotonic() + 45
         used = 0
         if cancel is None:
@@ -110,6 +110,9 @@ class CoreCodingCI:
             self._check(principal)
             if guard is not None:
                 self.tasks._run(principal, Capability.MANAGE, guard)
+            mission_capabilities.require_current_adapter_binding(
+                mission_capabilities.GITHUB_CI_ADAPTER, adapter, scope="TEST",
+            )
             require(path == prefix or path.startswith(prefix + "/"), "CODING_CI_REPOSITORY_BOUNDARY")
             cancel.check(deadline)
             status, raw = _bounded_send(budget, self.binding.transport, "GET", path, None, None, cancel, 15)
@@ -132,7 +135,7 @@ class CoreCodingCI:
 
     def observe(self, principal, task_id, *, guard=None, cancel=None):
         self._check(principal)
-        mission_capabilities.require_adapter(mission_capabilities.GITHUB_CI_ADAPTER, scope="TEST")
+        adapter = mission_capabilities.checked_adapter_binding(mission_capabilities.GITHUB_CI_ADAPTER, scope="TEST")
 
         def snapshot(tx):
             if guard is not None:
@@ -142,18 +145,19 @@ class CoreCodingCI:
             return task_row, task, self._identity(tx, task), prior
 
         task_row, task, publication, prior = self.tasks._run(principal, Capability.MANAGE, snapshot)
-        report = self._observe(principal) if guard is None and cancel is None else self._observe(
-            principal, guard=guard, cancel=cancel,
-        )
+        report = self._observe(principal, adapter, guard=guard, cancel=cancel)
         evidence = {"schema": SCHEMA, "task_id": task_id, "task_digest": task.digest,
                     "publication_receipt_sha256": publication, "observation": report,
                     "observed_at": int(self.tasks.journal.ledger.clock().timestamp()),
-                    "scope": "TEST", "authority": "NONE", "acceptance_granted": False}
+                    "scope": "TEST", "authority": "NONE", "acceptance_granted": False, "adapter_binding": adapter}
         signed = {**evidence, "signature": self.tasks.capsules.identity.sign(evidence)}
 
         def save(tx):
             if guard is not None:
                 guard(tx)
+            mission_capabilities.require_current_adapter_binding(
+                mission_capabilities.GITHUB_CI_ADAPTER, adapter, scope="TEST",
+            )
             current, _, current_task = self.tasks._load(tx, task_id)
             key = self._key(tx, task)
             previous = tx.get(RecordKind.OPERATION, key)

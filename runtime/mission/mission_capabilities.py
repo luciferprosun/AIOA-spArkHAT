@@ -1,12 +1,16 @@
 """Readiness projection for the capabilities bound to the existing coding Core."""
 
 import json
-from pathlib import Path
+import os
+import stat
+from contextlib import ExitStack
+from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
 from runtime.memory_patch.contracts.serialization import canonical_json_bytes, canonical_sha256, sha256_hex
 from runtime.mission.git_publish import ARTIFACT_FIXTURE_REPOSITORY, ARTIFACT_FIXTURE_REPOSITORY_ID
 from runtime.mission.mission_intake import MISSION_MODEL_ID, MISSION_PROVIDER_ID
+from runtime.mission.patchset import _stamp
 from runtime.mission.warrant import WarrantError, require
 from runtime.mobile_gateway.wire import RESPONSE_LIMIT, MobileError, canonical, strict_json
 
@@ -43,7 +47,7 @@ def _declare(adapter_id, implementation_sha256, source_files, **contracts):
 # are descriptive identifiers. The Core's registered handlers own execution.
 _GITHUB_MANIFESTS = MappingProxyType({
     GITHUB_REPOSITORY_ADAPTER: _declare(
-        GITHUB_REPOSITORY_ADAPTER, "15fe1bc56437e6a14e2de86d56dcc9a9fec62fec23201c5089762cfc98297658",
+        GITHUB_REPOSITORY_ADAPTER, "4ac44d48446a7c6fb196f2cb24ec1a3675ff3bacb880367699e69a2e4025c4c0",
         ("runtime/mission/coding_mission.py", "runtime/mission/git_publish.py",
          "runtime/mission/mission_authority.py", "runtime/mission/mission_intake.py", "runtime/mission/patchset.py"),
         capabilities={"repository_inspection": "inspect_enrolled_export"},
@@ -58,7 +62,7 @@ _GITHUB_MANIFESTS = MappingProxyType({
         redaction=("PUBLIC_SOURCE_TEXT_ONLY",), audit=("SIGNED_SOURCE_INSPECTION",),
     ),
     GITHUB_PUBLICATION_ADAPTER: _declare(
-        GITHUB_PUBLICATION_ADAPTER, "4cc9a472667cdce89e295f0729ce413e0845069430a63c8c84953b61ee63dc13",
+        GITHUB_PUBLICATION_ADAPTER, "7c528c09e762b0e9d317b6c6587b030260b06313a7c6b6ec1637da4c166b99ea",
         ("runtime/mcp_bridge/github_remote.py", "runtime/meta_hackathon/github_write.py",
          "runtime/mission/coding_mission.py", "runtime/mission/coding_publication.py", "runtime/mission/git_publish.py",
          "runtime/service_guard/service.py"),
@@ -79,7 +83,7 @@ _GITHUB_MANIFESTS = MappingProxyType({
         audit=("SIGNED_APPROVAL", "ONE_ARTIFACT_PLAN", "DURABLE_STEP_MARKERS", "SIGNED_EFFECT_RECEIPT"),
     ),
     GITHUB_COLLABORATION_ADAPTER: _declare(
-        GITHUB_COLLABORATION_ADAPTER, "656e9cb49cc8ceb7ce02c87ab680bb98c1ccd84d97427eaa9c3006be81670412",
+        GITHUB_COLLABORATION_ADAPTER, "f9819b863ec83fa3891080b1a39a19daea056a1c7cf088f82e59d8611c8053e4",
         ("runtime/mcp_bridge/github_collaboration.py", "runtime/mcp_bridge/github_remote.py",
          "runtime/mission/coding_collaboration.py", "runtime/mission/coding_mission.py",
          "runtime/mission/github_collaboration.py"),
@@ -104,7 +108,7 @@ _GITHUB_MANIFESTS = MappingProxyType({
         audit=("SIGNED_APPROVAL", "DURABLE_ATTEMPT_AND_ACK", "SIGNED_EFFECT_RECEIPT"),
     ),
     GITHUB_CI_ADAPTER: _declare(
-        GITHUB_CI_ADAPTER, "4e230f980bfde9a2026ad2c16b6694028baa88b3517f9e70b5fda3cfe4dc44af",
+        GITHUB_CI_ADAPTER, "1bf5ce8459f3407b523bfff44003faac9d64adbf8b8002b06eea4d7a075bba94",
         ("runtime/mcp_bridge/github_ci.py", "runtime/mcp_bridge/github_remote.py",
          "runtime/mission/coding_ci.py", "runtime/mission/coding_mission.py"),
         capabilities={"github_ci": "observe_exact_head"},
@@ -122,17 +126,36 @@ _GITHUB_MANIFESTS = MappingProxyType({
 })
 
 
-def _implementation_sha256(source_files):
-    # File names come from the compiled declaration. Bound the raw read and reject
-    # aliases so the fingerprint stays tied to the packaged regular source files.
-    files = {}
-    for name in source_files:
-        path = _SOURCE_ROOT / name
-        require(path.resolve(strict=True) == path and path.is_file(), "GITHUB_ADAPTER_IMPLEMENTATION_MISMATCH")
-        with path.open("rb") as source:
+def _read_implementation(root_fd, name):
+    reason = "GITHUB_ADAPTER_IMPLEMENTATION_MISMATCH"
+    path = PurePosixPath(name)
+    require(path.parts and not path.is_absolute() and ".." not in path.parts and path.as_posix() == name, reason)
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    with ExitStack() as opened:
+        parent = root_fd
+        for component in path.parts[:-1]:
+            parent = os.open(component, directory_flags, dir_fd=parent)
+            opened.callback(os.close, parent)
+        fd = os.open(path.name, file_flags, dir_fd=parent)
+        with os.fdopen(fd, "rb") as source:
+            before = os.fstat(source.fileno())
+            require(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= _SOURCE_FILE_LIMIT, reason)
             content = source.read(_SOURCE_FILE_LIMIT + 1)
-        require(0 < len(content) <= _SOURCE_FILE_LIMIT, "GITHUB_ADAPTER_IMPLEMENTATION_MISMATCH")
-        files[name] = sha256_hex(content)
+            named = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+            require(len(content) == before.st_size
+                    and _stamp(before) == _stamp(os.fstat(source.fileno())) == _stamp(named), reason)
+    return content
+
+
+def _implementation_sha256(source_files):
+    """Fingerprint bounded, descriptor-confined reads of the packaged sources."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    root_fd = os.open(_SOURCE_ROOT, flags)
+    try:
+        files = {name: sha256_hex(_read_implementation(root_fd, name)) for name in source_files}
+    finally:
+        os.close(root_fd)
     return canonical_sha256({"schema": "aioa.acr-adapter-source.v1", "files": files})
 
 
@@ -151,15 +174,34 @@ def _check_implementation(manifest):
     require(actual == manifest["implementation_sha256"], "GITHUB_ADAPTER_IMPLEMENTATION_MISMATCH")
 
 
-def require_adapter(adapter_id, *, scope, version=1):
-    """Check a built-in TEST resource for an existing Core authorization."""
+def checked_adapter_binding(adapter_id, *, scope, version=1):
+    """Read the exact implementation identity used by an existing Core decision."""
     manifest = _declared(adapter_id, version)
     require(type(scope) is str and scope == manifest["scope"] == "TEST" and manifest["production"] == "DISABLED",
             "GITHUB_ADAPTER_DISABLED")
     require(manifest["manifest_sha256"] == canonical_sha256(manifest, exclude_fields=("manifest_sha256",)),
             "GITHUB_ADAPTER_MANIFEST_MISMATCH")
     _check_implementation(manifest)
-    return manifest["manifest_sha256"]
+    return {key: manifest[key] for key in (
+        "adapter_id", "adapter_version", "manifest_sha256", "implementation_sha256",
+    )}
+
+
+def adapter_review_digest(plan_sha256, binding):
+    """Bind the owner's visible review to both the exact plan and adapter."""
+    return canonical_sha256({"schema": "aioa.adapter-operation-review.v1",
+                             "plan_sha256": plan_sha256, "adapter": binding})
+
+
+def require_current_adapter_binding(adapter_id, approved_binding, *, scope):
+    current = checked_adapter_binding(adapter_id, scope=scope)
+    require(type(approved_binding) is dict and approved_binding.keys() == current.keys()
+            and all(type(approved_binding[key]) is type(value) and approved_binding[key] == value
+                    for key, value in current.items()), "GITHUB_ADAPTER_AUTHORIZATION_STALE")
+
+
+def require_adapter(adapter_id, *, scope, version=1):
+    return checked_adapter_binding(adapter_id, scope=scope, version=version)["manifest_sha256"]
 
 
 def require_current_adapter(adapter_id, approved_sha256, *, scope):

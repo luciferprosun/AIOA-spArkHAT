@@ -104,7 +104,7 @@ class _Approval:
     plan: CollaborationPlan
     warrant: EffectWarrant
     operation: dict
-    adapter_manifest_sha256: str | None = None
+    adapter_binding: dict | None
 
     def binding(self):
         return {
@@ -217,7 +217,7 @@ class CoreGitHubCollaboration:
                     and proof["reviewed_digest"] == plan.digest and warrant.approval_digest == approval_digest(warrant)
                     and warrant.operation_hash == "sha256:" + canonical_sha256(operation)
                     and warrant.decision_dependency_root == _dependencies(plan), "GITHUB_COLLABORATION_BINDING")
-            return _Approval(plan, warrant, operation, proof.get("adapter_manifest_sha256"))
+            return _Approval(plan, warrant, operation, proof.get("adapter_binding"))
         except (KeyError, TypeError, ValueError) as error:
             raise WarrantError("GITHUB_COLLABORATION_BINDING") from error
 
@@ -246,8 +246,8 @@ class CoreGitHubCollaboration:
 
     def _validate_write(self, tx, approved, *, consumed=False, cancel=None):
         target = self._mission_target(tx, approved.plan, cancel)
-        mission_capabilities.require_current_adapter(
-            mission_capabilities.GITHUB_COLLABORATION_ADAPTER, approved.adapter_manifest_sha256, scope="TEST",
+        mission_capabilities.require_current_adapter_binding(
+            mission_capabilities.GITHUB_COLLABORATION_ADAPTER, approved.adapter_binding, scope="TEST",
         )
         self.ledger.require_active_in_transaction(tx, approved.warrant, consumed=consumed)
         state = self._require_clear(tx, current=approved if consumed else None)
@@ -270,7 +270,13 @@ class CoreGitHubCollaboration:
     def prepare(self, reader, plan):
         self.core.require(reader, Capability.READ, scope=self.scope)
         self._plan(plan)
-        return {"plan": plan.payload(), "operation_id": plan.operation_id, "plan_digest": plan.digest,
+        binding = mission_capabilities.checked_adapter_binding(
+            mission_capabilities.GITHUB_COLLABORATION_ADAPTER, scope="TEST",
+        )
+        plan_digest = plan.digest
+        return {"plan": plan.payload(), "operation_id": plan.operation_id, "plan_digest": plan_digest,
+                "adapter_binding": binding,
+                "adapter_review_digest": mission_capabilities.adapter_review_digest(plan_digest, binding),
                 "request_digest": plan.request_digest, "body_sha256": plan.body_sha256,
                 "mode": FIXTURE_MODE, "scope": "TEST", "authority": "NONE", "remote_write_allowed": False}
 
@@ -278,28 +284,28 @@ class CoreGitHubCollaboration:
         self.core.require(owner, Capability.OWNER_APPROVAL, scope=self.scope)
         self._require_fixture()
         self._plan(plan)
-        require(plan.digest == reviewed_digest, "GITHUB_COLLABORATION_EXACT_REVIEW_REQUIRED")
+        adapter = mission_capabilities.GITHUB_COLLABORATION_ADAPTER
+        adapter_binding = mission_capabilities.checked_adapter_binding(adapter, scope="TEST")
+        plan_digest = plan.digest
+        expected_review = (plan_digest if mission_id is not None else
+                           mission_capabilities.adapter_review_digest(plan_digest, adapter_binding))
+        require(type(reviewed_digest) is str and reviewed_digest == expected_review,
+                "GITHUB_COLLABORATION_EXACT_REVIEW_REQUIRED")
         state = self.journal._run(owner, Capability.OWNER_APPROVAL, self._require_clear)
         now = self.ledger.clock()
         expiry = min(owner.expires_at, now + timedelta(seconds=300))
         operation = _operation(plan, owner.actor_session_id, state["epoch"])
         binding = SimpleNamespace(journal=self.journal, plan=plan, dependency_root=_dependencies(plan))
         warrant = reviewed_remote_warrant(self.ledger, binding, operation, now=now, expiry=expiry)
-        adapter_manifest_sha256 = mission_capabilities.require_adapter(
-            mission_capabilities.GITHUB_COLLABORATION_ADAPTER, scope="TEST",
-        )
-        packet = self._signed(APPROVAL_SCHEMA, "APPROVED", reviewed_digest=reviewed_digest,
-                              operation=operation, warrant=warrant.to_dict(),
-                              adapter_manifest_sha256=adapter_manifest_sha256)
+        packet = self._signed(APPROVAL_SCHEMA, "APPROVED", reviewed_digest=plan_digest,
+                              operation=operation, warrant=warrant.to_dict(), adapter_binding=adapter_binding)
 
         def save(tx):
             from runtime.mission.coding_mission import reserved_report
 
             require(reserved_report(tx, plan.operation_id) == (mission_id is not None),
                     "CODING_MISSION_REPORT_RESERVED")
-            mission_capabilities.require_current_adapter(
-                mission_capabilities.GITHUB_COLLABORATION_ADAPTER, adapter_manifest_sha256, scope="TEST",
-            )
+            mission_capabilities.require_current_adapter_binding(adapter, adapter_binding, scope="TEST")
             if mission_id is not None:
                 mission = None if self._controller is None else self._controller._coding_mission
                 require(mission is not None and mission.collaboration.service is self, "CODING_MISSION_REPORT_RESERVED")
