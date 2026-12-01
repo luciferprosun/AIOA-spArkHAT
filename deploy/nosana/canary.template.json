@@ -1,0 +1,25 @@
+{
+  "name": "aioa-sparkhat-offline-container-canary",
+  "autostart": false,
+  "replicas": 1,
+  "timeout": 30,
+  "strategy": "SIMPLE",
+  "job_definition": {
+    "version": "0.1",
+    "ops": [
+      {
+        "type": "container/run",
+        "id": "aioa-offline-qualification",
+        "args": {
+          "image": "__APPROVED_OCI_IMAGE_BY_DIGEST__",
+          "gpu": false,
+          "cmd": [
+            "python",
+            "-c",
+            "import runtime.bounded_core; print(\"AIOA_OFFLINE_CONTAINER_READY\")"
+          ]
+        }
+      }
+    ]
+  }
+}

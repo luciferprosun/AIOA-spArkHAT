@@ -27,6 +27,7 @@ _SECRET_PATTERNS = (
     re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{8,}"),
     re.compile(r"\bor-[A-Za-z0-9_-]{16,}"),  # OpenRouter-style key prefix
+    re.compile(r"(?i)\bnos_[A-Za-z0-9_-]{12,}"),
     re.compile(r"(?i)\b(?:authorization|api[_ -]?key|token|secret)\s*[:=]\s*[^\s,;\"']+"),
 )
 

@@ -17,7 +17,7 @@ _EXACT_HTTP = "OPENAI_COMPATIBLE_EXACT_HTTP"
 PROVIDER_DECLARATIONS = (
     {
         "adapter_id": OPENROUTER_ADAPTER,
-        "implementation_sha256": "e221850374102b06af97feb33141c185b8c4d0ffe7b7524b98963333afeb0e97",
+        "implementation_sha256": "6ca8ba80cc4722cc592930954ab6496811e2a85c0f3459b32978915b61ce9451",
         "source_files": (
             "runtime/critical_loop/fixture.py",
             "runtime/critical_loop/policy.py",
@@ -52,7 +52,7 @@ PROVIDER_DECLARATIONS = (
     },
     {
         "adapter_id": NEBIUS_ADAPTER,
-        "implementation_sha256": "c29c46035deff90dea2270d2dc51698ceb902da6d5c1dc695263ef10975307ce",
+        "implementation_sha256": "83a9955856f05151db8d51836acdfdfad81da8875f0fb27029b3717b811b9816",
         "source_files": (
             "runtime/providers/config.py",
             "runtime/providers/nebius.py",

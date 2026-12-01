@@ -155,7 +155,7 @@ class CriticalPromptLoopService:
         provider_connection_id = str(strict_status.get('provider', 'openrouter'))
         if coding is not None and provider_connection_id != 'openrouter':
             raise ExactCallError('CPL_CODING_PROVIDER_DENIED')
-        if self.scope == 'TEST':
+        if self.scope == 'TEST' and provider_connection_id != 'nosana':
             selected = 'fixture/synthetic'
         else:
             current_model = str(getattr(self.manager, 'current_model', ''))

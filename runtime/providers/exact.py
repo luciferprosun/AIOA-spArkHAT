@@ -21,6 +21,9 @@ from urllib.parse import urlsplit
 from .messages import ChatMessage
 
 
+NOSANA_MODEL_ID = 'qwen/qwen3.8-27b'
+
+
 def sanitize_diagnostics(value) -> dict:
     """Independently admit typed metadata, never provider text or raw payloads.
 
@@ -33,8 +36,8 @@ def sanitize_diagnostics(value) -> dict:
     result = {}
     def safe_string(item):
         return (type(item) is str and len(item) <= 180
-                and not re.search(r'(?i)(bearer|sk-|akia|asia|neb_|nebius_|v1\.[A-Za-z0-9_-]{16,}\.|secret|password|authorization)', item))
-    if value.get('provider') in ('nebius', 'openrouter'):
+                and not re.search(r'(?i)(bearer|sk-|akia|asia|neb_|nebius_|nos_|v1\.[A-Za-z0-9_-]{16,}\.|secret|password|authorization)', item))
+    if value.get('provider') in ('nebius', 'nosana', 'openrouter'):
         result['provider'] = value['provider']
     for key in ('requested_model', 'reported_model'):
         item = value.get(key)
@@ -139,7 +142,7 @@ class ExactRequest:
     def validate(self):
         if type(self.bound_reasoning_tokens) is not bool:
             raise ExactCallError('INVALID_REQUEST_LIMIT')
-        if self.provider_connection_id not in {'openrouter', 'nebius'}:
+        if self.provider_connection_id not in {'openrouter', 'nebius', 'nosana'}:
             raise ExactCallError('UNSUPPORTED_STRICT_CPL')
         if (not isinstance(self.requested_model, str)
                 or len(self.requested_model) > 180
@@ -147,6 +150,8 @@ class ExactRequest:
                 or (self.provider_connection_id == 'openrouter'
                     and self.requested_model.lower() in {'openrouter/auto', 'openrouter/free', 'openrouter/router', 'free/router'})):
             raise ExactCallError('EXACT_MODEL_REQUIRED')
+        if self.provider_connection_id == 'nosana' and self.requested_model != NOSANA_MODEL_ID:
+            raise ExactCallError('NOSANA_MODEL_NOT_PINNED')
         for value, maximum in [(self.max_output_tokens, 4096),
                                (self.max_input_tokens, 65536), (self.max_response_bytes, 262144)]:
             if type(value) is not int or not 1 <= value <= maximum:
@@ -312,6 +317,8 @@ def generate_http_exact(adapter, request: ExactRequest, cancel: CancellationToke
     if (adapter.provider != request.provider_connection_id
             or adapter.model != request.requested_model):
         raise ExactCallError('CONNECTION_BINDING_MISMATCH')
+    if request.provider_connection_id == 'nosana' and not fixture:
+        raise ExactCallError('NOSANA_LIVE_QUALIFICATION_REQUIRED')
     parsed = urlsplit(adapter.base_url)
     if fixture:
         if (request.transport_scope != 'TEST' or parsed.scheme != 'http'

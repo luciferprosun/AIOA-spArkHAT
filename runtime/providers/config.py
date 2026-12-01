@@ -12,6 +12,7 @@ from runtime_paths import runtime_state_dir
 
 from .aureon_provider import AureonProvider
 from .base import ModelProvider
+from .exact import NOSANA_MODEL_ID
 from .gemini_provider import GeminiProvider
 from .nebius import DEFAULT_NEBIUS_MODEL, NebiusProvider
 from .openai_compatible import OpenAICompatibleProvider
@@ -146,9 +147,17 @@ def read_nebius_api_key() -> str:
 class ProviderManager:
     """Cloud-provider manager with fallback routing and no fake offline mode."""
 
+    _fixture_provider = "openrouter"
+
     def __init__(self, project_dir: Path, *, fixture_base_url: str | None = None,
                  state_dir: Path | None = None, meta_only: bool = False,
+                 fixture_provider: str = 'openrouter',
                  strict_coding: SelectedCodingProfileV2 | None = None) -> None:
+        if fixture_provider not in ('openrouter', 'nosana') or (
+                fixture_provider == 'nosana' and (fixture_base_url is None
+                                                   or meta_only or strict_coding is not None)):
+            raise ValueError('FIXTURE_PROVIDER_NOT_ADMITTED')
+        self._fixture_provider = fixture_provider
         self._strict_coding = None
         if strict_coding is not None:
             from .coding_contracts import CodingContractError, SelectedCodingProfileV2
@@ -201,6 +210,9 @@ class ProviderManager:
                 raise ValueError("Nebius competition profile requires an NVIDIA Nemotron model")
             self.current_model = f"nebius/{selected}"
             self.provider_chain = [ProviderConfig("nebius", selected, True)]
+        if self._fixture_provider == 'nosana':
+            self.current_model = f'nosana/{NOSANA_MODEL_ID}'
+            self.provider_chain = [ProviderConfig('nosana', NOSANA_MODEL_ID)]
         self.provider: ModelProvider | None = None
         self.last_used_model = ""
 
@@ -261,7 +273,7 @@ class ProviderManager:
     def strict_status(self) -> dict:
         if self._strict_coding is not None:
             return self.coding_status()
-        provider = "openrouter"
+        provider = self._fixture_provider
         if self.fixture_base_url is None and self.current_model.startswith("nebius/"):
             provider = "nebius"
         enabled = any(p.name == provider and p.enabled for p in self.provider_chain)
@@ -290,13 +302,18 @@ class ProviderManager:
         if (request.transport_scope == "TEST") != fixture:
             raise ExactCallError("TRANSPORT_SCOPE_MISMATCH")
         provider = request.provider_connection_id
+        if provider == 'nosana' and not fixture:
+            raise ExactCallError('NOSANA_LIVE_QUALIFICATION_REQUIRED')
+        if fixture and provider != self._fixture_provider and (
+                provider == 'nosana' or self._fixture_provider == 'nosana'):
+            raise ExactCallError('FIXTURE_PROVIDER_NOT_ADMITTED')
         if fixture_dispatch is not None and (not fixture or provider != "openrouter"):
             raise ExactCallError("FIXTURE_DISPATCH_REQUIRED")
         if not fixture and provider != "nebius" and not self._provider_is_available(provider):
             raise ExactCallError("PROVIDER_UNCONFIGURED")
         if fixture:
             adapter = OpenAICompatibleProvider(
-                provider="openrouter",
+                provider=provider if provider == 'nosana' else "openrouter",
                 model=request.requested_model,
                 api_key=LOCAL_FIXTURE_AUTH_MARKER,
                 base_url=fixture_base_url,
@@ -341,6 +358,8 @@ class ProviderManager:
             raise RuntimeError('META_TYPED_MISSION_REQUIRED')
         if self.fixture_base_url is not None:
             raise RuntimeError("TEST_TRANSPORT_ONLY: ordinary cloud chat is disabled in fixture mode")
+        if self.current_model.startswith('nosana/'):
+            raise RuntimeError('NOSANA_LIVE_QUALIFICATION_REQUIRED')
         errors: list[str] = []
         tried: set[str] = set()
         for full_model in self._fallback_candidates():
