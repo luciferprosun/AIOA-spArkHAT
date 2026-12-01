@@ -20,7 +20,7 @@ def observe(container, expected):
     info, = json.loads(docker("inspect", container))
     state = info["State"]
     require(info["Image"] == expected["oci_export_digest"]
-            and info["ImageManifestDescriptor"]["Digest"] == expected["platform_manifest_digest"],
+            and info["ImageManifestDescriptor"]["digest"] == expected["platform_manifest_digest"],
             "Container index or selected image manifest differs from the verified OCI archive")
     require(info["Config"]["Cmd"] == expected["command"] and not info["Config"]["Entrypoint"]
             and [info["Path"], *info["Args"]] == expected["command"],
@@ -63,7 +63,7 @@ def qualify(root):
     docker("load", "-i", str(root / "aioa-qualification.oci.tar"), timeout=180)
     image = "aioa-nosana-qualification:" + expected["source_sha"]
     config, = json.loads(docker("image", "inspect", "--platform", "linux/amd64", image))
-    require(config["Id"] == expected["oci_export_digest"] and config["Config"]["User"] == "10001:10001",
+    require(config["Id"] == expected["platform_manifest_digest"] and config["Config"]["User"] == "10001:10001",
             "Loaded image identity mismatch")
     volume = docker("volume", "create", "aioa-nosana-evidence-" + uuid4().hex)
     container = None
