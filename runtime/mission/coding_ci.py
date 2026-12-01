@@ -21,6 +21,7 @@ from runtime.memory_patch.contracts.serialization import (
 from runtime.memory_patch.persistence.idempotency import OperationBinding
 from runtime.memory_patch.persistence.ports import RecordKind, StoredRecord
 from runtime.mission.coding_publication import CoreCodingPublication
+from runtime.mission import mission_capabilities
 from runtime.mission.warrant import require
 from runtime.mobile_gateway.wire import HEX32, RESPONSE_LIMIT, strict_json, verify
 from runtime.providers.exact import CancellationToken
@@ -131,6 +132,7 @@ class CoreCodingCI:
 
     def observe(self, principal, task_id, *, guard=None, cancel=None):
         self._check(principal)
+        mission_capabilities.require_adapter(mission_capabilities.GITHUB_CI_ADAPTER, scope="TEST")
 
         def snapshot(tx):
             if guard is not None:

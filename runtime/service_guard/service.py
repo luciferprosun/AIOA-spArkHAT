@@ -5,6 +5,7 @@ inside a retryable transaction. An acknowledged intent is consumed once; every
 later delivery takes the read-only target reconciliation route.
 """
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -43,6 +44,7 @@ class CoreServiceGuard:
         require(type(route) is CoreRemoteGitRoute,'GITHUB_REGISTERED_ROUTE_REQUIRED')
         route.core.require(principal,Capability.COMMIT,scope=route.scope)
         local_patch=route.mode=='LOCAL_PATCH_FIXTURE'
+        publication=getattr(route,'publication',None)
         if not local_patch:
             from runtime.mcp_bridge.github_remote import _require_workflow_free_base
 
@@ -55,6 +57,8 @@ class CoreServiceGuard:
                 # Delivery of an already acknowledged intent is read-only,
                 # including after a consumed warrant or expired owner session.
                 if existing is None:
+                    if publication is not None:
+                        publication._require_dispatch_in_transaction(tx, route.plan, cancel)
                     if prepared_plan is None:route.validate(tx,warrant,operation)
                     else:route.validate(tx,warrant,operation,
                         _prepared_plan=prepared_plan,_prepared_plan_digest=prepared_digest)
@@ -69,7 +73,8 @@ class CoreServiceGuard:
                 require(reservation.money_nano==0 and reservation.risk_units==1,'GITHUB_RESOURCE_BINDING')
                 return route.journal._start_in_transaction(tx,warrant,operation,reservation,
                     local_zero=local_patch,remote_zero=not local_patch)
-            marker=route._run(principal,Capability.COMMIT,start)
+            with publication._serialized() if publication is not None else nullcontext():
+                marker=route._run(principal,Capability.COMMIT,start)
             if prepared_plan is not None:
                 route._require_native_local_source(prepared_plan,prepared_digest)
             if not marker['local_step_now' if local_patch else 'remote_step_now']:return marker
@@ -90,7 +95,6 @@ class CoreServiceGuard:
                 return route._dispatch_local_patch(principal,warrant,operation,release,cancel)
             api=route.bind_api(release,cancel)
             route.record_credential_scope(principal,warrant,operation,api)
-            publication=getattr(route,'publication',None)
             options=({'reader':publication._readback_api(route.plan,route.base,route.request_budget)}
                      if publication is not None else {})
             observation=api.execute(check=release,cancel=cancel,

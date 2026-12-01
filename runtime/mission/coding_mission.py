@@ -17,6 +17,7 @@ from runtime.memory_patch.contracts.serialization import (
 from runtime.memory_patch.errors import MemoryPatchError
 from runtime.memory_patch.persistence.idempotency import OperationBinding
 from runtime.memory_patch.persistence.ports import RecordKind, StoredRecord
+from runtime.mission import mission_capabilities
 from runtime.mission.coding_ci import CoreCodingCI, CoreCodingCIBinding
 from runtime.mission.coding_publication import CoreCodingPublication
 from runtime.mission.git_publish import (
@@ -67,6 +68,15 @@ _APPROVED_STAGES = {
     "GITHUB_PUBLICATION": ("PUBLICATION_APPROVAL", "PUBLICATION"),
     "GITHUB_CI": ("CI_OBSERVATION",),
     "GITHUB_COLLABORATION": ("COLLABORATION_REPORT", "REPORT_APPROVAL", "REPORT_PUBLICATION"),
+}
+_ADAPTER_BY_STAGE = {
+    "REPOSITORY_INSPECTION": mission_capabilities.GITHUB_REPOSITORY_ADAPTER,
+    "PUBLICATION_APPROVAL": mission_capabilities.GITHUB_PUBLICATION_ADAPTER,
+    "PUBLICATION": mission_capabilities.GITHUB_PUBLICATION_ADAPTER,
+    "CI_OBSERVATION": mission_capabilities.GITHUB_CI_ADAPTER,
+    "COLLABORATION_REPORT": mission_capabilities.GITHUB_COLLABORATION_ADAPTER,
+    "REPORT_APPROVAL": mission_capabilities.GITHUB_COLLABORATION_ADAPTER,
+    "REPORT_PUBLICATION": mission_capabilities.GITHUB_COLLABORATION_ADAPTER,
 }
 _EXTRA_FIELDS = {
     "coding_mission_authorize": {"reviewed_digest"},
@@ -210,6 +220,9 @@ class CoreCodingMission:
 
         scope = {"stage": stage, "task_digest": proposal.to_task().digest,
                  "source_snapshot_digest": proposal.source_snapshot_digest, "recipe_digest": proposal.recipe_digest}
+        adapter = _ADAPTER_BY_STAGE.get(stage)
+        if adapter is not None:
+            scope["adapter_manifest_sha256"] = mission_capabilities.require_adapter(adapter, scope="TEST")
         if stage in {"PUBLICATION_APPROVAL", "PUBLICATION", "CI_OBSERVATION", "COLLABORATION_REPORT",
                      "REPORT_APPROVAL", "REPORT_PUBLICATION"}:
             scope["installation_id"] = self.publication.installation_id
@@ -257,8 +270,13 @@ class CoreCodingMission:
             operation_digest=operation_digest)
 
     def _inspect(self, principal, mission_id):
-        self.tasks._run(principal, Capability.MANAGE,
-                        lambda tx: self.authority.require_active_in_transaction(tx, mission_id))
+        def preflight(tx):
+            view = self.authority.require_active_in_transaction(tx, mission_id)
+            proposal = CodingMissionProposal.from_payload(view["plan"]["proposal"])
+            require(self._action(proposal, "REPOSITORY_INSPECTION").to_dict() in view["plan"]["actions"],
+                    "GITHUB_ADAPTER_AUTHORIZATION_STALE")
+
+        self.tasks._run(principal, Capability.MANAGE, preflight)
         self._check_source()
 
         def save(tx):
@@ -288,6 +306,7 @@ class CoreCodingMission:
         view = self.authority.require_active_in_transaction(tx, mission_id, stage)
         proposal = CodingMissionProposal.from_payload(view["plan"]["proposal"])
         action = self._action(proposal, stage).to_dict()
+        require(action in view["plan"]["actions"], "GITHUB_ADAPTER_AUTHORIZATION_STALE")
         require(any(claim["receipt"]["action"] == action for claim in view["claims"]),
                 "CODING_MISSION_STAGE_CLAIM_REQUIRED")
         return view

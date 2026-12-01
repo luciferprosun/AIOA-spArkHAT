@@ -322,11 +322,14 @@ class CodingMissionAuthority:
         principal = self._principal(tx, Capability.OWNER_APPROVAL)
         require(principal.actor is CoreActor.OWNER_HUMAN, "CODING_MISSION_OWNER_APPROVAL_REQUIRED")
         _digest(reviewed_digest, "CODING_MISSION_EXACT_REVIEW_REQUIRED")
-        row, data, plan, proposal, _ = self._load(tx, mission_id)
+        row, data, plan, proposal, actions = self._load(tx, mission_id)
         at, now = self._now()
         epoch = self._fence(tx, principal, plan, proposal, data, now)
         require(reviewed_digest == data["plan"]["digest"], "CODING_MISSION_EXACT_REVIEW_REQUIRED")
         require(data["approval"] is None, "CODING_MISSION_ALREADY_APPROVED")
+        mission = self.tasks._coding_mission
+        if mission is not None and mission.authority is self:
+            require(actions == mission._actions(proposal), "GITHUB_ADAPTER_AUTHORIZATION_STALE")
         expires = min(plan["expires_at"], int(principal.expires_at.timestamp()))
         require(now < expires, "CODING_MISSION_EXPIRED")
         proof = {"schema": APPROVAL, **self._binding(data["plan"], plan), **self._actor(principal),

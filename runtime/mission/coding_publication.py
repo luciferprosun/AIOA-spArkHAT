@@ -13,6 +13,7 @@ from runtime.mcp_bridge.github_remote import PERMISSIONS, GitHubAppCredentialSou
 from runtime.memory_patch.contracts.serialization import canonical_json_bytes, canonical_sha256
 from runtime.memory_patch.persistence.ports import RecordKind
 from runtime.meta_hackathon.github_write import reviewed_remote_warrant
+from runtime.mission import mission_capabilities
 from runtime.mission.coding_cpl import FIXTURE_MODEL, CoreCodingCPL
 from runtime.mission.git_publish import (
     ArtifactGitPlan, CoreRemoteGitRoute, GitTreeSnapshot, VerifiedPatchSet, git_object,
@@ -190,8 +191,12 @@ class CoreCodingPublication:
             operation = route.operation(owner.actor_session_id, epoch)
             require(len(canonical_json_bytes(operation)) <= 65536, "GITHUB_ARTIFACT_OPERATION_LIMIT")
             warrant = reviewed_remote_warrant(ledger, route, operation, now=now, expiry=expiry)
+            adapter_manifest_sha256 = mission_capabilities.require_adapter(
+                mission_capabilities.GITHUB_PUBLICATION_ADAPTER, scope="TEST",
+            )
             proof = json.loads(canonical_json_bytes({
                 "schema": APPROVAL_SCHEMA, "reviewed_digest": reviewed_digest,
+                "adapter_manifest_sha256": adapter_manifest_sha256,
                 "operation": operation, "warrant": warrant.to_dict(), "base_entries": dict(route.base.entries),
                 "patchset": asdict(plan.patch.patchset),
                 "preimages": [(path, data.decode() if data is not None else None) for path, data in plan.patch.preimages],
@@ -203,6 +208,9 @@ class CoreCodingPublication:
             def save(tx):
                 require(tx.get(RecordKind.OPERATION, key) is None, "GITHUB_ARTIFACT_APPROVAL_ALREADY_RECORDED")
                 require(self._require_clear(tx) == epoch, "GITHUB_POLICY_EPOCH_CHANGED")
+                mission_capabilities.require_current_adapter(
+                    mission_capabilities.GITHUB_PUBLICATION_ADAPTER, adapter_manifest_sha256, scope="TEST",
+                )
                 if mission_id is not None:
                     mission.claim_publication_approval(tx, mission_id, artifact, plan)
                 ledger.approve_in_transaction(tx, warrant)
@@ -230,6 +238,9 @@ class CoreCodingPublication:
         proof = self._approval(tx, plan.operation_id)
         require(proof["reviewed_digest"] == plan.digest and proof["warrant"] == warrant.to_dict()
                 and proof["operation"] == operation, "GITHUB_ARTIFACT_APPROVAL_BINDING")
+        mission_capabilities.require_current_adapter(
+            mission_capabilities.GITHUB_PUBLICATION_ADAPTER, proof.get("adapter_manifest_sha256"), scope="TEST",
+        )
 
     def retained_ci_publication(self, tx, task, operation_id):
         """Project a settled exact artifact in the caller's existing transaction."""
@@ -305,11 +316,16 @@ class CoreCodingPublication:
         return route.dispatch(commit, warrant, operation, reserve, cancel=cancel)
 
     def _require_mission_dispatch(self, principal, purpose, plan, cancel):
-        mission = self.cpl.tasks._coding_mission
-        require(mission is not None and mission.publication is self, "CODING_MISSION_TASK_RESERVED")
-        return self.journal._run(principal, purpose, lambda tx: mission.require_publication_dispatch(
-            tx, plan.patch.patchset.task_id, plan.operation_id, cancel,
-        ))
+        self.journal._run(principal, purpose, lambda tx: self._require_dispatch_in_transaction(tx, plan, cancel))
+
+    def _require_dispatch_in_transaction(self, tx, plan, cancel):
+        self._check()
+        require(not cancel.cancelled, "GITHUB_STOPPED")
+        task_id = plan.patch.patchset.task_id
+        if task_id.startswith(MISSION_TASK_PREFIX):
+            mission = self.cpl.tasks._coding_mission
+            require(mission is not None and mission.publication is self, "CODING_MISSION_TASK_RESERVED")
+            mission.require_publication_dispatch(tx, task_id, plan.operation_id, cancel)
 
     def stop(self, owner, operation_id):
         with self._serialized():

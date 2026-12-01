@@ -31,6 +31,7 @@ from runtime.memory_patch.contracts.serialization import (
 from runtime.memory_patch.errors import CommitOutcomeUnknown
 from runtime.memory_patch.persistence.ports import LocalCoreRecordFactory, RecordKind
 from runtime.meta_hackathon.github_write import reviewed_remote_warrant
+from runtime.mission import mission_capabilities
 from runtime.mission.coding_cpl import FIXTURE_MODEL
 from runtime.mission.git_publish import (
     COLLABORATION_OPERATION_CLASS,
@@ -103,6 +104,7 @@ class _Approval:
     plan: CollaborationPlan
     warrant: EffectWarrant
     operation: dict
+    adapter_manifest_sha256: str | None = None
 
     def binding(self):
         return {
@@ -215,7 +217,7 @@ class CoreGitHubCollaboration:
                     and proof["reviewed_digest"] == plan.digest and warrant.approval_digest == approval_digest(warrant)
                     and warrant.operation_hash == "sha256:" + canonical_sha256(operation)
                     and warrant.decision_dependency_root == _dependencies(plan), "GITHUB_COLLABORATION_BINDING")
-            return _Approval(plan, warrant, operation)
+            return _Approval(plan, warrant, operation, proof.get("adapter_manifest_sha256"))
         except (KeyError, TypeError, ValueError) as error:
             raise WarrantError("GITHUB_COLLABORATION_BINDING") from error
 
@@ -244,6 +246,9 @@ class CoreGitHubCollaboration:
 
     def _validate_write(self, tx, approved, *, consumed=False, cancel=None):
         target = self._mission_target(tx, approved.plan, cancel)
+        mission_capabilities.require_current_adapter(
+            mission_capabilities.GITHUB_COLLABORATION_ADAPTER, approved.adapter_manifest_sha256, scope="TEST",
+        )
         self.ledger.require_active_in_transaction(tx, approved.warrant, consumed=consumed)
         state = self._require_clear(tx, current=approved if consumed else None)
         self.governor._epoch(state, approved.warrant.lease_epoch)
@@ -280,14 +285,21 @@ class CoreGitHubCollaboration:
         operation = _operation(plan, owner.actor_session_id, state["epoch"])
         binding = SimpleNamespace(journal=self.journal, plan=plan, dependency_root=_dependencies(plan))
         warrant = reviewed_remote_warrant(self.ledger, binding, operation, now=now, expiry=expiry)
+        adapter_manifest_sha256 = mission_capabilities.require_adapter(
+            mission_capabilities.GITHUB_COLLABORATION_ADAPTER, scope="TEST",
+        )
         packet = self._signed(APPROVAL_SCHEMA, "APPROVED", reviewed_digest=reviewed_digest,
-                              operation=operation, warrant=warrant.to_dict())
+                              operation=operation, warrant=warrant.to_dict(),
+                              adapter_manifest_sha256=adapter_manifest_sha256)
 
         def save(tx):
             from runtime.mission.coding_mission import reserved_report
 
             require(reserved_report(tx, plan.operation_id) == (mission_id is not None),
                     "CODING_MISSION_REPORT_RESERVED")
+            mission_capabilities.require_current_adapter(
+                mission_capabilities.GITHUB_COLLABORATION_ADAPTER, adapter_manifest_sha256, scope="TEST",
+            )
             if mission_id is not None:
                 mission = None if self._controller is None else self._controller._coding_mission
                 require(mission is not None and mission.collaboration.service is self, "CODING_MISSION_REPORT_RESERVED")
@@ -299,7 +311,8 @@ class CoreGitHubCollaboration:
             self.ledger.approve_in_transaction(tx, warrant)
             self._save(tx, "approval", plan.operation_id, plan, packet)
 
-        self.journal._run(owner, Capability.OWNER_APPROVAL, save)
+        with self._serialized():
+            self.journal._run(owner, Capability.OWNER_APPROVAL, save)
         return warrant.digest()
 
     def stop(self, owner, operation_id):
