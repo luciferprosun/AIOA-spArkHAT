@@ -12,12 +12,7 @@
         "id": "aioa-offline-qualification",
         "args": {
           "image": "__APPROVED_OCI_IMAGE_BY_DIGEST__",
-          "gpu": false,
-          "cmd": [
-            "python",
-            "-c",
-            "import runtime.bounded_core; print(\"AIOA_OFFLINE_CONTAINER_READY\")"
-          ]
+          "gpu": false
         }
       }
     ]

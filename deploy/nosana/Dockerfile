@@ -23,5 +23,7 @@ RUN python -m pip install --no-index --find-links /wheels --require-hashes -r re
     && rm -rf /wheels \
     && install -d -m 0700 -o 10001 -g 10001 /opt/aioa/state
 COPY --chown=10001:10001 --chmod=0444 deploy/nosana/qualification-profile.json /opt/aioa/qualification-profile.json
+COPY --chmod=0444 deploy/nosana/ingress.py deploy/nosana/smoke-probe.py /opt/aioa/
 USER 10001:10001
+STOPSIGNAL SIGINT
 CMD ["aioa-sparkhat-web", "--bounded-core-offline", "/opt/aioa/qualification-profile.json", "--state-dir", "/opt/aioa/state", "--host", "127.0.0.1", "--port", "4317"]
