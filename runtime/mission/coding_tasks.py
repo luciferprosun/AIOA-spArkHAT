@@ -975,11 +975,26 @@ class CoreCodingTasks:
         try:
             with failure_boundary("CODING_CONTROLLER_FAILED"):
                 mission_id = active.get("mission_id")
+                adapter = None
+                if mission_id is not None:
+                    from runtime.mission import mission_capabilities
+
+                    adapter = mission_capabilities.checked_adapter_binding(mission_capabilities.CODING_WORKER_ADAPTER,
+                                                                          scope="TEST")
+
+                def cancelled():
+                    if active["cancel"].cancelled:
+                        return True
+                    if adapter is not None:
+                        mission_capabilities.require_current_adapter_binding(mission_capabilities.CODING_WORKER_ADAPTER,
+                                                                             adapter, scope="TEST")
+                    return False
 
                 def admitted_task(tx):
                     task = self._require_runnable_task(tx, task_id)
                     if mission_id is not None:
                         self._coding_mission.require_stage(tx, mission_id, "CODING")
+                        require(not cancelled(), "CODING_MISSION_STOPPED")
                     return task
 
                 task = self._run(principal, Capability.COMMIT, admitted_task)
@@ -1014,7 +1029,7 @@ class CoreCodingTasks:
                     producer=run.producer,
                     validator=run.validator,
                     max_repairs=run.producer.repair_limit,
-                    cancelled=lambda: active["cancel"].cancelled,
+                    cancelled=cancelled,
                     on_state=observe,
                 )
                 cleanup_uncertain = result.failure_code in (
@@ -1800,7 +1815,7 @@ class CoreCodingTasks:
 
             self._require_principal(principal, Capability.READ)
             require(type(payload) is dict and not payload, "CODING_MISSION_REQUEST_SCHEMA")
-            return project(self._coding_mission)
+            return project(self._coding_mission, controller=self)
         if type(action) is str and action.startswith("coding_mission_"):
             require(self._coding_mission is not None, "CODING_MISSION_UNBOUND")
             return self._coding_mission.request(principal, action, payload)

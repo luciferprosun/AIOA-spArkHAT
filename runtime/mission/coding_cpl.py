@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import threading
 from typing import Literal
+from urllib.parse import urlsplit
 
 from critical_loop.policy import Limits, money
 from critical_loop.review import CODING_ROLES, SUPPORTED_SLOT_IDS, canonical_sha256 as cpl_sha256, coding_verdict
@@ -23,6 +24,8 @@ from runtime.core_admission import Capability
 from runtime.memory_patch.contracts.serialization import canonical_json_bytes, canonical_sha256
 from runtime.memory_patch.errors import MemoryPatchError
 from runtime.memory_patch.persistence.ports import LocalCoreRecordFactory, RecordKind, StoredRecord
+from runtime.mission import mission_capabilities
+from runtime.mission.adapter_provider_declarations import OPENROUTER_ADAPTER
 from runtime.mission.coding_advice import observed_failure
 from runtime.mission.git_publish import CoreRemoteGitRoute, GitSourceSnapshot, VerifiedPatchSet
 from runtime.mission.governor import ReservationRequest
@@ -320,6 +323,29 @@ class CoreCodingCPL:
             BoundedPatchSetPolicy().recheck(candidate.patch, base_root=paths.base_root, final_root=final_root,
                                            source=source, task=candidate.task, worker_session_id=worker)
 
+    def _fixture_base_url(self):
+        manager = self.service.manager
+        require(type(manager) is ProviderManager and self.service.scope == "TEST", "CODING_CPL_PROVIDER_DENIED")
+        base_url = manager.fixture_base_url
+        reason = "CODING_CPL_FIXTURE_DESTINATION_INVALID"
+        require(type(base_url) is str, reason)
+        try:
+            parsed = urlsplit(base_url)
+            port = parsed.port
+        except ValueError:
+            raise WarrantError(reason) from None
+        require(base_url.startswith("http://") and parsed.hostname == "127.0.0.1"
+                and port is not None and port > 0 and parsed.netloc == f"127.0.0.1:{port}"
+                and not parsed.query and not parsed.fragment, reason)
+        return base_url
+
+    def _require_provider_review(self, review):
+        require(type(review) is dict and set(review) == {"binding", "fixture_base_url"}
+                and type(review["fixture_base_url"]) is str,
+                "CODING_CPL_PROVIDER_REVIEW_REQUIRED")
+        mission_capabilities.require_current_adapter_binding(OPENROUTER_ADAPTER, review["binding"], scope="TEST")
+        require(self._fixture_base_url() == review["fixture_base_url"], "CODING_CPL_FIXTURE_DESTINATION_CHANGED")
+
     def plan(self, principal, task_id, capsule_digest):
         digest(capsule_digest)
         def context(tx):
@@ -346,12 +372,25 @@ class CoreCodingCPL:
         )
         require(not contains_sensitive_material(material) and not contains_sensitive_material(instruction),
                 "CODING_CPL_SENSITIVE_CONTEXT")
+        identity = candidate.identity()
+        provider_binding = None
+        if self.service.scope == "TEST":
+            provider_binding = mission_capabilities.checked_adapter_binding(OPENROUTER_ADAPTER, scope="TEST")
+            identity["provider_adapter"] = {
+                "binding": provider_binding,
+                "fixture_base_url": self._fixture_base_url(),
+            }
         try:
-            return self.service.plan_coding(self, {"prompt": instruction, "evidence": material,
+            preview = self.service.plan_coding(self, {"prompt": instruction, "evidence": material,
                 "models": list(self.binding.models), "limits": self.binding.limits.to_dict(),
-                "run_budget_usd": self.binding.run_budget_usd}, candidate.identity())
+                "run_budget_usd": self.binding.run_budget_usd}, identity)
         except ExactCallError as error:
             raise WarrantError("CODING_CPL_" + error.code) from None
+        if provider_binding is not None:
+            preview["adapter_binding"] = provider_binding
+            preview["adapter_review_digest"] = mission_capabilities.adapter_review_digest(
+                preview["plan_hash"], provider_binding)
+        return preview
 
     def _key(self, task_id, capsule_digest):
         return canonical_sha256([APPROVAL, self.tasks.scope, task_id, capsule_digest])
@@ -363,8 +402,9 @@ class CoreCodingCPL:
                 and not self.tasks._unresolved_intents(self.tasks._complete_history(tx)), "CODING_CPL_UNRESOLVED_INTENT")
         return before
 
-    def _approval(self, tx, candidate, plan, plan_hash, *, mission_id=None):
+    def _approval(self, tx, candidate, plan, plan_hash, provider_review, *, mission_id=None):
         """Freeze an owner decision and an exact risk-only fixture operation."""
+        self._require_provider_review(provider_review)
         require(self._candidate(tx, candidate.task.task_id, candidate.capsule.digest) == candidate,
                 "CODING_CPL_CANDIDATE_CHANGED")
         if mission_id is not None:
@@ -380,12 +420,14 @@ class CoreCodingCPL:
         purpose = "READ"
         fingerprint = "sha256:" + identity["evidence_digest"]
         revision = "git-" + candidate.task.source_base_sha
+        adapter_digest = mission_capabilities.adapter_review_digest(plan_hash, provider_review["binding"])
         operation = {"operation_class": purpose, "target_fingerprint": fingerprint,
             "expected_target_revision": revision,
             "payload": {"schema": "aioa.local-operation.v2", "principal_session_id": principal.actor_session_id,
                         "policy_epoch": epoch, "purpose": "CODING_CPL_FIXTURE", "plan_hash": plan_hash,
                         "run_id": plan["run_id"], "candidate": identity, "budget": plan["cost"],
-                        "limits": plan["limits"], "models": plan["models"]}}
+                        "limits": plan["limits"], "models": plan["models"],
+                        "provider_adapter": provider_review, "adapter_review_digest": adapter_digest}}
         operation_digest = canonical_sha256(operation)
         now = self.ledger.clock()
         expires = min(datetime.fromtimestamp(candidate.capsule.expires_at, UTC),
@@ -402,7 +444,8 @@ class CoreCodingCPL:
             revision_policy=RevisionPolicy.REQUIRE,
             decision_dependency_root=DecisionDependencyRoot((
                 EvidenceRef("coding-candidate", "task", fingerprint, "v1"),
-                EvidenceRef("cpl-plan", "context", "sha256:" + plan_hash, "v1"))),
+                EvidenceRef("cpl-plan", "context", "sha256:" + plan_hash, "v1"),
+                EvidenceRef("provider-adapter", "context", "sha256:" + adapter_digest, "v1"))),
             lease_epoch=epoch, authority_scope=scope, approval_digest="sha256:" + "0" * 64,
             money_reservation_id="NONE", risk_reservation_id=key, nonce=key,
             issued_at=now, expires_at=expires,
@@ -438,14 +481,16 @@ class CoreCodingCPL:
             raise WarrantError("CODING_CPL_" + error.code) from None
         tasks = self.tasks
         candidate = tasks._run(principal, Capability.OWNER_APPROVAL, lambda tx: self._candidate(tx, task_id, capsule_digest))
-        require(plan["coding_candidate"] == candidate.identity(), "CODING_CPL_CANDIDATE_CHANGED")
+        identity = dict(plan["coding_candidate"])
+        provider_review = identity.pop("provider_adapter", None)
+        require(identity == candidate.identity(), "CODING_CPL_CANDIDATE_CHANGED")
         self._fresh(candidate)
         tasks._retire_finished()
         with tasks._active_lock:
             require(not tasks.closed and not tasks._active and not tasks._effects, "CODING_CPL_WORKER_BUSY")
             require(tasks.run_principal is not None or tasks.native_access is not None, "CODING_CPL_CORE_COMMIT_REQUIRED")
             warrant, operation, request = tasks._run(principal, Capability.OWNER_APPROVAL,
-                lambda tx: self._approval(tx, candidate, plan, plan_hash, mission_id=mission_id))
+                lambda tx: self._approval(tx, candidate, plan, plan_hash, provider_review, mission_id=mission_id))
             active = {"cancel": CancellationToken(), "producer": None, "done": threading.Event()}
             active["cpl"] = lambda: self._execute(candidate, plan, plan_hash, nonce, active, warrant, operation, request,
                                                    mission_id=mission_id)
@@ -470,7 +515,15 @@ class CoreCodingCPL:
         tasks, token = self.tasks, active["cancel"]
         run_id, task_id = plan["run_id"], candidate.task.task_id
         key = self._key(task_id, candidate.capsule.digest)
+        provider_review = operation["payload"]["provider_adapter"]
         started = False
+
+        def preflight():
+            try:
+                require(not tasks.closed and not token.cancelled, "CODING_CPL_STOPPED")
+                self._require_provider_review(provider_review)
+            except (ValueError, OSError, MemoryPatchError):
+                raise ExactCallError("CODING_CPL_STAGE_FENCED") from None
 
         @contextmanager
         def admit_stage():
@@ -480,6 +533,7 @@ class CoreCodingCPL:
                 try:
                     require(not tasks.closed and tasks._active.get(task_id) is active and not token.cancelled,
                             "CODING_CPL_STOPPED")
+                    self._require_provider_review(provider_review)
                     self._fresh(candidate)
 
                     def check(tx):
@@ -508,7 +562,10 @@ class CoreCodingCPL:
                 yield
 
         try:
-            observed = self.service.run_coding(self, run_id, plan_hash, nonce, token=token, guard=admit_stage)
+            preflight()
+            observed = self.service.run_coding(self, run_id, plan_hash, nonce, token=token, guard=admit_stage,
+                                               preflight=preflight,
+                                               expected_fixture_base_url=provider_review["fixture_base_url"])
             reference = observed.pop("evidence_chain")
             observed.pop("response_comparison")
             result = self.service.trace.reopen(run_id)

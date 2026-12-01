@@ -69,6 +69,8 @@ class _Run:
     manifest: dict | None = None
     watchdog: threading.Timer | None = None
     coding_guard: object = None
+    expected_fixture_base_url: str | None = None
+    coding_preflight: object = None
 
 
 class CriticalPromptLoopService:
@@ -233,14 +235,15 @@ class CriticalPromptLoopService:
     def start(self, run_id, plan_hash, nonce, *, approval_source='LOCAL_CLI'):
         return self._start(run_id, plan_hash, nonce, approval_source=approval_source)
 
-    def run_coding(self, owner, run_id, plan_hash, nonce, *, token, guard):
+    def run_coding(self, owner, run_id, plan_hash, nonce, *, token, guard, preflight, expected_fixture_base_url):
         self._require_coding_owner(owner)
         if self.scope != 'TEST':
             raise ExactCallError('CPL_CODING_LIVE_QUALIFICATION_REQUIRED')
-        if not callable(guard):
+        if not callable(guard) or not callable(preflight):
             raise ExactCallError('CPL_CODING_WARRANT_REQUIRED')
         self._start(run_id, plan_hash, nonce, approval_source='CORE_CODING_WARRANT',
-                    coding_token=token, coding_guard=guard)
+                    coding_token=token, coding_guard=guard, coding_preflight=preflight,
+                    expected_fixture_base_url=expected_fixture_base_url)
         # The coding controller already owns and tracks this thread and token.
         self._execute(self._runs[run_id])
         return self.get(run_id)
@@ -271,7 +274,8 @@ class CriticalPromptLoopService:
             raise ExactCallError('PLAN_AUTHORIZATION_MISMATCH')
         return run
 
-    def _start(self, run_id, plan_hash, nonce, *, approval_source, coding_token=None, coding_guard=None):
+    def _start(self, run_id, plan_hash, nonce, *, approval_source, coding_token=None, coding_guard=None,
+               coding_preflight=None, expected_fixture_base_url=None):
         with self._lock:
             run = self._authorized_plan(run_id, plan_hash, nonce)
             plan = run.plan
@@ -296,6 +300,8 @@ class CriticalPromptLoopService:
             if coding:
                 coding_token.check(time.monotonic() + 1)
                 run.token, run.coding_guard = coding_token, coding_guard
+                run.expected_fixture_base_url = expected_fixture_base_url
+                run.coding_preflight = coding_preflight
             run.consumed = True
             self._reserved += upper  # Never refund uncertain provider-side cost.
             run.deadline = time.monotonic() + config['limits']['run_deadline_seconds']
@@ -419,8 +425,17 @@ class CriticalPromptLoopService:
                     run.view.setdefault('stage_requests', []).append(dispatch)
                     self._progress(run, stage)
 
-            result = self.manager.generate_exact(request, run.token, run.deadline,
-                                                 fixture_dispatch=(before_send, begin_post))
+            manager = self.manager
+            dispatch_options = {'fixture_dispatch': (before_send, begin_post)}
+            if run.expected_fixture_base_url is not None:
+                from providers.config import ProviderManager
+
+                if type(manager) is not ProviderManager:
+                    raise ExactCallError('CPL_CODING_PROVIDER_DENIED')
+                dispatch_options['expected_fixture_base_url'] = run.expected_fixture_base_url
+            if run.coding_preflight is not None:
+                run.coding_preflight()
+            result = manager.generate_exact(request, run.token, run.deadline, **dispatch_options)
         else:
             result = self.manager.generate_exact(request, run.token, run.deadline)
             run.token.check(run.deadline)

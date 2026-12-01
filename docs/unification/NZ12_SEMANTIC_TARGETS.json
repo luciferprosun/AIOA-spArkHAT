@@ -9904,8 +9904,8 @@
     },
     "runtime/providers/config.py": {
       "path": "runtime/providers/config.py",
-      "git_blob": "4eeba664e48e5c924a908728cb5439596fd44feb",
-      "sha256": "b85148a3df2b0d42d92eec0db4dada7ca8732b977980f412e0da5dac6ea5bdab",
+      "git_blob": "d17c586a8890b842e81d7e68ef6b0d98d14d4421",
+      "sha256": "7f4f220e398b3e7151e11b0422c35ec8fd95bfe53365dd3166ebc59bde872ce8",
       "definitions": [
         {
           "name": "ProviderConfig",
@@ -9981,71 +9981,71 @@
         },
         {
           "name": "strict_known_secrets",
-          "line": 322
-        },
-        {
-          "name": "generate_with_fallback",
           "line": 330
         },
         {
+          "name": "generate_with_fallback",
+          "line": 338
+        },
+        {
           "name": "switch_model",
-          "line": 365
+          "line": 373
         },
         {
           "name": "describe",
-          "line": 386
+          "line": 394
         },
         {
           "name": "active_fallback_chain",
-          "line": 391
+          "line": 399
         },
         {
           "name": "available_models",
-          "line": 396
+          "line": 404
         },
         {
           "name": "provider_status",
-          "line": 408
+          "line": 416
         },
         {
           "name": "unified_catalog",
-          "line": 432
+          "line": 440
         },
         {
           "name": "model_notice",
-          "line": 463
+          "line": 471
         },
         {
           "name": "normalize_model_name",
-          "line": 487
+          "line": 495
         },
         {
           "name": "_fallback_candidates",
-          "line": 511
+          "line": 519
         },
         {
           "name": "_load_provider_chain",
-          "line": 522
+          "line": 530
         },
         {
           "name": "_load_model_name",
-          "line": 563
+          "line": 571
         },
         {
           "name": "_build_provider",
-          "line": 576
+          "line": 584
         },
         {
           "name": "_load_env_key",
-          "line": 619
+          "line": 627
         },
         {
           "name": "_load_xai_key",
-          "line": 626
+          "line": 634
         },
         {
           "name": "_provider_is_available",
-          "line": 632
+          "line": 640
         }
       ],
       "symbolic_callees": [
@@ -10161,8 +10161,8 @@
         "values.get",
         "values.get().strip"
       ],
-      "call_site_count": 239,
-      "call_sites_sha256": "8d8fb66e534378d96878da1f27e1492fa7c5a5f53faa8cc9daa8ddf5fc23a61d"
+      "call_site_count": 242,
+      "call_sites_sha256": "963086e38cbf16ac7260ec74833fdcc247031885051eab7838d417ffa93d758a"
     },
     "runtime/webapp.py": {
       "path": "runtime/webapp.py",
@@ -12887,8 +12887,8 @@
     },
     "runtime/mission/coding_tasks.py": {
       "path": "runtime/mission/coding_tasks.py",
-      "git_blob": "59c99548b996c3ccd2a8df70ff5f2309a0edc9cf",
-      "sha256": "d95103746363f798d1b3b35288566f661761e8fde80337eb4f5640db9481c617",
+      "git_blob": "21a6cd0b52d14b9d22b18d4ed358e5a5ce3bf8fa",
+      "sha256": "8d63fe4328f13f0f2fee2e61806657a9ac8b7eac04eefd8ae14d78edbdd3e35d",
       "definitions": [
         {
           "name": "CodingModelAdmissionDenied",
@@ -12936,19 +12936,19 @@
         },
         {
           "name": "coding_cli_request",
-          "line": 2164
+          "line": 2179
         },
         {
           "name": "run_coding_cli",
-          "line": 2169
+          "line": 2184
         },
         {
           "name": "coding_http_request",
-          "line": 2221
+          "line": 2236
         },
         {
           "name": "run_coding_http_cli",
-          "line": 2307
+          "line": 2322
         },
         {
           "name": "__post_init__",
@@ -13080,95 +13080,95 @@
         },
         {
           "name": "_active_cancel",
-          "line": 1110
+          "line": 1125
         },
         {
           "name": "_active_cancel_under_gate",
-          "line": 1115
+          "line": 1130
         },
         {
           "name": "wait",
-          "line": 1139
+          "line": 1154
         },
         {
           "name": "close",
-          "line": 1152
+          "line": 1167
         },
         {
           "name": "_effect",
-          "line": 1155
+          "line": 1170
         },
         {
           "name": "_native_git_reconciliation_parent",
-          "line": 1176
+          "line": 1191
         },
         {
           "name": "_native_git_reconciliation_retirement",
-          "line": 1248
+          "line": 1263
         },
         {
           "name": "_native_git_reconcile",
-          "line": 1264
+          "line": 1279
         },
         {
           "name": "_apply_verified_native_witness_in_transaction",
-          "line": 1375
+          "line": 1390
         },
         {
           "name": "_native_git_effect_entry",
-          "line": 1488
+          "line": 1503
         },
         {
           "name": "_native_git_effect_check",
-          "line": 1527
+          "line": 1542
         },
         {
           "name": "_native_git_start_ack",
-          "line": 1541
+          "line": 1556
         },
         {
           "name": "_native_git_record_cas_ack",
-          "line": 1551
+          "line": 1566
         },
         {
           "name": "_native_git_require_cas_ack",
-          "line": 1565
+          "line": 1580
         },
         {
           "name": "_native_git_begin_settlement",
-          "line": 1571
+          "line": 1586
         },
         {
           "name": "_native_git_effect_request",
-          "line": 1594
+          "line": 1609
         },
         {
           "name": "_controller_request",
-          "line": 1669
+          "line": 1684
         },
         {
           "name": "request",
-          "line": 1790
+          "line": 1805
         },
         {
           "name": "_request",
-          "line": 1797
+          "line": 1812
         },
         {
           "name": "_create_in_transaction",
-          "line": 2054
+          "line": 2069
         },
         {
           "name": "_selected_validation_receipts",
-          "line": 2064
+          "line": 2079
         },
         {
           "name": "attach_review",
-          "line": 2101
+          "line": 2116
         },
         {
           "name": "_attach_review_locked",
-          "line": 2116
+          "line": 2131
         },
         {
           "name": "read",
@@ -13184,19 +13184,19 @@
         },
         {
           "name": "read",
-          "line": 1287
+          "line": 1302
         },
         {
           "name": "cancel",
-          "line": 2042
+          "line": 2057
         },
         {
           "name": "inspect",
-          "line": 2122
+          "line": 2137
         },
         {
           "name": "save",
-          "line": 2152
+          "line": 2167
         },
         {
           "name": "pure",
@@ -13212,11 +13212,11 @@
         },
         {
           "name": "reconcile_turn",
-          "line": 1876
+          "line": 1891
         },
         {
           "name": "read",
-          "line": 1972
+          "line": 1987
         },
         {
           "name": "captured_publish",
@@ -13227,12 +13227,16 @@
           "line": 859
         },
         {
+          "name": "cancelled",
+          "line": 985
+        },
+        {
           "name": "admitted_task",
-          "line": 979
+          "line": 993
         },
         {
           "name": "observe",
-          "line": 1000
+          "line": 1015
         }
       ],
       "symbolic_callees": [
@@ -13288,6 +13292,7 @@
         "bool",
         "callable",
         "callback",
+        "cancelled",
         "canonical_json_bytes",
         "canonical_sha256",
         "capture.close",
@@ -13350,6 +13355,8 @@
         "mapping.items",
         "max",
         "min",
+        "mission_capabilities.checked_adapter_binding",
+        "mission_capabilities.require_current_adapter_binding",
         "nullcontext",
         "operation.get",
         "os.close",
@@ -13516,8 +13523,8 @@
         "worker.review",
         "zip"
       ],
-      "call_site_count": 988,
-      "call_sites_sha256": "acbccc43166ee224b5d63e00e48a6c030a23d13c5b48a1f4c86c921455c88bde"
+      "call_site_count": 992,
+      "call_sites_sha256": "77fc33f46fbbb00f9c45339490de9b53cce92198f2f663326988e3266b5a8c24"
     },
     "tests/test_hybrid_patchset.py": {
       "path": "tests/test_hybrid_patchset.py",

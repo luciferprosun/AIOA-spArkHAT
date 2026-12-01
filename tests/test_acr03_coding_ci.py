@@ -60,7 +60,7 @@ class CodingCITests(unittest.TestCase):
         self.assertEqual(receipt["scope"], "TEST")
         self.assertEqual(receipt["authority"], "NONE")
         self.assertFalse(receipt["acceptance_granted"])
-        with patch.object(self.tasks.cpl.service, "plan_coding", return_value={}) as preview:
+        with patch.object(self.tasks.cpl.service, "plan_coding", return_value={"plan_hash": "1" * 64}) as preview:
             self.fixture.case.plan()
         context = json.loads(preview.call_args.args[1]["evidence"])
         self.assertEqual(context["github_ci_advisory"]["status"], "FAIL")

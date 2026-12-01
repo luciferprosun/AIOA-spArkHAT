@@ -71,6 +71,8 @@ _APPROVED_STAGES = {
 }
 _ADAPTER_BY_STAGE = {
     "REPOSITORY_INSPECTION": mission_capabilities.GITHUB_REPOSITORY_ADAPTER,
+    "CODING": mission_capabilities.CODING_WORKER_ADAPTER,
+    "CPL_REVIEW": mission_capabilities.OPENROUTER_ADAPTER,
     "PUBLICATION_APPROVAL": mission_capabilities.GITHUB_PUBLICATION_ADAPTER,
     "PUBLICATION": mission_capabilities.GITHUB_PUBLICATION_ADAPTER,
     "CI_OBSERVATION": mission_capabilities.GITHUB_CI_ADAPTER,
@@ -291,7 +293,9 @@ class CoreCodingMission:
 
     def require_start(self, tx, mission_id, task_id):
         proposal, _, task_row, _, task = self._load(tx, mission_id)
-        self.require_stage(tx, mission_id, "REPOSITORY_INSPECTION")
+        view = self.require_stage(tx, mission_id, "REPOSITORY_INSPECTION")
+        require(self._action(proposal, "CODING").to_dict() in view["plan"]["actions"],
+                "GITHUB_ADAPTER_AUTHORIZATION_STALE")
         inspection, proof = self._record(tx, INSPECTION_SCHEMA, mission_id)
         require(task_id == task.task_id and proof["task_digest"] == task.digest
                 and all(proof[key] == value for key, value in self.registration.to_dict().items()),

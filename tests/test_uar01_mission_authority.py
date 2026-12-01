@@ -11,7 +11,7 @@ from runtime.mission.mission_authority import MissionStageAction
 
 
 def revised_catalog(adapter_id):
-    catalog = dict(mission_capabilities._GITHUB_MANIFESTS)
+    catalog = dict(mission_capabilities._ADAPTER_MANIFESTS)
     manifest = json.loads(catalog[adapter_id])
     manifest["audit"].append("DOCUMENT_REVISION_TEST")
     manifest["manifest_sha256"] = canonical_sha256(manifest, exclude_fields=("manifest_sha256",))
@@ -28,7 +28,7 @@ class MissionAdapterAuthorityTests(unittest.TestCase):
     def test_owner_rejects_plan_prepared_for_old_manifest(self):
         self.flow.intake()
         plan = self.flow.act("plan")["plan"]
-        with patch.object(mission_capabilities, "_GITHUB_MANIFESTS",
+        with patch.object(mission_capabilities, "_ADAPTER_MANIFESTS",
                           revised_catalog(mission_capabilities.GITHUB_PUBLICATION_ADAPTER)):
             with self.assertRaisesRegex(ValueError, "GITHUB_ADAPTER_AUTHORIZATION_STALE"):
                 self.flow.act("authorize", reviewed_digest=plan["digest"])
@@ -40,7 +40,7 @@ class MissionAdapterAuthorityTests(unittest.TestCase):
         self.flow.intake()
         plan = self.flow.act("plan")["plan"]
         self.flow.act("authorize", reviewed_digest=plan["digest"])
-        with (patch.object(mission_capabilities, "_GITHUB_MANIFESTS",
+        with (patch.object(mission_capabilities, "_ADAPTER_MANIFESTS",
                            revised_catalog(mission_capabilities.GITHUB_REPOSITORY_ADAPTER)),
               patch.object(self.flow.tasks.capsules, "source_probe") as probe):
             with self.assertRaisesRegex(ValueError, "GITHUB_ADAPTER_AUTHORIZATION_STALE"):

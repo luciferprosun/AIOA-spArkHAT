@@ -8,6 +8,12 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
 from runtime.memory_patch.contracts.serialization import canonical_json_bytes, canonical_sha256, sha256_hex
+from runtime.memory_patch.persistence.ports import LocalCoreRecordFactory
+from runtime.mission.adapter_execution_declarations import EXECUTION_DECLARATIONS
+from runtime.mission.adapter_platform_declarations import (
+    MEMORY_HAT_ADAPTER, NATIVE_ADAPTER, PLATFORM_DECLARATIONS, SQLITE_ADAPTER,
+)
+from runtime.mission.adapter_provider_declarations import OPENROUTER_ADAPTER, PROVIDER_DECLARATIONS
 from runtime.mission.git_publish import ARTIFACT_FIXTURE_REPOSITORY, ARTIFACT_FIXTURE_REPOSITORY_ID
 from runtime.mission.mission_intake import MISSION_MODEL_ID, MISSION_PROVIDER_ID
 from runtime.mission.patchset import _stamp
@@ -15,39 +21,59 @@ from runtime.mission.warrant import WarrantError, require
 from runtime.mobile_gateway.wire import RESPONSE_LIMIT, MobileError, canonical, strict_json
 
 READINESS_STATES = (
-    "IMPLEMENTED", "OFFLINE_VERIFIED", "LIVE_VERIFIED", "HELD", "BLOCKED", "NOT_QUALIFIED",
+    "DECLARED", "IMPLEMENTED", "OFFLINE_VERIFIED", "LIVE_VERIFIED", "DISABLED", "HELD", "BLOCKED", "NOT_QUALIFIED",
 )
 
 GITHUB_REPOSITORY_ADAPTER = "acr.repository-inspection"
 GITHUB_PUBLICATION_ADAPTER = "acr.github-publication"
 GITHUB_COLLABORATION_ADAPTER = "acr.github-collaboration"
 GITHUB_CI_ADAPTER = "acr.github-ci"
-_CATALOG_SCHEMA = "aioa.acr-github-adapter-manifests.v1"
+CODING_WORKER_ADAPTER = "acr.coding-worker"
+_GITHUB_ADAPTER_IDS = (GITHUB_REPOSITORY_ADAPTER, GITHUB_PUBLICATION_ADAPTER,
+                      GITHUB_COLLABORATION_ADAPTER, GITHUB_CI_ADAPTER)
+_GITHUB_CATALOG_SCHEMA = "aioa.acr-github-adapter-manifests.v1"
+_CATALOG_SCHEMA = "aioa.adapter-manifests.v1"
 _MANIFEST_SCHEMA = "aioa.acr-github-adapter-manifest.v1"
 _SOURCE_ROOT = Path(__file__).resolve().parents[2]
 _SOURCE_FILE_LIMIT = 1024 * 1024
 _GITHUB_DESTINATION = ("https://api.github.com:443",)
 _FIXTURE_REPOSITORY = {"id": ARTIFACT_FIXTURE_REPOSITORY_ID, "slug": ARTIFACT_FIXTURE_REPOSITORY}
+_UAR01_CHECKPOINT = "f477c8b78ec1aef61bc28b24377964ac1930b083"
 
 
 def _declare(adapter_id, implementation_sha256, source_files, **contracts):
+    legacy = adapter_id in _GITHUB_ADAPTER_IDS
     manifest = {
-        "schema": _MANIFEST_SCHEMA, "adapter_id": adapter_id, "adapter_version": 1,
+        "schema": _MANIFEST_SCHEMA if legacy else "aioa.adapter-manifest.v1",
+        "adapter_id": adapter_id, "adapter_version": 1,
         "implementation_sha256": implementation_sha256, "source_files": source_files,
         "scope": "TEST", "production": "DISABLED", "authority": "NONE",
         "provenance": {"repository": "luciferprosun/AIOA-spArkHAT",
-                       "contract_origin": "12ceb5a757a3b52f06323dccbd841750d641f75f",
-                       "baseline_commit": "3ce00dd437e87f32215f477f18f9d7ae0855d25e"},
+                       "contract_origin": "12ceb5a757a3b52f06323dccbd841750d641f75f" if legacy else _UAR01_CHECKPOINT,
+                       "baseline_commit": "3ce00dd437e87f32215f477f18f9d7ae0855d25e" if legacy else _UAR01_CHECKPOINT},
         **contracts,
     }
     return canonical_json_bytes({**manifest, "manifest_sha256": canonical_sha256(manifest)})
 
 
+def _catalog(declarations):
+    adapters = {}
+    capabilities = set()
+    for raw in declarations:
+        row = json.loads(raw)
+        adapter_id = row["adapter_id"]
+        require(adapter_id not in adapters and capabilities.isdisjoint(row["capabilities"]), "GITHUB_ADAPTER_DUPLICATE")
+        require(row["authority"] == "NONE", "GITHUB_ADAPTER_MANIFEST_SCHEMA")
+        adapters[adapter_id] = raw
+        capabilities.update(row["capabilities"])
+    return MappingProxyType(adapters)
+
+
 # These declarations describe the existing Core routes. All route and schema names
 # are descriptive identifiers. The Core's registered handlers own execution.
-_GITHUB_MANIFESTS = MappingProxyType({
-    GITHUB_REPOSITORY_ADAPTER: _declare(
-        GITHUB_REPOSITORY_ADAPTER, "4ac44d48446a7c6fb196f2cb24ec1a3675ff3bacb880367699e69a2e4025c4c0",
+_ADAPTER_MANIFESTS = _catalog((
+    _declare(
+        GITHUB_REPOSITORY_ADAPTER, "d8d73f25f0f5286de32d7782ae2a2e269d122b318c12ab61afa9902e745167fc",
         ("runtime/mission/coding_mission.py", "runtime/mission/git_publish.py",
          "runtime/mission/mission_authority.py", "runtime/mission/mission_intake.py", "runtime/mission/patchset.py"),
         capabilities={"repository_inspection": "inspect_enrolled_export"},
@@ -61,8 +87,8 @@ _GITHUB_MANIFESTS = MappingProxyType({
         evidence=("EXACT_MISSION_STAGE", "EXACT_SOURCE_EXPORT"),
         redaction=("PUBLIC_SOURCE_TEXT_ONLY",), audit=("SIGNED_SOURCE_INSPECTION",),
     ),
-    GITHUB_PUBLICATION_ADAPTER: _declare(
-        GITHUB_PUBLICATION_ADAPTER, "7c528c09e762b0e9d317b6c6587b030260b06313a7c6b6ec1637da4c166b99ea",
+    _declare(
+        GITHUB_PUBLICATION_ADAPTER, "6c58539b586342aa8baf38c05fc49d57f8ad5cdf82c1478dc455ac8c4e7ed164",
         ("runtime/mcp_bridge/github_remote.py", "runtime/meta_hackathon/github_write.py",
          "runtime/mission/coding_mission.py", "runtime/mission/coding_publication.py", "runtime/mission/git_publish.py",
          "runtime/service_guard/service.py"),
@@ -82,8 +108,8 @@ _GITHUB_MANIFESTS = MappingProxyType({
         redaction=("REVIEWED_PUBLIC_CONTENT", "NO_CREDENTIAL_IN_RECEIPT"),
         audit=("SIGNED_APPROVAL", "ONE_ARTIFACT_PLAN", "DURABLE_STEP_MARKERS", "SIGNED_EFFECT_RECEIPT"),
     ),
-    GITHUB_COLLABORATION_ADAPTER: _declare(
-        GITHUB_COLLABORATION_ADAPTER, "f9819b863ec83fa3891080b1a39a19daea056a1c7cf088f82e59d8611c8053e4",
+    _declare(
+        GITHUB_COLLABORATION_ADAPTER, "23a83b120fc5f1e0c7bd78d89728bd03849dbda6d5f3f7556f3590d9d3ebb238",
         ("runtime/mcp_bridge/github_collaboration.py", "runtime/mcp_bridge/github_remote.py",
          "runtime/mission/coding_collaboration.py", "runtime/mission/coding_mission.py",
          "runtime/mission/github_collaboration.py"),
@@ -107,8 +133,8 @@ _GITHUB_MANIFESTS = MappingProxyType({
         redaction=("NORMALIZED_PUBLIC_CONTENT", "NO_CREDENTIAL_IN_RECEIPT"),
         audit=("SIGNED_APPROVAL", "DURABLE_ATTEMPT_AND_ACK", "SIGNED_EFFECT_RECEIPT"),
     ),
-    GITHUB_CI_ADAPTER: _declare(
-        GITHUB_CI_ADAPTER, "1bf5ce8459f3407b523bfff44003faac9d64adbf8b8002b06eea4d7a075bba94",
+    _declare(
+        GITHUB_CI_ADAPTER, "792aaf3f1b5fe01dda9d03f49a573ef7ece2ff70cbde67c4a193833a3ec67f79",
         ("runtime/mcp_bridge/github_ci.py", "runtime/mcp_bridge/github_remote.py",
          "runtime/mission/coding_ci.py", "runtime/mission/coding_mission.py"),
         capabilities={"github_ci": "observe_exact_head"},
@@ -123,7 +149,8 @@ _GITHUB_MANIFESTS = MappingProxyType({
         evidence=("EXACT_REPOSITORY_PR_HEAD_TREE", "EXACT_WORKFLOW_CHECK_AND_ATTEMPT"),
         redaction=("BOUNDED_TYPED_DIAGNOSTICS", "RAW_LOGS_EXCLUDED"), audit=("SIGNED_CI_EVIDENCE",),
     ),
-})
+    *(_declare(**entry) for entry in (*PROVIDER_DECLARATIONS, *EXECUTION_DECLARATIONS, *PLATFORM_DECLARATIONS)),
+))
 
 
 def _read_implementation(root_fd, name):
@@ -160,8 +187,8 @@ def _implementation_sha256(source_files):
 
 
 def _declared(adapter_id, version):
-    require(type(adapter_id) is str and adapter_id in _GITHUB_MANIFESTS, "GITHUB_ADAPTER_UNKNOWN")
-    manifest = json.loads(_GITHUB_MANIFESTS[adapter_id])
+    require(type(adapter_id) is str and adapter_id in _ADAPTER_MANIFESTS, "GITHUB_ADAPTER_UNKNOWN")
+    manifest = json.loads(_ADAPTER_MANIFESTS[adapter_id])
     require(type(version) is int and version == manifest["adapter_version"], "GITHUB_ADAPTER_VERSION_UNKNOWN")
     return manifest
 
@@ -174,14 +201,23 @@ def _check_implementation(manifest):
     require(actual == manifest["implementation_sha256"], "GITHUB_ADAPTER_IMPLEMENTATION_MISMATCH")
 
 
+def _check_manifest(manifest):
+    require(manifest["authority"] == "NONE" and
+            manifest["manifest_sha256"] == canonical_sha256(manifest, exclude_fields=("manifest_sha256",)),
+            "GITHUB_ADAPTER_MANIFEST_MISMATCH")
+    _check_implementation(manifest)
+
+
 def checked_adapter_binding(adapter_id, *, scope, version=1):
     """Read the exact implementation identity used by an existing Core decision."""
     manifest = _declared(adapter_id, version)
     require(type(scope) is str and scope == manifest["scope"] == "TEST" and manifest["production"] == "DISABLED",
             "GITHUB_ADAPTER_DISABLED")
-    require(manifest["manifest_sha256"] == canonical_sha256(manifest, exclude_fields=("manifest_sha256",)),
-            "GITHUB_ADAPTER_MANIFEST_MISMATCH")
-    _check_implementation(manifest)
+    _check_manifest(manifest)
+    return _manifest_identity(manifest)
+
+
+def _manifest_identity(manifest):
     return {key: manifest[key] for key in (
         "adapter_id", "adapter_version", "manifest_sha256", "implementation_sha256",
     )}
@@ -216,7 +252,7 @@ def validate_adapter_manifests(raw):
         catalog = strict_json(raw, limit=RESPONSE_LIMIT)
     except MobileError:
         raise WarrantError("GITHUB_ADAPTER_MANIFEST_SCHEMA") from None
-    require(set(catalog) == {"schema", "adapters"} and catalog["schema"] == _CATALOG_SCHEMA
+    require(set(catalog) == {"schema", "adapters"} and catalog["schema"] in (_CATALOG_SCHEMA, _GITHUB_CATALOG_SCHEMA)
             and type(catalog["adapters"]) is list,
             "GITHUB_ADAPTER_MANIFEST_SCHEMA")
     seen = set()
@@ -226,14 +262,60 @@ def validate_adapter_manifests(raw):
         _declared(adapter_id, candidate.get("adapter_version"))
         require(adapter_id not in seen, "GITHUB_ADAPTER_DUPLICATE")
         seen.add(adapter_id)
-        require(canonical(candidate) == _GITHUB_MANIFESTS[adapter_id], "GITHUB_ADAPTER_MANIFEST_MISMATCH")
-    require(seen == _GITHUB_MANIFESTS.keys(), "GITHUB_ADAPTER_MANIFEST_SCHEMA")
+        require(canonical(candidate) == _ADAPTER_MANIFESTS[adapter_id], "GITHUB_ADAPTER_MANIFEST_MISMATCH")
+    expected = _GITHUB_ADAPTER_IDS if catalog["schema"] == _GITHUB_CATALOG_SCHEMA else _ADAPTER_MANIFESTS
+    require(seen == set(expected), "GITHUB_ADAPTER_MANIFEST_SCHEMA")
     for manifest in catalog["adapters"]:
-        _check_implementation(manifest)
+        _check_manifest(manifest)
     return catalog
 
 
-def project(mission, *, status=None):
+_ACR_FAMILIES = {
+    GITHUB_REPOSITORY_ADAPTER: "EXECUTION", GITHUB_PUBLICATION_ADAPTER: "GITHUB",
+    GITHUB_COLLABORATION_ADAPTER: "GITHUB", GITHUB_CI_ADAPTER: "GITHUB",
+}
+_ACR_PERMISSIONS = {
+    GITHUB_REPOSITORY_ADAPTER: ("CORE_MANAGE", "EXACT_MISSION_SOURCE"),
+    GITHUB_PUBLICATION_ADAPTER: ("CORE_OWNER_APPROVAL", "CORE_COMMIT", "EXACT_GITHUB_WARRANT"),
+    GITHUB_COLLABORATION_ADAPTER: ("CORE_READ", "CORE_OWNER_APPROVAL", "CORE_COMMIT", "EXACT_GITHUB_WARRANT"),
+    GITHUB_CI_ADAPTER: ("CORE_MANAGE", "EXACT_CI_TARGET"),
+}
+
+
+def _descriptor(manifest, bindings):
+    adapter_id = manifest["adapter_id"]
+    family = manifest.get("family", _ACR_FAMILIES.get(adapter_id))
+    scope = bindings.get(adapter_id)
+    code = None
+    try:
+        _check_manifest(manifest)
+    except WarrantError as error:
+        readiness, availability = "BLOCKED", "UNVERIFIED"
+        code = str(error)
+    else:
+        if adapter_id == NATIVE_ADAPTER:
+            readiness, availability = "NOT_QUALIFIED", "DISABLED"
+        elif scope is not None:
+            readiness, availability = "IMPLEMENTED", "BOUND"
+        else:
+            readiness = "HELD" if manifest["production"] == "HELD" else "DECLARED"
+            availability = "HOST_BINDING_NOT_OBSERVED"
+        if scope is None:
+            code = manifest.get("blocking_reason") or "EXACT_HOST_BINDING_NOT_OBSERVED"
+    credentials = manifest["credentials"]
+    return {
+        "family": family, "adapter_id": adapter_id, "version": manifest["adapter_version"],
+        "readiness": readiness, "qualification": "NOT_QUALIFIED", "production": manifest["production"],
+        "availability": {"state": availability, "scope": scope if availability == "BOUND" else None},
+        "required_permissions": {"core": list(manifest.get("required_permissions", _ACR_PERMISSIONS.get(adapter_id, ()))),
+                                 "credential": credentials.get("permissions", {}),
+                                 "credential_by_operation": credentials.get("permissions_by_operation", {})},
+        "blocking_reason": code, "manifest_identity": _manifest_identity(manifest),
+        "capabilities": sorted(manifest["capabilities"]),
+    }
+
+
+def project(mission, *, status=None, controller=None):
     """Expose bound ports and their scope; qualification comes from verified receipts."""
     bound = {} if mission is None else mission.capabilities()
     collaboration = mission is not None and mission.collaboration is not None
@@ -250,8 +332,8 @@ def project(mission, *, status=None):
         GITHUB_COLLABORATION_ADAPTER: (collaboration, "COLLABORATION"),
         GITHUB_CI_ADAPTER: (bound.get("GITHUB_CI"), "MISSION"),
     }
-    manifests = [json.loads(data) for data in _GITHUB_MANIFESTS.values()]
-    for manifest in manifests:
+    github = [json.loads(_ADAPTER_MANIFESTS[adapter_id]) for adapter_id in _GITHUB_ADAPTER_IDS]
+    for manifest in github:
         capabilities.update(dict.fromkeys(manifest["capabilities"], adapter_bindings[manifest["adapter_id"]]))
     readiness = {name: {"readiness": "IMPLEMENTED" if enabled else "BLOCKED",
                         "scope": "TEST" if enabled else "NONE", "interface": interface}
@@ -270,7 +352,20 @@ def project(mission, *, status=None):
         "acceptance_granted": False,
     }
     if status is None:
-        result["github_adapter_manifests"] = {"schema": _CATALOG_SCHEMA, "adapters": manifests}
+        visible_bindings = {adapter_id: "TEST" for adapter_id, (enabled, _) in adapter_bindings.items() if enabled}
+        if bound.get("CODING"):
+            visible_bindings[CODING_WORKER_ADAPTER] = "TEST"
+        if bound.get("CPL_REVIEW"):
+            visible_bindings[OPENROUTER_ADAPTER] = "TEST"
+        if mission is not None:
+            visible_bindings[MEMORY_HAT_ADAPTER] = "TEST"
+            controller = mission.tasks
+        if controller is not None and type(controller.journal.ledger.runner._factory) is LocalCoreRecordFactory:
+            visible_bindings[SQLITE_ADAPTER] = "LOCAL_CORE"
+        manifests = [json.loads(data) for data in _ADAPTER_MANIFESTS.values()]
+        result["github_adapter_manifests"] = {"schema": _GITHUB_CATALOG_SCHEMA, "adapters": github}
+        result["adapter_manifests"] = {"schema": _CATALOG_SCHEMA, "adapters": manifests}
+        result["adapters"] = [_descriptor(manifest, visible_bindings) for manifest in manifests]
     return result
 
 

@@ -270,7 +270,7 @@ class ProviderManager:
                 "configured": self.fixture_base_url is not None or self._provider_is_available(provider),
                 "fallback": False, "retry": False}
 
-    def generate_exact(self, request, cancel, deadline, *, fixture_dispatch=None):
+    def generate_exact(self, request, cancel, deadline, *, fixture_dispatch=None, expected_fixture_base_url=None):
         """CPL policy on the same manager; never mutates current_model."""
         self._reject_legacy_coding()
         from .exact import ExactCallError
@@ -278,7 +278,15 @@ class ProviderManager:
         request.validate()
         if not any(p.name == request.provider_connection_id and p.enabled for p in self.provider_chain):
             raise ExactCallError("PROVIDER_DISABLED")
-        fixture = self.fixture_base_url is not None
+        fixture_base_url = self.fixture_base_url
+        fixture = fixture_base_url is not None
+        if expected_fixture_base_url is not None and (
+            fixture_dispatch is None
+            or type(expected_fixture_base_url) is not str
+            or type(fixture_base_url) is not str
+            or fixture_base_url != expected_fixture_base_url
+        ):
+            raise ExactCallError("CPL_CODING_FIXTURE_DESTINATION_CHANGED")
         if (request.transport_scope == "TEST") != fixture:
             raise ExactCallError("TRANSPORT_SCOPE_MISMATCH")
         provider = request.provider_connection_id
@@ -291,7 +299,7 @@ class ProviderManager:
                 provider="openrouter",
                 model=request.requested_model,
                 api_key=LOCAL_FIXTURE_AUTH_MARKER,
-                base_url=self.fixture_base_url,
+                base_url=fixture_base_url,
             )
         elif provider == "nebius":
             key = read_nebius_api_key()

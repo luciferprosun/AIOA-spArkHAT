@@ -25,7 +25,7 @@ class AdapterIntegrityTests(unittest.TestCase):
 
     def test_source_pins_deny_an_ancestor_symlink_and_a_nonregular_file(self):
         adapter = catalog.GITHUB_REPOSITORY_ADAPTER
-        manifest = json.loads(catalog._GITHUB_MANIFESTS[adapter])
+        manifest = json.loads(catalog._ADAPTER_MANIFESTS[adapter])
         with tempfile.TemporaryDirectory() as home:
             root = Path(home) / "package"
             root.mkdir()
@@ -45,7 +45,7 @@ class AdapterIntegrityTests(unittest.TestCase):
         self.addCleanup(case.doCleanups)
         case.setUp()
         identifier = catalog.GITHUB_CI_ADAPTER
-        rows = dict(catalog._GITHUB_MANIFESTS)
+        rows = dict(catalog._ADAPTER_MANIFESTS)
         updated = json.loads(rows[identifier])
         updated["audit"].append("TEST_MANIFEST_REVISION")
         updated["manifest_sha256"] = canonical_sha256(updated, exclude_fields=("manifest_sha256",))
@@ -59,14 +59,14 @@ class AdapterIntegrityTests(unittest.TestCase):
         def observe(_target, _checks, get):
             path = "/repos/" + target.repository
             get(path)
-            with patch.object(catalog, "_GITHUB_MANIFESTS", rows):
+            with patch.object(catalog, "_ADAPTER_MANIFESTS", rows):
                 get(path)
 
         with (patch("runtime.mission.coding_ci.observe_github_ci", side_effect=observe),
               self.assertRaisesRegex(ValueError, "GITHUB_ADAPTER_AUTHORIZATION_STALE")):
             case.request("observe_github_ci", Capability.MANAGE)
         transport.assert_called_once()
-        with patch.object(catalog, "_GITHUB_MANIFESTS", rows):
+        with patch.object(catalog, "_ADAPTER_MANIFESTS", rows):
             self.assertEqual(case.request("get_github_ci", Capability.READ), previous)
 
 

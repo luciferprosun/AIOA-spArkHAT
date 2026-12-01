@@ -46,8 +46,9 @@ class GitHubAdapterEffectTests(unittest.TestCase):
         revised["audit"].append("REVIEWED_AUDIT_REVISION")
         revised["manifest_sha256"] = canonical_sha256(revised)
         self.assertNotEqual(approved_digest, revised["manifest_sha256"])
-        builtins = {name: canonical_json_bytes(manifest) for name, manifest in manifests.items()}
-        with patch.object(mission_capabilities, "_GITHUB_MANIFESTS", builtins):
+        builtins = dict(mission_capabilities._ADAPTER_MANIFESTS)
+        builtins[adapter_id] = canonical_json_bytes(revised)
+        with patch.object(mission_capabilities, "_ADAPTER_MANIFESTS", builtins):
             self.assertEqual(catalog, mission_capabilities.validate_adapter_manifests(canonical_json_bytes(catalog)))
             yield
 
