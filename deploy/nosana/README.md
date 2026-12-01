@@ -6,7 +6,7 @@ This branch qualifies the existing bounded offline Core and a separate status-on
 
 Run `bash deploy/nosana/qualify-image.sh /absolute/path/to/new-evidence-dir SOURCE_SHA SOURCE_TREE` from the exact clean worktree. The GitHub Actions workflow runs on an authorized release branch push. The Git archive digest and individual inputs are bound to OCI labels and the release manifest. The same frozen archive supplies the evidence verifier and smoke scripts. The SBOM and unsigned BuildKit provenance identify the actual amd64 manifest as their subject.
 
-The smoke runs the OCI default command by its verified image config ID as UID/GID 10001, with network disabled, a read-only root filesystem, a private state volume and no published ports. It observes bounded Core readiness and route denials, sends SIGINT with Docker STOP, records exit status, restarts on the same volume, observes the same lease inode being held again and stops cleanly a second time. The release manifest requires the resulting smoke receipt and captures its digest.
+The smoke runs the OCI default command from the verified OCI index and selected amd64 manifest as UID/GID 10001, with network disabled, a read-only root filesystem, a private state volume and no published ports. It observes bounded Core readiness and route denials, sends SIGINT with Docker STOP, records exit status, restarts on the same volume, observes the same lease inode being held again and stops cleanly a second time. The release manifest requires the resulting smoke receipt and captures its digest.
 
 ## Closed ingress and staging
 

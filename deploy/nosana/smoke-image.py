@@ -19,7 +19,9 @@ def require(condition, reason):
 def observe(container, expected):
     info, = json.loads(docker("inspect", container))
     state = info["State"]
-    require(info["Image"] == expected["config_digest"], "Container image differs from OCI config")
+    require(info["Image"] == expected["oci_export_digest"]
+            and info["ImageManifestDescriptor"]["Digest"] == expected["platform_manifest_digest"],
+            "Container index or selected image manifest differs from the verified OCI archive")
     require(info["Config"]["Cmd"] == expected["command"] and not info["Config"]["Entrypoint"]
             and [info["Path"], *info["Args"]] == expected["command"],
             "Container did not run the default command")
@@ -59,13 +61,13 @@ def stop(container, expected):
 def qualify(root):
     expected = json.loads((root / "oci-identity.json").read_text())
     docker("load", "-i", str(root / "aioa-qualification.oci.tar"), timeout=180)
-    image = expected["config_digest"]
-    config, = json.loads(docker("image", "inspect", image))
-    require(config["Id"] == image and config["Config"]["User"] == "10001:10001",
+    image = "aioa-nosana-qualification:" + expected["source_sha"]
+    config, = json.loads(docker("image", "inspect", "--platform", "linux/amd64", image))
+    require(config["Id"] == expected["oci_export_digest"] and config["Config"]["User"] == "10001:10001",
             "Loaded image identity mismatch")
     volume = docker("volume", "create", "aioa-nosana-evidence-" + uuid4().hex)
     container = None
-    isolation = ("--network", "none", "--read-only", "--cap-drop", "ALL",
+    isolation = ("--pull", "never", "--platform", "linux/amd64", "--network", "none", "--read-only", "--cap-drop", "ALL",
                  "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:uid=10001,gid=10001,mode=0700")
     try:
         container = docker("run", "-d", *isolation,
