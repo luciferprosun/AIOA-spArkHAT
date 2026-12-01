@@ -22,6 +22,6 @@ RUN python -m pip install --no-index --find-links /wheels --require-hashes -r re
     && python -m pip check \
     && rm -rf /wheels \
     && install -d -m 0700 -o 10001 -g 10001 /opt/aioa/state
-COPY --chmod=0444 deploy/nosana/qualification-profile.json /opt/aioa/qualification-profile.json
+COPY --chown=10001:10001 --chmod=0444 deploy/nosana/qualification-profile.json /opt/aioa/qualification-profile.json
 USER 10001:10001
 CMD ["aioa-sparkhat-web", "--bounded-core-offline", "/opt/aioa/qualification-profile.json", "--state-dir", "/opt/aioa/state", "--host", "127.0.0.1", "--port", "4317"]
