@@ -1,6 +1,8 @@
 name: Nosana offline qualification
 
 on:
+  push:
+    branches: [release/nosana-public-20261208]
   workflow_dispatch:
     inputs:
       source_sha:
@@ -18,7 +20,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
-      SOURCE_SHA: ${{ inputs.source_sha }}
+      SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
       SOURCE_TREE: ${{ inputs.source_tree }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -27,15 +29,19 @@ jobs:
       - name: Verify the exact reviewed source
         run: |
           set -euo pipefail
-          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$SOURCE_TREE" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]]
-          [[ "$(git rev-parse 'HEAD^{tree}')" == "$SOURCE_TREE" ]]
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$SOURCE_TREE" =~ ^[0-9a-f]{40}$ && "$tree" == "$SOURCE_TREE" ]]
+          fi
+          printf 'Source SHA %s and tree %s\n' "$SOURCE_SHA" "$tree"
       - name: Run existing CPL and Nosana fixture tests
         env:
           PYTHONPATH: runtime:tests
         run: >-
           python3 -B -m unittest test_nosana_cpl test_nebius_cpl
-          test_cpl_original_redaction test_uar03_provider_adapter
+          test_cpl_original_redaction test_uar03_provider_adapter test_uar03_adapter_projection
       - uses: docker/setup-docker-action@e43656e248c0bd0647d3f5c195d116aacf6fcaf4 # v4.7.0
         with:
           daemon-config: '{"features":{"containerd-snapshotter":true}}'

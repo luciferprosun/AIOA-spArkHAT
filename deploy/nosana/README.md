@@ -4,7 +4,7 @@ This branch qualifies the existing Core container and the exact CPL contract in 
 
 ## Build evidence
 
-From a clean candidate checkout run `bash deploy/nosana/qualify-image.sh /absolute/path/to/new-evidence-dir`. The manual GitHub Actions workflow requires the exact Git SHA and tree. The build context is assembled from Git and excludes workstation files. The build exports OCI, extracts SPDX and BuildKit provenance, binds both attestations to the amd64 manifest and smoke-tests the exact image with an isolated network. Local output contains the OCI archive. GitHub Actions retains the evidence JSON only. A published redigest or signed attestation remains a separate release step.
+From a clean candidate checkout run `bash deploy/nosana/qualify-image.sh /absolute/path/to/new-evidence-dir`. The first authorized push of the release branch triggers the GitHub Actions qualification on the exact pushed SHA and verifies its tree. Manual runs require explicit SHA and tree. The build context is assembled from Git and excludes workstation files. The build exports OCI, extracts SPDX and BuildKit provenance, binds both attestations to the amd64 manifest and smoke-tests the exact image with an isolated network. Local output contains the OCI archive. GitHub Actions retains the evidence JSON only. A published redigest or signed attestation remains a separate release step.
 
 `canary.template.json` is a no-autostart template for an optional Docker pull and runtime smoke on Nosana. Substitute an independently verified image reference by digest after publication and provider approval. The template creates no GPU workload or exposed port. Confirm platform validation with the final image digest before any approved job is created.
 

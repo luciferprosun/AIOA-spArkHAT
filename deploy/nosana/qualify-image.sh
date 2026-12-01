@@ -41,13 +41,31 @@ args=(--platform linux/amd64 --file "$context/deploy/nosana/Dockerfile"
     --output "type=oci,dest=$output/aioa-qualification.oci.tar" "$context"
 # Import the exact OCI bytes for the runtime smoke. The Docker exporter may
 # discard attestations, so verify and retain them in the original OCI archive.
-container_image=$(docker load -i "$output/aioa-qualification.oci.tar" | awk -F ': ' '/^Loaded image( ID)?: / {print $2; exit}')
-test -n "$container_image"
+docker load -i "$output/aioa-qualification.oci.tar"
+container_image="aioa-nosana-qualification:$source_sha"
+image_revision=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$container_image")
+test "$image_revision" = "$source_sha"
 container=$(docker run --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
     --tmpfs /opt/aioa/state:uid=10001,gid=10001,mode=0700 \
     --tmpfs /tmp:uid=10001,gid=10001,mode=0700 -d "$container_image")
 for attempt in $(seq 1 30); do
-    if docker exec "$container" python -c 'import json,urllib.request; p="http://127.0.0.1:4317/api/bounded/status"; r=urllib.request.urlopen(p,timeout=1); assert r.status==200; assert isinstance(json.load(r),dict)' >/dev/null 2>&1; then
+    if docker exec -i "$container" python - >/dev/null 2>&1 <<'PYTHON'
+import json
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+base = 'http://127.0.0.1:4317'
+with urlopen(base + '/api/bounded/status', timeout=2) as response:
+    status = json.load(response)
+    assert response.status == 200 and status['core'] == 'BOUND_OFFLINE_FIXTURE'
+    assert status['effect_authority'] == 'NONE' and status['live_verified'] is False
+try:
+    with urlopen(Request(base + '/api/chat', data=b'{}', method='POST'), timeout=2):
+        raise SystemExit('Chat route unexpectedly enabled')
+except HTTPError as error:
+    assert error.code == 403
+PYTHON
+    then
         printf '%s\n' 'Bounded offline Core endpoint passed with network none.'
         break
     fi
