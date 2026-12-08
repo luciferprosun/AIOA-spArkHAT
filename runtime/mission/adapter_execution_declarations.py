@@ -72,7 +72,8 @@ EXECUTION_DECLARATIONS = (
     },
     {
         "adapter_id": CHROMIUM_READ_ADAPTER,
-        "implementation_sha256": "a9341b416cd5669c32b5b43eea51f37a31244943212b1ee088dfda14b4855be8",
+        "implementation_sha256": "9837545fdac5ef1b539a7b22aaf70ef8104abb16df95fba8f0dc9756c015af90",
+        "version": 2,
         "source_files": (
             "runtime/core_admission.py",
             "runtime/mission/question.py",
@@ -112,7 +113,8 @@ EXECUTION_DECLARATIONS = (
     },
     {
         "adapter_id": PYTHON_MISSION_ADAPTER,
-        "implementation_sha256": "ea4e5d8bb8e0d3a23cd418921a54e5c543b6f49b5604b3520ec076e8f6e43e7e",
+        "implementation_sha256": "a7071bcd89b2335acf02b9d939121f481ef67190e5a3a6b59e848f6a46bd93b2",
+        "version": 2,
         "source_files": (
             "runtime/core_admission.py", "runtime/mission/read_agent.py", "runtime/mission/rapid_coding.py",
             "runtime/mission/coding_local_git.py", "runtime/mission/coding_tasks.py", "runtime/mission/repair.py",
@@ -141,7 +143,8 @@ EXECUTION_DECLARATIONS = (
     },
     {
         "adapter_id": "mcp.core-mission-read",
-        "implementation_sha256": "3d656b43f6656d2dc415c81635ffec8ea2c982f2780f88a93c1a7658a8f48733",
+        "implementation_sha256": "8b935bfddb078aa244f320277b79249320302d8272d40e2f96110a61ad1005a5",
+        "version": 2,
         "source_files": (
             "runtime/mcp_bridge/adapter.py",
             "runtime/mcp_bridge/contracts.py",
@@ -202,7 +205,8 @@ EXECUTION_DECLARATIONS = (
     },
     {
         "adapter_id": FIXED_PROCESS_ADAPTER,
-        "implementation_sha256": "196bc9238c114bea2aa712183a758e867719663ee8ecd8b13fa9abd84ec2ec42",
+        "implementation_sha256": "4cd33c93b372ee27d668e8e0646dbb4a7fe24f2bf1c347090b55aff15c8e3fe3",
+        "version": 2,
         "source_files": (
             "runtime/meta_hackathon/agent_operations.py",
             "runtime/meta_hackathon/web_agent.py",
@@ -243,7 +247,8 @@ EXECUTION_DECLARATIONS = (
     },
     {
         "adapter_id": "acr.coding-worker",
-        "implementation_sha256": "cfd4bb5d20616bd72eec0e1fb2688332b9c50121e759484ea8a28c370347d1a9",
+        "implementation_sha256": "9fe8a3213319a6d17cf0ad138325d06d98711d5bb2466093c53209915f616457",
+        "version": 2,
         "source_files": (
             "runtime/mission/coding_local_git.py",
             "runtime/mission/coding_mission.py",

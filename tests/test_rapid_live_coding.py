@@ -15,7 +15,7 @@ from nz11_kernel_acceptance import fixture_core
 import test_nz11_general_recipe as source_fixture
 from test_rapid_coding import bound_workspace
 
-from critical_loop.live_budget import LiveMissionBudget, MODEL
+from critical_loop.live_budget import LiveMissionBudget, MODEL, credential_binding
 from critical_loop.review import canonical_sha256
 from providers.exact import ExactCallError
 from runtime.core_admission import Capability, OwnerScope
@@ -156,7 +156,7 @@ class RapidLiveCodingTests(unittest.TestCase):
         source_digest = source_sha256({'source': source, 'task': self.task.digest, 'profile': profile.digest})
         now = datetime.now(timezone.utc)
         self.budget = LiveMissionBudget(owner_evidence_sha256=_sha(b'Synthetic owner evidence'),
-                                       credential_sha256=_sha(_FIXTURE_KEY.encode()), max_turns=2,
+                                       credential_binding=credential_binding(_FIXTURE_KEY, _sha(b'Synthetic owner evidence')), max_turns=2,
                                        reviewed_utc=(now - timedelta(minutes=5)).isoformat(),
                                        expires_utc=(now + timedelta(minutes=5)).isoformat())
         self.enrollment = LivePythonEnrollment(task_sha256=self.task.digest, workspace_sha256=source_digest,
@@ -218,7 +218,7 @@ class RapidLiveCodingTests(unittest.TestCase):
                 with self.subTest(code=code), self.assertRaisesRegex(ExactCallError, code):
                     self.open(**options)
             credentials.assert_not_called()
-        wrong_key = replace(self.budget, credential_sha256='1' * 64)
+        wrong_key = replace(self.budget, credential_binding='pbkdf2-sha256-v1:' + '1' * 64)
         with self.assertRaisesRegex(ExactCallError, 'LIVE_MISSION_EXACT_PROVIDER_REQUIRED'):
             self.open(live_coding=replace(self.enrollment, budget=wrong_key))
         self.connections.assert_not_called()

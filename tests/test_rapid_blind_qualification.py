@@ -155,7 +155,7 @@ class BlindEvidenceTests(unittest.TestCase):
             from dataclasses import replace
 
             now = datetime.now(timezone.utc)
-            enrollment = LiveMissionBudget(owner_evidence_sha256="b" * 64, credential_sha256="c" * 64,
+            enrollment = LiveMissionBudget(owner_evidence_sha256="b" * 64, credential_binding="pbkdf2-sha256-v1:" + "c" * 64,
                                            reviewed_utc=now.isoformat(),
                                            expires_utc=(now + timedelta(minutes=5)).isoformat(), max_turns=2)
             limits = (replace(QUESTION_LIMITS, draft_tokens=1024, revision_tokens=1024, input_tokens=32768)

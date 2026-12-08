@@ -68,7 +68,7 @@ class GitHubAdapterManifestTests(unittest.TestCase):
                 self.assertEqual(set(row), ROW_FIELDS)
                 self.assertEqual(row["schema"], "aioa.acr-github-adapter-manifest.v1")
                 self.assertIs(type(row["adapter_version"]), int)
-                self.assertEqual(row["adapter_version"], 1)
+                self.assertEqual(row["adapter_version"], 2)
                 self.assertEqual((row["scope"], row["production"], row["authority"]),
                                  ("TEST", "DISABLED", "NONE"))
                 transport = "LOCAL_EXPORT" if identity == manifests.GITHUB_REPOSITORY_ADAPTER else "OFFLINE_FIXTURE"
@@ -78,7 +78,7 @@ class GitHubAdapterManifestTests(unittest.TestCase):
                 self.assertRegex(row["implementation_sha256"], r"\A[0-9a-f]{64}\Z")
                 digest = row["manifest_sha256"]
                 self.assertEqual(digest, manifest_digest(row))
-                self.assertEqual(manifests.require_adapter(identity, scope="TEST", version=1), digest)
+                self.assertEqual(manifests.require_adapter(identity, scope="TEST", version=2), digest)
                 manifests.require_current_adapter(identity, digest, scope="TEST")
         self.assertTrue(set().union(*expected.values()) <= set(self.projection["capabilities"]))
 
@@ -132,10 +132,13 @@ class GitHubAdapterManifestTests(unittest.TestCase):
 
     def test_denies_unknown_identity_version_live_scope_and_stale_approval(self):
         identity = manifests.GITHUB_PUBLICATION_ADAPTER
+        current = manifests.checked_adapter_binding(identity, scope="TEST")
+        with self.assertRaisesRegex(WarrantError, "GITHUB_ADAPTER_AUTHORIZATION_STALE"):
+            manifests.require_current_adapter_binding(identity, {**current, "adapter_version": 1}, scope="TEST")
         for unknown in ("unregistered.adapter", "provider.openai"):
             with self.subTest(adapter=unknown), self.assertRaisesRegex(WarrantError, "GITHUB_ADAPTER_UNKNOWN"):
                 manifests.require_adapter(unknown, scope="TEST")
-        for version in (0, 2, True, "1"):
+        for version in (0, 1, 3, True, "2", None):
             with self.subTest(version=version), self.assertRaisesRegex(WarrantError, "GITHUB_ADAPTER_VERSION_UNKNOWN"):
                 manifests.require_adapter(identity, scope="TEST", version=version)
         with self.assertRaisesRegex(WarrantError, "GITHUB_ADAPTER_DISABLED"):

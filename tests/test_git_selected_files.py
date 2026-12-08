@@ -101,7 +101,7 @@ def test_selected_artifact_readback(task_id, prompt, files, record_property):
         port.preflight(**options)
         # A mismatched installed implementation cannot issue even a standalone adapter review.
         catalog = mission_capabilities
-        record = catalog._declared(catalog.GITHUB_PUBLICATION_ADAPTER, 1)
+        record = catalog._declared(catalog.GITHUB_PUBLICATION_ADAPTER)
         if catalog._implementation_sha256(record["source_files"]) != record["implementation_sha256"]:
             with pytest.raises(ValueError, match="GITHUB_ADAPTER_IMPLEMENTATION_MISMATCH"):
                 case.publication.prepare_review(reader, **params, selection=selected)

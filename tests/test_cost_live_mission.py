@@ -1,6 +1,6 @@
 """Offline tests of the exact opt-in provider reservation and readback boundary."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from critical_loop.live_budget import (BASE_URL, MODEL, UPSTREAM, LiveMissionBudget,
+from critical_loop.live_budget import (BASE_URL, MODEL, UPSTREAM, LiveMissionBudget, credential_binding,
                                        all_in_request_nano_usd)
 from critical_loop.policy import CostPolicy, INPUT_BOUND_POLICY, Limits
 from critical_loop.service import CriticalPromptLoopService
@@ -29,7 +29,7 @@ class LiveMissionCostTests(unittest.TestCase):
         self.key = 'deliberately-fake-credential-offline'
         self.now = datetime.now(timezone.utc)
         self.budget = LiveMissionBudget(owner_evidence_sha256='1' * 64,
-                                        credential_sha256=hashlib.sha256(self.key.encode()).hexdigest(),
+                                        credential_binding=credential_binding(self.key, '1' * 64),
                                         reviewed_utc=self.now.isoformat(),
                                         expires_utc=(self.now + timedelta(hours=1)).isoformat(), max_turns=2)
         self.adapter = OpenAICompatibleProvider(provider='openrouter', model=MODEL, base_url=BASE_URL,
@@ -189,7 +189,27 @@ class LiveMissionCostTests(unittest.TestCase):
         with self.assertRaisesRegex(ExactCallError, 'BILLING_EVIDENCE_STALE'):
             expired.require_current()
         with self.assertRaisesRegex(ExactCallError, 'EXACT_PROVIDER_REQUIRED'):
-            replace(self.budget, credential_sha256='f' * 64).require_manager(self.manager)
+            replace(self.budget, credential_binding='pbkdf2-sha256-v1:' + 'f' * 64).require_manager(self.manager)
+
+    def test_key_binding_is_scoped_to_owner_evidence_and_has_no_legacy_fallback(self):
+        same = credential_binding(self.key, self.budget.owner_evidence_sha256)
+        other = credential_binding(self.key, '2' * 64)
+        self.assertEqual(self.budget.credential_binding, same)
+        self.assertNotEqual(same, other)
+        with patch('critical_loop.live_budget.hashlib.pbkdf2_hmac', wraps=hashlib.pbkdf2_hmac) as derive:
+            self.assertEqual(self.budget.require_manager(self.manager), self.key)
+            with patch.object(self.adapter, 'api_key', 'different-fixture-key'):
+                with self.assertRaisesRegex(ExactCallError, 'EXACT_PROVIDER_REQUIRED'):
+                    self.budget.require_manager(self.manager)
+            derive.assert_not_called()
+        self.assertNotIn(same, repr(self.budget))
+        self.assertNotIn('_verified_credential', asdict(self.budget))
+        quote = self.budget.quote(limits=Limits(), turns=2)
+        self.assertNotIn(same, str(quote))
+        with self.assertRaisesRegex(ExactCallError, 'BILLING_EVIDENCE_REQUIRED'):
+            replace(self.budget, credential_binding='a' * 64)
+        with self.assertRaisesRegex(ExactCallError, 'EXACT_PROVIDER_REQUIRED'):
+            replace(self.budget, owner_evidence_sha256='2' * 64).require_manager(self.manager)
 
     def test_mission_reserves_once_and_settles_before_each_next_generation(self):
         with self.assertRaisesRegex(ExactCallError, 'MISSION_GRANT_REQUIRED'):

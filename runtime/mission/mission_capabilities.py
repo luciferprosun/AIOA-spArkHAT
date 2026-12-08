@@ -39,18 +39,21 @@ _SOURCE_FILE_LIMIT = 1024 * 1024
 _GITHUB_DESTINATION = ("https://api.github.com:443",)
 _FIXTURE_REPOSITORY = {"id": ARTIFACT_FIXTURE_REPOSITORY_ID, "slug": ARTIFACT_FIXTURE_REPOSITORY}
 _UAR01_CHECKPOINT = "f477c8b78ec1aef61bc28b24377964ac1930b083"
+_PUBLIC_SOURCE_CHECKPOINT = "014916aa31fc9f679b7da9efddc91edb8ffed4ca"
+_CURRENT = object()
 
 
-def _declare(adapter_id, implementation_sha256, source_files, **contracts):
+def _declare(adapter_id, implementation_sha256, source_files, *, version=1, **contracts):
     legacy = adapter_id in _GITHUB_ADAPTER_IDS
     manifest = {
         "schema": _MANIFEST_SCHEMA if legacy else "aioa.adapter-manifest.v1",
-        "adapter_id": adapter_id, "adapter_version": 1,
+        "adapter_id": adapter_id, "adapter_version": version,
         "implementation_sha256": implementation_sha256, "source_files": source_files,
         "scope": "TEST", "production": "DISABLED", "authority": "NONE",
         "provenance": {"repository": "luciferprosun/AIOA-spArkHAT",
                        "contract_origin": "12ceb5a757a3b52f06323dccbd841750d641f75f" if legacy else _UAR01_CHECKPOINT,
-                       "baseline_commit": "3ce00dd437e87f32215f477f18f9d7ae0855d25e" if legacy else _UAR01_CHECKPOINT},
+                       "baseline_commit": (_PUBLIC_SOURCE_CHECKPOINT if version == 2 else
+                                           "3ce00dd437e87f32215f477f18f9d7ae0855d25e" if legacy else _UAR01_CHECKPOINT)},
         **contracts,
     }
     return canonical_json_bytes({**manifest, "manifest_sha256": canonical_sha256(manifest)})
@@ -73,9 +76,10 @@ def _catalog(declarations):
 # are descriptive identifiers. The Core's registered handlers own execution.
 _ADAPTER_MANIFESTS = _catalog((
     _declare(
-        GITHUB_REPOSITORY_ADAPTER, "97480b8cf44b72584f87d1a3d6c3630e6e897bec139b07be13857773f289be91",
+        GITHUB_REPOSITORY_ADAPTER, "36dda7a6e0142e88bb2bc4ce913583a92f11095efb9a458f81c6e059c0c36488",
         ("runtime/mission/coding_mission.py", "runtime/mission/git_publish.py",
          "runtime/mission/mission_authority.py", "runtime/mission/mission_intake.py", "runtime/mission/patchset.py"),
+        version=2,
         capabilities={"repository_inspection": "inspect_enrolled_export"},
         routes=("coding_mission_inspect",),
         schemas={"input": ("CodingMissionRegistration", "GitSourceSnapshot"),
@@ -88,10 +92,11 @@ _ADAPTER_MANIFESTS = _catalog((
         redaction=("PUBLIC_SOURCE_TEXT_ONLY",), audit=("SIGNED_SOURCE_INSPECTION",),
     ),
     _declare(
-        GITHUB_PUBLICATION_ADAPTER, "cf711be939ac35d5d1fbec8a8f58925edaef2d897e2e2f2e92db4e68a13bda32",
+        GITHUB_PUBLICATION_ADAPTER, "49a52530a5d9fb7d7755e12c27f012de7a02ced434a3d596320b1b28dd3fc5e1",
         ("runtime/mcp_bridge/github_remote.py", "runtime/meta_hackathon/github_write.py",
          "runtime/mission/coding_mission.py", "runtime/mission/coding_publication.py", "runtime/mission/git_publish.py",
          "runtime/service_guard/service.py"),
+        version=2,
         capabilities={"remote_commit_publication": "create_commit", "branch_creation": "create_ref",
                       "draft_pull_request": "create_draft_pull_request"},
         routes=("coding_mission_prepare_publication", "coding_mission_approve_publication",
@@ -109,10 +114,11 @@ _ADAPTER_MANIFESTS = _catalog((
         audit=("SIGNED_APPROVAL", "ONE_ARTIFACT_PLAN", "DURABLE_STEP_MARKERS", "SIGNED_EFFECT_RECEIPT"),
     ),
     _declare(
-        GITHUB_COLLABORATION_ADAPTER, "f79fdc0d958657d93fabee754fb829170c34b30e463415b33196250bff0961ec",
+        GITHUB_COLLABORATION_ADAPTER, "2b78b96899aa37e7ad2bf05f15a861b48ef164413d9fb4c0d97a1799643bfaa5",
         ("runtime/mcp_bridge/github_collaboration.py", "runtime/mcp_bridge/github_remote.py",
          "runtime/mission/coding_collaboration.py", "runtime/mission/coding_mission.py",
          "runtime/mission/github_collaboration.py"),
+        version=2,
         capabilities={"issue_creation": "create_issue", "issue_comment": "issue_comment",
                       "pull_request_comment": "pr_comment", "review_reply": "review_reply"},
         routes=("read_github_collaboration", "prepare_github_collaboration", "approve_github_collaboration",
@@ -134,9 +140,10 @@ _ADAPTER_MANIFESTS = _catalog((
         audit=("SIGNED_APPROVAL", "DURABLE_ATTEMPT_AND_ACK", "SIGNED_EFFECT_RECEIPT"),
     ),
     _declare(
-        GITHUB_CI_ADAPTER, "a2d85186b74ae5369ac643ab4bf8f57e2e1438fc1d83ed526353ca965e7e78ed",
+        GITHUB_CI_ADAPTER, "511fd63020a3138fb92071cdf259ed5019a88c7c479ddc2d662472b9ac829001",
         ("runtime/mcp_bridge/github_ci.py", "runtime/mcp_bridge/github_remote.py",
          "runtime/mission/coding_ci.py", "runtime/mission/coding_mission.py"),
+        version=2,
         capabilities={"github_ci": "observe_exact_head"},
         routes=("coding_mission_observe_ci", "observe_github_ci", "get_github_ci"),
         schemas={"input": ("GitHubCITarget", "GitHubRequiredCheck"),
@@ -186,10 +193,11 @@ def _implementation_sha256(source_files):
     return canonical_sha256({"schema": "aioa.acr-adapter-source.v1", "files": files})
 
 
-def _declared(adapter_id, version):
+def _declared(adapter_id, version=_CURRENT):
     require(type(adapter_id) is str and adapter_id in _ADAPTER_MANIFESTS, "GITHUB_ADAPTER_UNKNOWN")
     manifest = json.loads(_ADAPTER_MANIFESTS[adapter_id])
-    require(type(version) is int and version == manifest["adapter_version"], "GITHUB_ADAPTER_VERSION_UNKNOWN")
+    require(version is _CURRENT or type(version) is int and version == manifest["adapter_version"],
+            "GITHUB_ADAPTER_VERSION_UNKNOWN")
     return manifest
 
 
@@ -208,7 +216,7 @@ def _check_manifest(manifest):
     _check_implementation(manifest)
 
 
-def checked_adapter_binding(adapter_id, *, scope, version=1):
+def checked_adapter_binding(adapter_id, *, scope, version=_CURRENT):
     """Read the exact implementation identity used by an existing Core decision."""
     manifest = _declared(adapter_id, version)
     require(type(scope) is str and scope == manifest["scope"] == "TEST" and manifest["production"] == "DISABLED",
@@ -225,7 +233,7 @@ def _manifest_identity(manifest):
 
 def mission_tool_contracts(adapter_id, *, bound=()):
     """Describe tools for a host-installed mission adapter. No authority is issued here."""
-    manifest = _declared(adapter_id, 1)
+    manifest = _declared(adapter_id)
     _check_manifest(manifest)
     if bound:
         require(manifest["scope"] == "TEST" and manifest["production"] == "DISABLED",
@@ -260,7 +268,7 @@ def require_current_adapter_binding(adapter_id, approved_binding, *, scope):
                     for key, value in current.items()), "GITHUB_ADAPTER_AUTHORIZATION_STALE")
 
 
-def require_adapter(adapter_id, *, scope, version=1):
+def require_adapter(adapter_id, *, scope, version=_CURRENT):
     return checked_adapter_binding(adapter_id, scope=scope, version=version)["manifest_sha256"]
 
 

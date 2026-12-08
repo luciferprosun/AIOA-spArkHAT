@@ -60,7 +60,7 @@ def open_chat(tmp_path, monkeypatch):
             now = datetime.now(timezone.utc)
             budget = LiveMissionBudget(
                 owner_evidence_sha256=digest('Offline fixture owner evidence'),
-                credential_sha256=digest('unused-fixture-credential'), max_turns=2,
+                credential_binding='pbkdf2-sha256-v1:' + digest('unused-fixture-credential'), max_turns=2,
                 reviewed_utc=now.isoformat(), expires_utc=(now + timedelta(minutes=5)).isoformat(),
             )
 

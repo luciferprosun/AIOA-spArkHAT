@@ -13,10 +13,13 @@ import hashlib
 import hmac
 import http.client
 import json
+import os
 import re
+import secrets
 import ssl
 import threading
 import time
+from typing import ClassVar
 from urllib.parse import urlencode
 
 from providers.exact import ExactCallError, _SettlementHTTPResponse, _unique_object
@@ -30,6 +33,9 @@ MODEL = 'liquid/lfm-3-1.7b:free'
 BASE_URL = 'https://openrouter.ai/api/v1'
 _GENERATION_ID = re.compile(r'gen-[0-9A-Za-z-]{1,124}')
 _HASH = re.compile(r'[a-f0-9]{64}')
+_CREDENTIAL_BINDING = re.compile(r'pbkdf2-sha256-v1:[a-f0-9]{64}')
+_CREDENTIAL_DOMAIN = b'aioa.live-mission-credential.v1\x00'
+_PROCESS_VERIFIER_KEY = secrets.token_bytes(32)
 _READBACK_MAX_BYTES = 16_384
 _READBACK_MAX_SECONDS = 8
 
@@ -46,20 +52,41 @@ def all_in_request_nano_usd(*, input_tokens, output_tokens, input_nano_per_milli
     return ((base * (10_000 + tax_bps) + divisor - 1) // divisor) * rounding_nano
 
 
+def _credential_bytes(credential):
+    if (type(credential) is not str or not 1 <= len(credential) <= 4096
+            or any(not 32 < ord(char) < 127 for char in credential)):
+        raise ExactCallError('LIVE_MISSION_EXACT_PROVIDER_REQUIRED')
+    return credential.encode('ascii')
+
+
+def credential_binding(credential, owner_evidence_sha256):
+    """Derive a review-scoped binding without persisting the provider key."""
+    if type(owner_evidence_sha256) is not str or not _HASH.fullmatch(owner_evidence_sha256):
+        raise ExactCallError('LIVE_MISSION_EXACT_PROVIDER_REQUIRED')
+    # The evidence digest is a public, per-review salt. Domain separation
+    # prevents the verifier from being reused by other credential protocols.
+    salt = _CREDENTIAL_DOMAIN + bytes.fromhex(owner_evidence_sha256)
+    value = hashlib.pbkdf2_hmac('sha256', _credential_bytes(credential), salt, 600_000, dklen=32)
+    return 'pbkdf2-sha256-v1:' + value.hex()
+
+
 @dataclass(frozen=True, kw_only=True)
 class LiveMissionBudget:
     """Host-owned evidence for an exclusive, verified free-route enrollment."""
 
     owner_evidence_sha256: str
-    credential_sha256: str = field(repr=False)
+    credential_binding: str = field(repr=False)
     reviewed_utc: str
     expires_utc: str
     max_turns: int
+    # The per-instance tag is process-only and is outside the serialized enrollment.
+    _verified_credential: ClassVar[tuple[int, bytes] | None] = None
 
     def __post_init__(self):
         if (type(self.max_turns) is not int or not 1 <= self.max_turns <= 12
-                or any(type(value) is not str or not _HASH.fullmatch(value) or value == '0' * 64
-                       for value in (self.owner_evidence_sha256, self.credential_sha256))):
+                or type(self.owner_evidence_sha256) is not str or not _HASH.fullmatch(self.owner_evidence_sha256)
+                or self.owner_evidence_sha256 == '0' * 64
+                or type(self.credential_binding) is not str or not _CREDENTIAL_BINDING.fullmatch(self.credential_binding)):
             raise ExactCallError('LIVE_MISSION_BILLING_EVIDENCE_REQUIRED')
         reviewed, expires = (self._timestamp(value) for value in (self.reviewed_utc, self.expires_utc))
         if not timedelta() < expires - reviewed <= timedelta(days=1):
@@ -95,12 +122,21 @@ class LiveMissionBudget:
                 or type(manager._exact_adapter) is not OpenAICompatibleProvider):
             raise ExactCallError('LIVE_MISSION_EXACT_PROVIDER_REQUIRED')
         adapter = manager._exact_adapter
-        if ((adapter.provider, adapter.model, adapter.base_url) != (PROVIDER, MODEL, BASE_URL)
-                or type(adapter.api_key) is not str or not 1 <= len(adapter.api_key) <= 4096
-                or any(not 32 < ord(char) < 127 for char in adapter.api_key)
-                or not hmac.compare_digest(self.credential_sha256, hashlib.sha256(adapter.api_key.encode()).hexdigest())):
+        if (adapter.provider, adapter.model, adapter.base_url) != (PROVIDER, MODEL, BASE_URL):
             raise ExactCallError('LIVE_MISSION_EXACT_PROVIDER_REQUIRED')
-        return adapter.api_key
+        credential = adapter.api_key
+        tag = hmac.digest(_PROCESS_VERIFIER_KEY, _credential_bytes(credential), 'sha256')
+        pid = os.getpid()
+        verified = self._verified_credential
+        if verified is None or verified[0] != pid:
+            expected = credential_binding(credential, self.owner_evidence_sha256)
+            if not hmac.compare_digest(self.credential_binding, expected):
+                raise ExactCallError('LIVE_MISSION_EXACT_PROVIDER_REQUIRED')
+            # Store only a process-keyed tag. A new review or a fork verifies the KDF again.
+            object.__setattr__(self, '_verified_credential', (pid, tag))
+        elif not hmac.compare_digest(verified[1], tag):
+            raise ExactCallError('LIVE_MISSION_EXACT_PROVIDER_REQUIRED')
+        return credential
 
     def quote(self, *, limits, turns):
         self.require_current()
@@ -121,7 +157,7 @@ class LiveMissionBudget:
                       'max_total_output_tokens': turns * sum(outputs), 'request_cost_nano_usd_by_stage': per_call,
                       'reserved_nano_usd': turns * sum(per_call), 'upper_bound_usd': '0',
                       'billing_basis': 'OWNER_VERIFIED_ZERO_ALL_IN_REQUIRED'}
-        projection['budget_sha256'] = canonical_sha256([projection, self.credential_sha256, self.reviewed_utc])
+        projection['budget_sha256'] = canonical_sha256([projection, self.credential_binding, self.reviewed_utc])
         return projection
 
 
