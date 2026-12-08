@@ -7,16 +7,19 @@ credential. Constructors/imports are inert; operator configuration is explicit.
 """
 import re
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 
 from runtime.core_admission import Capability, CoreAdmission, CorePrincipal, OwnerScope
+from runtime.memory_patch.persistence._guardian_native import native_producer
 from runtime.memory_patch.audit import append_domain_event
 from runtime.memory_patch.contracts.serialization import (
     canonical_json_bytes,
     canonical_sha256,
 )
+from runtime.memory_patch.persistence._guardian_writes import guardian_producer
 from runtime.memory_patch.persistence.idempotency import OperationBinding, execute_once
 from runtime.memory_patch.persistence.ports import (
     RecordKind,
@@ -31,6 +34,7 @@ from runtime.mission.execution_capacity import (
     ExecutionCapacityReview,
 )
 from runtime.mission.governor_contracts import (
+    DirectChatAdmission,
     MAX_AMOUNT,
     ReservationRequest,
     _amount,
@@ -38,6 +42,7 @@ from runtime.mission.governor_contracts import (
     _digest,
     _identity,
     _plain,
+    _validate_direct_readback,
 )
 from runtime.mission.governor_contracts import (
     GovernorError as GovernorError,
@@ -49,6 +54,8 @@ from runtime.mission.warrant import CoreWarrantLedger
 
 KIND = 'aioa-dual-governor-v1'
 _STATES = frozenset({'RESERVED', 'DISPATCHED', 'UNKNOWN', 'COMMITTED', 'RELEASED'})
+_DIRECT = 'direct_chat_v1'
+_DIRECT_CONTEXT = ContextVar('direct_chat_governor_producer', default=None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +107,20 @@ def _exposure(reservations):
     return totals
 
 
+def _history_key(policy, version):
+    return canonical_sha256((KIND, policy.scope, policy.deployment_id, version))
+
+
+def _initial_state(policy):
+    return {'schema': KIND, 'policy_digest': policy.digest, 'version': 0, 'epoch': 0,
+            'kill': False, 'last_now': None, 'reservations': {}, 'circuits': {}}
+
+
+def _check_history_clock(policy, state, now):
+    previous = state['last_now']
+    _deny(previous is None or 0 <= now - previous <= policy.max_clock_step_seconds, 'CLOCK_UNSAFE')
+
+
 class CoreDualGovernor:
     """Append-only snapshots, paired reservations, current epoch at dispatch CAS.
 
@@ -121,11 +142,10 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
         return int(value)
 
     def _key(self, version):
-        return canonical_sha256((KIND, self.policy.scope, self.policy.deployment_id, version))
+        return _history_key(self.policy, version)
 
     def _initial(self):
-        return {'schema':KIND, 'policy_digest':self.policy.digest, 'version':0, 'epoch':0,
-                'kill':False, 'last_now':None, 'reservations':{}, 'circuits':{}}
+        return _initial_state(self.policy)
 
     def _load(self, tx):
         if isinstance(tx, TransactionView):
@@ -142,12 +162,16 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
             _deny(set(record.payload) == {'operation_kind','payload_digest','outcome'}, 'GOVERNOR_INTEGRITY')
             outcome=record.payload['outcome']
             _deny(set(outcome) in ({'state','prior_digest'},{'state','prior_digest','policy_transition'},
-                {'state','prior_digest','execution_capacity_transition'}), 'GOVERNOR_INTEGRITY')
+                {'state','prior_digest','execution_capacity_transition'})
+                or set(outcome) == {'state','prior_digest','managed_effect'}
+                and type(tx) is TransactionView and tx._guardian_managed_attempt() is not None,
+                'GOVERNOR_INTEGRITY')
             _deny(record.payload['payload_digest'] == canonical_sha256(outcome), 'GOVERNOR_INTEGRITY')
             state=outcome['state']
             _deny(state.get('policy_digest') == self.policy.digest, 'POLICY_BINDING')
-            _deny(set(state) in tuple(set(self._initial())|extra for extra in
-                (set(),{'money_policy'},{'execution_capacity'},{'money_policy','execution_capacity'})) and state['schema'] == KIND, 'GOVERNOR_INTEGRITY')
+            required = set(self._initial())
+            _deny(required <= set(state) <= required | {'money_policy', 'execution_capacity', _DIRECT}
+                  and state['schema'] == KIND, 'GOVERNOR_INTEGRITY')
             _deny(type(state['version']) is int and 1 <= state['version'] <= 1023, 'GOVERNOR_INTEGRITY')
             _deny(record.record_id == self._key(state['version']) and record.revision == 1, 'GOVERNOR_INTEGRITY')
             selected.append((state['version'],outcome))
@@ -170,8 +194,9 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
                 capacity_requests.add(identity)
                 self._validate_capacity_event(tx,index,outcome)
             else:_deny(retained is None,'GOVERNOR_INTEGRITY')
-            current=_plain(outcome['state'])
-            self._validate(current)
+            self._validate(proposed)
+            self._validate_direct_history(current, proposed)
+            current=proposed
         return current
 
     def _validate(self, state):
@@ -207,6 +232,8 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
             for field in ('failures','successes','opened_at'): _amount(circuit[field])
             _deny(circuit['probe'] is None or circuit['probe'] in state['reservations'], 'GOVERNOR_INTEGRITY')
         self._budgets(state)
+        if _DIRECT in state:
+            self._validate_direct_record(state)
 
     def _budgets(self, state):
         exposure=_exposure(state['reservations'])
@@ -221,15 +248,16 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
                       'BUDGET_EXCEEDED')
 
     def _clock(self, state, now):
-        previous=state['last_now']
-        _deny(previous is None or 0 <= now-previous <= self.policy.max_clock_step_seconds, 'CLOCK_UNSAFE')
+        _check_history_clock(self.policy, state, now)
 
     def _epoch(self, state, epoch):
         _deny(type(epoch) is int and epoch == state['epoch'] and epoch > 0, 'STALE_EPOCH')
 
-    def _write(self, tx, before, state, now, *, policy_transition=None, execution_capacity_transition=None):
+    def _write(self, tx, before, state, now, *, policy_transition=None, execution_capacity_transition=None,
+               managed_effect=None):
         state['version']=before['version']+1;state['last_now']=now
         self._validate(state)
+        self._validate_direct_history(before, state)
         outcome={'state':state,'prior_digest':canonical_sha256(before)}
         if policy_transition is not None:
             self._validate_money_transition(before,state,policy_transition)
@@ -238,7 +266,14 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
             _deny(policy_transition is None,'GOVERNOR_INTEGRITY')
             self._validate_capacity_transition(tx,before,state,execution_capacity_transition)
             outcome['execution_capacity_transition']=execution_capacity_transition
+        if managed_effect is not None:
+            _deny(policy_transition is None and execution_capacity_transition is None
+                  and type(tx) is TransactionView and tx._guardian_managed_attempt() is not None,
+                  'GOVERNOR_INTEGRITY')
+            outcome['managed_effect'] = managed_effect
         binding=OperationBinding.bind(self._key(state['version']),KIND,outcome)
+        if type(tx) is TransactionView:
+            tx._guardian_expect_bundle(KIND, binding.idempotency_key)
         def append():
             append_domain_event(tx,binding,event_id='governor-'+binding.idempotency_key,
                 proof_id='governor-outbox-'+binding.idempotency_key,resource_id=binding.idempotency_key,
@@ -277,9 +312,181 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
         self._require(principal,Capability.READ)
         def read(tx):
             state=self._load(tx)
-            return {**state,'authority':'NONE','global_scope':'SINGLE_OWNER_CORE_NAMESPACE',
-                    'exposure':_exposure(state['reservations'])}
+            return self._inspection(state)
         return self.runner.run(TransactionContext(principal,Capability.READ),read)
+
+    @staticmethod
+    def _inspection(state):
+        return {**state, 'authority': 'NONE', 'global_scope': 'SINGLE_OWNER_CORE_NAMESPACE',
+                'exposure': _exposure(state['reservations'])}
+
+    @staticmethod
+    def _validate_direct_record(state):
+        row = state[_DIRECT]
+        _deny(type(row) is dict and row.keys() == {'admission', 'accepted', 'settlement'}, 'GOVERNOR_INTEGRITY')
+        admission = DirectChatAdmission.from_record(row['admission'])
+        reservation = state['reservations'].get(admission.request.request_id)
+        _deny(admission.epoch <= state['epoch'] and admission.state_version < state['version']
+              and (reservation is None or (reservation['binding_digest'] == canonical_sha256(admission.request)
+                                           and reservation['epoch'] == admission.epoch
+                                           and admission.request.provider_id in state['circuits'])), 'GOVERNOR_INTEGRITY')
+        accepted = row['accepted']
+        if accepted is not None:
+            _deny(type(accepted) is dict and accepted.keys() == {'generation_id', 'completion_sha256'}
+                  and type(accepted['generation_id']) is str
+                  and re.fullmatch(r'gen-[0-9A-Za-z-]{1,112}', accepted['generation_id']) is not None
+                  and reservation is not None and reservation['state'] in {'DISPATCHED', 'UNKNOWN', 'COMMITTED'},
+                  'GOVERNOR_INTEGRITY')
+            _digest(accepted['completion_sha256'])
+        settled = reservation is not None and reservation['state'] == 'COMMITTED'
+        evidence = row['settlement']
+        _deny(settled == (evidence is not None), 'GOVERNOR_INTEGRITY')
+        if settled:
+            CoreDualGovernor._require_direct_settlement(row, reservation, evidence, reservation['evidence_digest'])
+
+    @staticmethod
+    def _require_direct_settlement(row, reservation, evidence, evidence_sha256):
+        accepted = row['accepted']
+        _deny(type(evidence) is dict and evidence.keys() == {
+                  'quote_sha256', 'stage', 'reservation_id', 'request_digest', 'generation_id', 'completion_sha256', 'readback'
+              } and accepted is not None and evidence['quote_sha256'] == row['admission']['quote_sha256']
+              and evidence['stage'] == 'ANSWERING' and evidence['reservation_id'] == reservation['request_id']
+              and evidence['request_digest'] == reservation['request_digest']
+              and evidence['generation_id'] == accepted['generation_id']
+              and evidence['completion_sha256'] == accepted['completion_sha256']
+              and canonical_sha256(evidence) == evidence_sha256, 'DIRECT_CHAT_HANDOFF_DENIED')
+        _validate_direct_readback(evidence['readback'], reservation['money_nano'])
+
+    def _validate_direct_history(self, before, state):
+        previous, current = before.get(_DIRECT), state.get(_DIRECT)
+        if previous is None and current is None:
+            return
+        _deny(current is not None and (previous is None or current['admission'] == previous['admission']),
+              'GOVERNOR_INTEGRITY')
+        admission = DirectChatAdmission.from_record(current['admission'])
+        request, epoch = admission.request, admission.epoch
+        key = request.request_id
+        prior, entry = before['reservations'].get(key), state['reservations'].get(key)
+        if previous == current and canonical_json_bytes(prior) == canonical_json_bytes(entry):
+            return
+
+        now = state['last_now']
+        expected = _plain(before)
+        if previous is None:
+            _deny(admission.state_version == before['version'] and epoch == before['epoch']
+                  and not before['kill'] and not before['reservations']
+                  and admission.state_sha256 == canonical_sha256(self._inspection(before)), 'GOVERNOR_INTEGRITY')
+            self._reserve_state(_plain(before), request, epoch, now)
+            expected[_DIRECT] = {'admission': asdict(admission), 'accepted': None, 'settlement': None}
+        else:
+            self._epoch(before, epoch)
+            _deny(entry is not None, 'GOVERNOR_INTEGRITY')
+            edge = (prior['state'] if prior is not None else None, entry['state'])
+            if edge == (None, 'RESERVED'):
+                _deny(before['version'] == admission.state_version + 1, 'GOVERNOR_INTEGRITY')
+                self._reserve_state(expected, request, epoch, now)
+            elif edge == ('RESERVED', 'DISPATCHED'):
+                _deny(before['version'] == admission.state_version + 2, 'GOVERNOR_INTEGRITY')
+                self._dispatch_state(expected, key, epoch, now)
+            elif edge == ('RESERVED', 'RELEASED'):
+                self._release_state(expected, expected['reservations'][key], epoch)
+            elif edge == ('DISPATCHED', 'DISPATCHED'):
+                _deny(previous['accepted'] is None and current['accepted'] is not None, 'GOVERNOR_INTEGRITY')
+                expected[_DIRECT]['accepted'] = current['accepted']
+            elif edge == ('DISPATCHED', 'UNKNOWN'):
+                digest = canonical_sha256(['direct-chat-held-v1', admission.authorization_sha256, previous['accepted']])
+                opened_at = state['circuits'][request.provider_id]['opened_at']
+                if opened_at == before['circuits'][request.provider_id]['opened_at']:
+                    opened_at = now
+                else:
+                    _deny(before['last_now'] <= opened_at <= now, 'GOVERNOR_INTEGRITY')
+                self._unknown_state(expected, key, epoch, digest, opened_at)
+            elif edge in (('DISPATCHED', 'COMMITTED'), ('UNKNOWN', 'COMMITTED')):
+                self._require_direct_settlement(previous, prior, current['settlement'], entry['evidence_digest'])
+                self._settle_state(expected, key, epoch, entry['evidence_digest'])
+                expected[_DIRECT]['settlement'] = current['settlement']
+            else:
+                _deny(False, 'GOVERNOR_INTEGRITY')
+        if before['kill']:
+            _deny(now >= before['last_now'], 'CLOCK_UNSAFE')
+        else:
+            self._clock(before, now)
+        expected.update(version=state['version'], last_now=now)
+        _deny(canonical_json_bytes(expected) == canonical_json_bytes(state), 'GOVERNOR_INTEGRITY')
+
+    @guardian_producer
+    def _consume_direct_chat(self, principal, admission):
+        _deny(type(admission) is DirectChatAdmission, 'DIRECT_CHAT_HANDOFF_DENIED')
+        if self.core.has_deployment_store:
+            self._require_direct_producer(principal, admission, '_consume_direct_chat')
+        def consume(state):
+            self._epoch(state, admission.epoch)
+            _deny(_DIRECT not in state and not state['kill'] and not state['reservations']
+                  and state['version'] == admission.state_version
+                  and canonical_sha256(self._inspection(state)) == admission.state_sha256,
+                  'DIRECT_CHAT_HANDOFF_DENIED')
+            # Test the exact current ceilings and circuit before issuing an ACK.
+            self._reserve_state(_plain(state), admission.request, admission.epoch, self._now())
+            state[_DIRECT] = {'admission': asdict(admission), 'accepted': None, 'settlement': None}
+            return state[_DIRECT], True
+        return self._change(principal, Capability.OWNER_APPROVAL, consume)
+
+    @contextmanager
+    def _direct_producer(self, execution, principal, operation, *, evidence=None):
+        from runtime.host_authority_platform.direct import _DirectExecution
+
+        _deny(type(execution) is _DirectExecution and execution.governor is self
+              and execution.host._execution is execution and _DIRECT_CONTEXT.get() is None,
+              'DIRECT_CHAT_HANDOFF_DENIED')
+        if self.core.has_deployment_store:
+            execution._require_guardian_producer(principal, operation)
+        token = _DIRECT_CONTEXT.set((execution, principal, operation, evidence))
+        try:
+            yield
+        finally:
+            _DIRECT_CONTEXT.reset(token)
+
+    def _require_direct_producer(self, principal, admission, operation):
+        context = _DIRECT_CONTEXT.get()
+        _deny(context is not None and context[0].governor is self and context[0].admission is admission
+              and context[1] is principal and context[2] == operation, 'DIRECT_CHAT_HANDOFF_DENIED')
+        return context[3]
+
+    def _direct_transition(self, state, principal, request_id, operation, *, request=None):
+        row = state.get(_DIRECT)
+        context = _DIRECT_CONTEXT.get()
+        if row is None or row['admission']['request']['request_id'] != request_id:
+            _deny(context is None, 'DIRECT_CHAT_HANDOFF_DENIED')
+            return
+        _deny(context is not None, 'DIRECT_CHAT_HANDOFF_DENIED')
+        admission = context[0].admission
+        self._require_direct_producer(principal, admission, operation)
+        _deny(asdict(admission) == row['admission'], 'DIRECT_CHAT_HANDOFF_DENIED')
+        # A separately verified original settlement can be reconciled after STOP.
+        # The live worker checks the dispatch fence before calling settle.
+        offsets = {'reserve': 1, 'dispatch_commit': 2}
+        if operation in offsets:
+            _deny(state['version'] == admission.state_version + offsets[operation] and not state['kill'],
+                  'DIRECT_CHAT_HANDOFF_DENIED')
+        if request is not None:
+            _deny(request == admission.request, 'DIRECT_CHAT_HANDOFF_DENIED')
+        return row
+
+    @guardian_producer
+    def _retain_direct_generation(self, principal, admission, generation_id, completion_sha256):
+        _deny(type(admission) is DirectChatAdmission, 'DIRECT_CHAT_HANDOFF_DENIED')
+        if self.core.has_deployment_store:
+            expected = self._require_direct_producer(principal, admission, '_retain_direct_generation')
+            _deny(expected == (generation_id, completion_sha256), 'DIRECT_CHAT_HANDOFF_DENIED')
+        def retain(state):
+            self._epoch(state, admission.epoch)
+            row = state.get(_DIRECT)
+            reservation = state['reservations'].get(admission.request.request_id)
+            _deny(row is not None and row['admission'] == asdict(admission) and row['accepted'] is None
+                  and reservation is not None and reservation['state'] == 'DISPATCHED', 'DIRECT_CHAT_HANDOFF_DENIED')
+            row['accepted'] = {'generation_id': generation_id, 'completion_sha256': completion_sha256}
+            return row['accepted'], True
+        return self._change(principal, Capability.COMMIT, retain, reconciliation=True)
 
     def _effective_capacity(self,state):
         if 'execution_capacity' in state:
@@ -378,6 +585,7 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
         host_capture.require_live(CapacityStage.REVIEW)
         return result
 
+    @native_producer
     def apply_execution_capacity(self,commit_principal,review,warrant,*,management_principal,ledger,host_capture,quiescence_capture) -> CapacityTransitionReceipt:
         from lab.archaioa.warrant import EffectWarrant
 
@@ -455,6 +663,7 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
         unchanged.update(money_policy=policy,epoch=before['epoch']+1,version=before['version']+1,last_now=after['last_now'])
         _deny(canonical_json_bytes(after)==canonical_json_bytes(unchanged),'GOVERNOR_INTEGRITY')
 
+    @guardian_producer
     def apply_money_policy(self,principal,review,*,authority_check=None):
         """Exact native MANAGE transition in the SAME immutable state chain.
 
@@ -490,6 +699,7 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
             now=self._now()
             return self.runner.run(TransactionContext(principal,Capability.MANAGE),apply)
 
+    @guardian_producer
     def start_epoch(self, principal, *, native_capture=None):
         """Explicit Core operator takeover; never automatic at construction."""
         gate = getattr(self.runner, "execution_gate", None)
@@ -531,6 +741,7 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
             return self.runner.run(TransactionContext(principal,Capability.MANAGE),initialize)
         return self._change(principal,Capability.MANAGE,change,check_clock=False)
 
+    @guardian_producer
     def set_kill(self, principal, active):
         _deny(type(active) is bool,'INVALID_KILL_STATE')
         def change(state):
@@ -563,6 +774,7 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
         self._budgets(state)
         return entry,True
 
+    @guardian_producer
     def reserve(self, principal, request, epoch):
         self._require(principal,Capability.COMMIT)
         _deny(type(request) is ReservationRequest,'INVALID_RESERVATION_REQUEST')
@@ -571,6 +783,7 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
         _deny(request.model_id in principal.model_binding_ids,'MODEL_BINDING_DENIED')
         now=self._now()
         def change(state):
+            self._direct_transition(state, principal, request.request_id, 'reserve', request=request)
             return self._reserve_state(state,request,epoch,now)
         return self._change(principal,Capability.COMMIT,change)
     def _dispatch_state(self,state,request_id,epoch,now):
@@ -589,6 +802,7 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
         entry['state']='DISPATCHED'
         return {'dispatch_now':True,'reservation':entry,'reconcile_only':False},True
 
+    @guardian_producer
     def dispatch_commit(self, principal, request_id, epoch):
         """Final current-state CAS. Only a newly ACKed marker permits one send.
 
@@ -598,13 +812,16 @@ and human-authority checks must still pass. Do not send after an exception.
         _identity(request_id)
         now=self._now()
         def change(state):
+            self._direct_transition(state, principal, request_id, 'dispatch_commit')
             return self._dispatch_state(state,request_id,epoch,now)
         return self._change(principal,Capability.COMMIT,change)
 
+    @guardian_producer
     def release_not_dispatched(self, principal, request_id, epoch):
         """Native positive proof emitted atomically; no caller-set proof boolean."""
         _identity(request_id)
         def change(state):
+            self._direct_transition(state, principal, request_id, 'release_not_dispatched')
             self._epoch(state,epoch)
             entry=state['reservations'].get(request_id)
             _deny(entry is not None,'RESERVATION_REQUIRED')
@@ -641,10 +858,12 @@ and human-authority checks must still pass. Do not send after an exception.
             circuit.update(state='OPEN',opened_at=now,probe=None)
         return entry,True
 
+    @guardian_producer
     def mark_unknown(self, principal, request_id, epoch, evidence_digest):
         _identity(request_id);_digest(evidence_digest)
         now=self._now()
         def change(state):
+            self._direct_transition(state, principal, request_id, 'mark_unknown')
             return self._unknown_state(state,request_id,epoch,evidence_digest,now)
         return self._change(principal,Capability.COMMIT,change,reconciliation=True)
 
@@ -667,6 +886,7 @@ and human-authority checks must still pass. Do not send after an exception.
             circuit['failures']=0
         return entry,True
 
+    @guardian_producer
     def settle(self, principal, request_id, epoch, evidence_digest):
         """Evidence-referenced pessimistic charge of the entire reserved bound.
 
@@ -675,6 +895,11 @@ retry. Circuit recovery from UNKNOWN is deliberately not treated as success.
 """
         _identity(request_id);_digest(evidence_digest)
         def change(state):
+            row = self._direct_transition(state, principal, request_id, 'settle')
+            if row is not None:
+                evidence = _DIRECT_CONTEXT.get()[3]
+                self._require_direct_settlement(row, state['reservations'][request_id], evidence, evidence_digest)
+                row['settlement'] = evidence
             return self._settle_state(state,request_id,epoch,evidence_digest)
         return self._change(principal,Capability.COMMIT,change,reconciliation=True)
 

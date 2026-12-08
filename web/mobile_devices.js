@@ -132,16 +132,23 @@
           state.advisoryPreview=data;
         });
       },
-      readTool:async(operation,requestId)=>{
+      readTool:async(operation,requestId,selectionDigest)=>{
         if(busy)throw Error('BUSY');
         if(!['github.repository','github.code_context','github.demo_context','github.issues','git.status','git.log','git.branches'].includes(operation))throw Error('TOOL_OPERATION_DENIED');
         if(state.phase!=='READY' || !state.observed)throw Error('READBACK_REQUIRED');
         requestId=requestId || Array.from(root.crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
         if(!/^[a-f0-9]{32}$/.test(requestId))throw Error('TOOL_OPERATION_DENIED');
+        const selected=operation==='github.code_context' && state.coreStatus?.components?.github_read?.enrolled_selection;
+        if(selected || selectionDigest){
+          if(!selected || !/^[a-f0-9]{64}$/.test(selectionDigest || '') ||
+              selectionDigest!==selected.source_sha256)throw Error('GITHUB_SELECTION_READ_CHANGED');
+        }
         state.toolRequest=requestId;state.toolResult=null;state.toolState='PENDING';state.toolError=null;
-        return call({op:'tool_read',request_id:requestId,operation},false,data=>{
+        return call({op:'tool_read',request_id:requestId,operation,...(selected?{selection_sha256:selectionDigest}:{})},false,data=>{
           if(data.receipt?.schema!=='aioa.native-tool-read-receipt.v1' || data.receipt.effect!=='READ' ||
              data.receipt.request_id!==requestId || data.receipt.operation!==operation)throw Error('INVALID_READBACK');
+          if(selected && (data.receipt.selection_sha256!==selectionDigest || data.data?.selection_sha256!==selectionDigest))
+            throw Error('GITHUB_SELECTION_READ_CHANGED');
           state.toolResult=data;state.toolState='VERIFIED';
         }).catch(error=>{state.toolState='UNKNOWN';throw error;});
       },

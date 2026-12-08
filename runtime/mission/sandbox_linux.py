@@ -1022,6 +1022,7 @@ class LinuxSandboxBroker:
         self._closed = False
         self._active_cancel = None
         self._quarantined = False
+        self._guardian_target_lock = None
         if binding_policy is not None:
             require(config.profile_digest == binding_policy.profile_digest
                     and config.registry.workspace == binding_policy.workspace,
@@ -1062,6 +1063,16 @@ class LinuxSandboxBroker:
                     is route.journal.governor.runner
                 and route.workspace==self.binding_policy.workspace,
                 'SANDBOX_BINDING_OWNER')
+
+    def guardian_target_guard(self):
+        require(self._guardian_target_lock is not None, 'SANDBOX_TARGET_GUARD_REQUIRED')
+        return self._guardian_target_lock
+
+    def guardian_target_roots(self):
+        """The recipe uses a pinned, read-only source. Its artifacts live in the run."""
+        self._source_check()
+        source = self.binding_policy.source_snapshot
+        return source.export_tree_sha256, source.digest
 
     def _source_check(self):
         policy=self.binding_policy
@@ -2121,13 +2132,17 @@ class LinuxSandboxBroker:
         )
         config=self.config
         binding=None
+        route = self._binding_owner
+        if self._guardian_target_lock is not None or route is not None and route.core.has_deployment_store:
+            require(route is not None, 'SANDBOX_BINDING_OWNER')
+            route.runner._factory._guardian_binding.require_managed_dispatch(route, request, release_check)
         if self.binding_policy is not None:
             binding,capture=self.binding_for_operation(SandboxOperation(request.operation_bytes).to_dict())
             config=self.revalidate_capture(capture)
             original_release=release_check
             def bound_release():
-                require(self.binding_for_operation(SandboxOperation(request.operation_bytes).to_dict())
-                        ==(binding,capture),'SANDBOX_OPERATION_BINDING')
+                current, selected = self.binding_for_operation(SandboxOperation(request.operation_bytes).to_dict())
+                require(current is binding and selected is capture, 'SANDBOX_OPERATION_BINDING')
                 self.revalidate_capture(capture)
                 require(cancel is None or not cancel.cancelled,'SANDBOX_CANCELLED')
                 result=original_release()
@@ -2519,8 +2534,16 @@ class LinuxSandboxBroker:
                             and profile['descriptor_limit'] == descriptor_limit, 'KERNEL_DESCRIPTOR_PROFILE_MISMATCH')
                 receipt['observations']['descriptor_limits_before_project_ack'] = _observe_descriptor_limits(
                     procdir, peerpidfd, expected=descriptor_limit)
-                release_check()
-                peer.sendall(b"Y")
+                # Linearize the protected final target transition and the one
+                # project-code ACK with the SQLite STOP writer.
+                route = self._binding_owner
+                if route is not None and route._guardian_managed:
+                    with route.runner._factory.lock:
+                        release_check()
+                        peer.sendall(b"Y")
+                else:
+                    release_check()
+                    peer.sendall(b"Y")
                 receipt["project_code_started"] = True
                 peer.close()
                 peer = None

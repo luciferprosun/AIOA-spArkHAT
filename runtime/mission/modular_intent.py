@@ -1,0 +1,163 @@
+"""Bound the skills inferred from the owner's turn. This module grants no tools."""
+
+from dataclasses import dataclass
+from enum import StrEnum
+import re
+
+from runtime.mission.modular_pdf import requested
+
+
+class Skill(StrEnum):
+    CHAT = 'conversation'
+    WEB = 'public_read'
+    PDF = 'pdf_report'
+    FILES = 'session_files'
+    CONNECTOR = 'scoped_tool'
+    CODING = 'coding_draft'
+    MISSION = 'mission'
+
+
+OUTPUT_TOKENS = {
+    Skill.CHAT: 2048,
+    Skill.CODING: 4096,
+    **dict.fromkeys((Skill.WEB, Skill.PDF, Skill.FILES, Skill.CONNECTOR, Skill.MISSION), 3072),
+}
+
+HTTPS = re.compile(r'https://[^\s<>"\x27`]+', re.IGNORECASE)
+ACTION = re.compile(r'^(?:(?:please|proszę)[ ,]+)?(?:can you |could you |czy możesz )?', re.I)
+DISCUSSION = re.compile(r'^(?:what|why|how|explain|describe|compare|co|czym|jak|dlaczego|wyjaśnij|opisz|porównaj)\b', re.I)
+WEB = re.compile(
+    r'\b(?:search|research|look up|verify online|check online|find (?:public |current )?sources|'
+    r'public https|fresh (?:public|page)|on (?:the web|wikipedia)|wyszukaj|poszukaj|'
+    r'zweryfikuj (?:online|w internecie)|sprawdź (?:online|w internecie)|znajdź źródła|w wikipedii)\b', re.I)
+SEARCH = re.compile(r'\b(?:search|look up|find (?:public |current )?sources|wyszukaj|poszukaj|znajdź źródła)\b', re.I)
+READ = re.compile(
+    r'^(?:read|fetch|open|visit|summari[sz]e|check|review|verify|use|przeczytaj|otwórz|'
+    r'odczytaj|streść|sprawdź|podsumuj|zbadaj|użyj)\b', re.I)
+FOLLOW_UP = re.compile(r'\b(?:same (?:page|link|source)|that (?:page|link|source)|'
+                       r'(?:tę|tą|tej|tej samej) stron\w*|ten sam link|z tego źródła)\b', re.I)
+MISSION = re.compile(
+    r'^(?:(?:run|start|plan and execute|carry out)\b.{0,50}\b(?:mission|multi-step|multi-stage)|'
+    r'(?:mission|multi-step mission)\s*:|(?:uruchom|wykonaj|rozpocznij)\b.{0,55}\b(?:misj\w*|wieloetapow\w*))', re.I)
+STAGES = re.compile(r'\b(?:first\b.{0,500}\bthen\b.{0,500}\b(?:finally|after that)|'
+                    r'najpierw\b.{0,500}\bpotem\b.{0,500}\b(?:na koniec|następnie))\b', re.I | re.S)
+DRAFT = re.compile(
+    r'^(?:draft|build|create|write|implement|modify|update|change|edit|revise|fix|add|patch|'
+    r'napisz|utwórz|zbuduj|zaimplementuj|zmień|popraw|dodaj|przygotuj|zaktualizuj)\b', re.I)
+CODE = re.compile(r'\b(?:python|project|script|module|repository|repozytori\w*|repo|skrypt|plik\w*)\b|\.py\b', re.I)
+PYTHON = re.compile(r'\bpython\b|\.py\b', re.I)
+APPLICATION = re.compile(r'\b(?:app|application|program|aplikacj\w*)\b', re.I)
+BUILD = re.compile(r'^(?:build|create|write|implement|napisz|utwórz|zbuduj|zaimplementuj)\b', re.I)
+TEST = re.compile(r'\b(?:and\s+(?:then\s+)?(?:run|test|verify)|then\s+(?:run|test)|run\s+(?:its\s+|the\s+)?tests?|'
+                  r'(?:i|potem|następnie)\s+(?:uruchom|przetestuj|sprawdź))\b', re.I)
+REVISE = re.compile(r'\b(?:previous|existing|the draft|the script|the file|that code|'
+                    r'istniejąc\w*|poprzedni\w*|ten skrypt|ten plik)\b', re.I)
+REPO = re.compile(r'\b(?:repository|repozytori\w*|repo|github)\b', re.I)
+REPO_NAME = re.compile(r'(?<![\w/.-])([\w.-]+/[\w.-]+)(?![\w/.-])', re.ASCII)
+REPO_URL = re.compile(r'https://github\.com/([\w.-]+/[\w.-]+)(?=[/\s?#),.`]|$)', re.I | re.ASCII)
+REPO_FILE = re.compile(r'(?:`([^\x60\n]+)`|(?<![\w/.-])([\w./-]+\.(?:py|md|txt|js|json|yaml|toml|css|html))\b)', re.I)
+EXPLICIT_REPO_FILE = re.compile(r'\b(?:file|plik)\w*\s+`([^`\n]+)`', re.I)
+REPO_BRANCH = re.compile(r'\bbranch\s+`?([\w./-]+)`?', re.I)
+CONNECTOR = re.compile(r'\b(?:browser lab|mcp)\b', re.I)
+EFFECT = re.compile(
+    r'^(?:(?:send(?!\s+me\b)|publish|push|merge|delete|deploy|install|execute|commit|wyślij|opublikuj|'
+    r'wdroż|usuń|zainstaluj|zatwierdź)\b|run\s+(?:python|tests|pytest|the script|this code)\b)', re.I)
+
+
+@dataclass(frozen=True)
+class Intent:
+    skill: Skill
+    issue: str | None = None
+    source: str | None = None
+    github: tuple[str, str, str] | None = None
+    python_execution: bool = False
+
+
+def public_urls(text):
+    return set(url.rstrip('.,;)]') for url in HTTPS.findall(text))
+
+
+def repository_targets(prompt):
+    """Extract explicit names, branches and paths without selecting a grant."""
+    body = HTTPS.sub('', prompt)
+    branches = set(REPO_BRANCH.findall(body))
+    body = REPO_BRANCH.sub('', body)
+    paths = {first or second for first, second in REPO_FILE.findall(body)}
+    paths = {path for path in paths if not REPO_NAME.fullmatch(path) or '.' in path.split('/')[-1]}
+    paths.update(EXPLICIT_REPO_FILE.findall(body))
+    names = {name.rstrip('.') for name in REPO_URL.findall(prompt)} | {
+        name.rstrip('.') for name in REPO_NAME.findall(body) if name not in paths
+    }
+    github_paths = re.findall(r'https://github\.com/[^/\s]+/[^/\s]+/blob/([^/\s]+)/([^\s`<>]+)', prompt)
+    paths -= names
+    paths.update(path.rstrip('.,;)]') for _, path in github_paths)
+    branches.update(branch for branch, _ in github_paths)
+    branches.update(re.findall(r'(?i)https://github\.com/[^/\s]+/[^/\s]+/tree/([^/\s]+)', prompt))
+    return names, {branch.rstrip('.,;)]') for branch in branches}, paths
+
+
+def github_connect_read(prompt):
+    """Keep other GitHub intents in the existing explicit tool selector."""
+    for url in public_urls(prompt):
+        if not re.fullmatch(r'https://github\.com/[\w.-]+/[\w.-]+(?:/blob/[\w.-]+/[\w./-]+)?', url):
+            return False
+    prose = REPO_BRANCH.sub('', REPO_FILE.sub('', HTTPS.sub('', prompt)))
+    return not re.search(r'\b(?:diff|issues?|tickets?|pull requests?|commits?|branches|actions|workflows?|ci|'
+                         r'history|compare|write|push|publish|merge|delete|edycja|zgłoszenia|porównaj)\b',
+                         prose, re.I)
+
+
+def classify(prompt, *, files=False, connector=False, github_grant=False, recent='', has_draft=False):
+    action = ACTION.sub('', prompt.strip(), count=1)
+    urls = public_urls(action)
+    prose = HTTPS.sub('', action)
+    if EFFECT.match(prose):
+        return Intent(Skill.CHAT, 'MOD_UNIFIED_EFFECT_HELD')
+    drafting = DRAFT.match(prose) and (CODE.search(prose) or has_draft and REVISE.search(prose))
+    repo = REPO.search(prose) or REPO_URL.search(action)
+    target = None
+    ambiguous = False
+    if repo:
+        names, branches, paths = repository_targets(action)
+        ambiguous = max(len(names), len(branches), len(paths)) > 1
+        if len(names) == 1 and not ambiguous:
+            target = next(iter(names)), next(iter(branches), 'main'), next(iter(paths), '')
+    if drafting and repo:
+        return Intent(Skill.CODING, 'MOD_REPOSITORY_EDIT_HELD' if target and target[2]
+                      else 'MOD_EXACT_REPOSITORY_PATH_REQUIRED')
+    if not DISCUSSION.match(prose) and (MISSION.match(prose) or not drafting and STAGES.search(prose)):
+        return Intent(Skill.MISSION)
+    if CONNECTOR.search(prose) and not DISCUSSION.match(prose) and not connector:
+        return Intent(Skill.CONNECTOR, 'MOD_EXPLICIT_TOOL_CONSENT_REQUIRED')
+    github_read = repo and (READ.match(prose) or re.match(r'^list\b|^pokaż\b', prose, re.I))
+    if github_read:
+        if ambiguous or not github_grant and (
+                not target or re.search(r'\b(?:file|diff|plik)\w*\b', prose, re.I) and not target[2]):
+            return Intent(Skill.CONNECTOR, 'MOD_EXACT_REPOSITORY_PATH_REQUIRED')
+        return Intent(Skill.CONNECTOR, None if github_grant else 'MOD_EXPLICIT_TOOL_CONSENT_REQUIRED', github=target)
+    if drafting:
+        if files or connector:
+            return Intent(Skill.CODING, 'MOD_CODING_SCOPE_CONFLICT')
+        if has_draft and REVISE.search(prose) and not REPO_FILE.search(prose):
+            return Intent(Skill.CODING, 'MOD_EXACT_DRAFT_PATH_REQUIRED')
+        return Intent(Skill.CODING, python_execution=bool(
+            PYTHON.search(prose) and (TEST.search(prose) or BUILD.match(prose) and APPLICATION.search(prose))
+            and not urls and not requested(prose)))
+    if connector:
+        return Intent(Skill.CONNECTOR)
+    if files:
+        return Intent(Skill.FILES)
+    same_source = FOLLOW_UP.search(prose)
+    if not urls and (same_source or requested(prose)):
+        previous = public_urls(recent)
+        if len(previous) == 1:
+            urls = previous
+        elif same_source and not DISCUSSION.match(prose):
+            return Intent(Skill.PDF if requested(prose) else Skill.WEB, 'MOD_EXACT_SOURCE_REQUIRED')
+    source = next(iter(urls)) if len(urls) == 1 and not public_urls(action) else None
+    if requested(prose) and not DISCUSSION.match(prose):
+        return Intent(Skill.PDF, source=source)
+    if not DISCUSSION.match(prose) and (WEB.search(prose) or urls and
+                                        (READ.match(prose) or not prose.strip(' .?!'))):
+        return Intent(Skill.WEB, source=source)
+    return Intent(Skill.CHAT)

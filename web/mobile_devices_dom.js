@@ -75,7 +75,7 @@
       get('links').replaceChildren();
       for(const [label,url] of [['Verified commit',result?.receipt?.github_url],['Verified draft PR',result?.receipt?.pr_url]]) {
         if(value?.status==='GITHUB_VERIFIED' && result?.receipt?.live_verified===true && typeof url==='string' &&
-            /^https:\/\/github\.com\/luciferprosun\/AIOA-spArkHAT-Meta-Hackathon-2026\/(commit\/[a-f0-9]{40}|pull\/[1-9][0-9]{0,8})$/.test(url)) {
+            /^https:\/\/github\.com\/luciferprosun\/AIOA-spArkHAT(?:-Meta-Hackathon-2026)?\/(commit\/[a-f0-9]{40}|pull\/[1-9][0-9]{0,8})$/.test(url)) {
           const link=text('a',label,get('links'));link.href=url;link.target='_blank';link.rel='noopener noreferrer';
         }
       }
@@ -100,7 +100,18 @@
     const cptResult=document.getElementById('cosmic-cpt-result'),cptReceipt=document.getElementById('cosmic-cpt-receipt');
     if(cptResult)cptResult.textContent=cpt?.preview?.transformed_prompt || cpt?.data?.status || 'No critical prompt preview.';
     if(cptReceipt)cptReceipt.textContent=cpt?JSON.stringify({data:cpt.data,receipt:cpt.receipt,signature:cpt.signature},null,2):'No preview recorded.';
-    for(const button of document.querySelectorAll?.('[data-tool-read]') || [])button.disabled=!ready;
+    for(const button of document.querySelectorAll?.('[data-tool-read]') || []) {
+      button.disabled=!ready;
+      if(button.dataset.toolRead==='github.code_context') {
+        const source=state?.coreStatus?.components?.github_read;
+        const selected=source?.enrolled_selection;
+        button.textContent=selected
+          ? 'Read '+source.repository+' '+selected.base_ref+' @ '+selected.base_sha+' · '+
+            selected.files.map(file=>file.path+' ('+(file.git_blob_sha || 'absent')+')').join(', ')
+          : 'Read code README at main SHA';
+        button.dataset.selectionDigest=selected?.source_sha256 || '';
+      }
+    }
     const readback=document.getElementById('cosmic-tool-readback');
     if(readback)readback.disabled=!state?.toolRequest || state.busy || state.phase==='LOCKED';
     const parse=document.getElementById('cosmic-proposal-parse');if(parse)parse.disabled=!ready;
@@ -274,7 +285,8 @@
     to:document.getElementById('cosmic-mail-to').value.split(',').map(x=>x.trim()),
     subject:document.getElementById('cosmic-mail-subject').value,
     body_text:document.getElementById('cosmic-mail-body').value})));
-  for(const button of document.querySelectorAll?.('[data-tool-read]') || [])button.addEventListener('click',()=>act(()=>client.readTool(button.dataset.toolRead)));
+  for(const button of document.querySelectorAll?.('[data-tool-read]') || [])button.addEventListener('click',
+    ()=>act(()=>client.readTool(button.dataset.toolRead,undefined,button.dataset.selectionDigest)));
   document.getElementById('cosmic-tool-readback')?.addEventListener('click',()=>act(()=>client.readToolResult()));
   document.getElementById('cosmic-proposal-parse')?.addEventListener('click',()=>act(()=>client.proposeTool(document.getElementById('cosmic-proposal-chat').value.trim())));
   document.getElementById('cosmic-github-reviewed')?.addEventListener('change',render);

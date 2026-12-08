@@ -13,7 +13,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from enum import Enum
 from types import MappingProxyType
 from typing import Any, Protocol, TypeVar
@@ -24,6 +24,7 @@ from runtime.memory_patch.contracts.serialization import (
     canonical_sha256,
     freeze_json,
     require_non_empty,
+    sha256_hex,
 )
 from runtime.memory_patch.errors import (
     CommitOutcomeUnknown,
@@ -57,8 +58,9 @@ class StoredRecord:
     revision: int
     payload: Mapping[str, Any]
     payload_digest: str = field(init=False)
+    expected_canonical: InitVar[str | None] = field(default=None, kw_only=True)
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, expected_canonical: str | None = None) -> None:
         if type(self.kind) is not RecordKind or type(self.scope) is not OwnerScope:
             raise MemoryPatchError(ErrorCode.INVALID_REQUEST)
         require_non_empty(self.record_id, "record identity")
@@ -71,11 +73,10 @@ class StoredRecord:
         if not isinstance(self.payload, Mapping):
             raise MemoryPatchError(ErrorCode.INVALID_REQUEST)
         object.__setattr__(self, "payload", freeze_json(self.payload))
-        object.__setattr__(
-            self,
-            "payload_digest",
-            canonical_sha256(self, exclude_fields=("payload_digest",)),
-        )
+        canonical = canonical_json_bytes(self, exclude_fields=("payload_digest",))
+        if expected_canonical is not None and canonical.decode("utf-8") != expected_canonical:
+            raise MemoryPatchError(ErrorCode.INTEGRITY_FAILED)
+        object.__setattr__(self, "payload_digest", sha256_hex(canonical))
 
     def verify(self) -> None:
         if (
@@ -201,6 +202,23 @@ class TransactionView:
         self._active = False
         if type(self._adapter) is LocalCoreTransaction:
             self._adapter._clear_history(self)
+            self._adapter._clear_guardian(self)
+
+    def _guardian_expect_bundle(self, kind, key):
+        if type(self._adapter) is LocalCoreTransaction and self._adapter.factory._guardian_store is not None:
+            self._adapter._guardian.expect_bundle(self._adapter, kind, key)
+
+    def _guardian_managed_attempt(self):
+        origin = self._managed_origin()
+        if origin is not None:
+            origin.check(self._adapter)
+            return origin.attempt
+        return None
+
+    def _managed_origin(self):
+        adapter = self._adapter
+        origin = adapter._guardian if type(adapter) is LocalCoreTransaction else None
+        return origin if origin is not None and origin.binding.managed else None
 
     def _history_read(self, domain, *, governor=None):
         if type(domain) is not str or domain not in _HISTORY_SPECS:
@@ -209,6 +227,9 @@ class TransactionView:
             raise MemoryPatchError(ErrorCode.INVALID_REQUEST)
         reader = _original_history_reader(domain)
         adapter = self._adapter
+        if (type(adapter) is LocalCoreTransaction and adapter._guardian is not None
+                and adapter._guardian.binding.managed):
+            return adapter._guardian.read_history(adapter, self, domain, governor, reader)
         if type(adapter) is LocalCoreTransaction and adapter.factory._native_history_binding is not None:
             return adapter._history_read(self, domain, governor, reader)
         # All other adapters, including legacy local Core, execute the same
@@ -236,13 +257,15 @@ class TransactionView:
         require_non_empty(record_id, "record identity")
         if len(record_id) > 256:
             raise MemoryPatchError(ErrorCode.INVALID_REQUEST)
-        record = self._adapter.get(kind, record_id)
-        if record is None:
-            return None
-        self._record(record, kind)
-        if record.record_id != record_id:
-            raise MemoryPatchError(ErrorCode.INTEGRITY_FAILED)
-        return record
+        def read():
+            record = self._adapter.get(kind, record_id)
+            if record is not None:
+                self._record(record, kind)
+                if record.record_id != record_id:
+                    raise MemoryPatchError(ErrorCode.INTEGRITY_FAILED)
+            return record
+        origin = self._managed_origin()
+        return read() if origin is None else origin.read_rows(self._adapter, kind, (kind, record_id), read)
 
     def scan(
         self,
@@ -266,18 +289,22 @@ class TransactionView:
                 or type(operation_kind) is not str or not 1 <= len(operation_kind) <= 64):
             raise MemoryPatchError(ErrorCode.INVALID_REQUEST)
         filters = {} if operation_kind is None else {'operation_kind': operation_kind}
-        records = self._adapter.scan(kind, limit=limit, states=states, **filters)
-        if type(records) is not tuple or len(records) > limit:
-            raise MemoryPatchError(ErrorCode.INTEGRITY_FAILED)
-        for record in records:
-            self._record(record, kind)
-            if states and record.payload.get("state") not in states:
+        def read():
+            records = self._adapter.scan(kind, limit=limit, states=states, **filters)
+            if type(records) is not tuple or len(records) > limit:
                 raise MemoryPatchError(ErrorCode.INTEGRITY_FAILED)
-            if operation_kind is not None and record.payload.get('operation_kind') != operation_kind:
+            for record in records:
+                self._record(record, kind)
+                if states and record.payload.get("state") not in states:
+                    raise MemoryPatchError(ErrorCode.INTEGRITY_FAILED)
+                if operation_kind is not None and record.payload.get('operation_kind') != operation_kind:
+                    raise MemoryPatchError(ErrorCode.INTEGRITY_FAILED)
+            if len({record.record_id for record in records}) != len(records):
                 raise MemoryPatchError(ErrorCode.INTEGRITY_FAILED)
-        if len({record.record_id for record in records}) != len(records):
-            raise MemoryPatchError(ErrorCode.INTEGRITY_FAILED)
-        return records
+            return records
+        origin = self._managed_origin()
+        key = (kind, limit, states, operation_kind)
+        return read() if origin is None else origin.read_rows(self._adapter, kind, key, read)
 
     def insert(self, record: StoredRecord) -> None:
         self._check(record.kind, write=True)
@@ -313,8 +340,13 @@ class TransactionRunner:
         sleep: Callable[[float], None] = time.sleep,
         owns_factory: bool = True,
     ) -> None:
+        protected = type(admission) is CoreAdmission and admission.has_deployment_store
+        if protected and (type(factory) is not LocalCoreRecordFactory or factory.core is not admission
+                          or factory._guardian_store is None):
+            raise MemoryPatchError(ErrorCode.ADMISSION_DENIED)
         self._admission = admission
         self._factory = factory
+        self._deployment_factory = factory if protected else None
         self._sleep = sleep
         self._owns_factory = owns_factory
         self._closed = False
@@ -328,6 +360,11 @@ class TransactionRunner:
     ) -> T:
         if self._closed:
             raise MemoryPatchError(ErrorCode.MODULE_CLOSED)
+        if self._deployment_factory is not None and (
+                self._factory is not self._deployment_factory
+                or self._admission is not self._deployment_factory.core
+                or self._deployment_factory._guardian_store is None):
+            raise MemoryPatchError(ErrorCode.INTEGRITY_FAILED)
         if self._factory is None:
             raise MemoryPatchError(ErrorCode.BACKEND_UNCONFIGURED)
         if _IN_TRANSACTION.get():
@@ -344,9 +381,18 @@ class TransactionRunner:
                 retry = False
                 committing = False
                 try:
-                    adapter = self._factory.begin(context, attempt=attempt)
+                    guardian = (type(self._factory) is LocalCoreRecordFactory
+                                and self._factory._guardian_store is not None)
+                    if guardian:
+                        adapter = self._factory._begin_guardian(self, context, callback, attempt)
+                    else:
+                        adapter = self._factory.begin(context, attempt=attempt)
                     view = TransactionView(adapter, context)
+                    if guardian:
+                        adapter._guardian.attach(adapter, view)
                     result = callback(view)
+                    if guardian:
+                        adapter._guardian.prepare(adapter)
                     self._admission.require(
                         context.principal, context.purpose, scope=context.scope
                     )
@@ -398,8 +444,9 @@ class TransactionRunner:
             if self._closed:
                 return
             self._closed = True
-            if self._factory is not None and self._owns_factory:
-                self._factory.close()
+            factory = self._deployment_factory if self._deployment_factory is not None else self._factory
+            if factory is not None and self._owns_factory:
+                factory.close()
 
 
 class LocalCoreRecordFactory:
@@ -411,15 +458,46 @@ class LocalCoreRecordFactory:
     """
 
     def __init__(self, path, core, *, expected_file=None):
+        from pathlib import Path
+
+        if type(core) is not CoreAdmission or core.has_deployment_store:
+            raise MemoryPatchError(ErrorCode.ADMISSION_DENIED)
+        self._initialize(Path(path).absolute(), core)
+        self._open_legacy(expected_file)
+
+    @classmethod
+    def for_deployment(cls, core, principal):
+        """Only the admitted owner assignment can select a protected store."""
+        from pathlib import Path
+
+        from runtime.memory_patch.persistence._guardian_store import COLUMNS, GuardianSQLite
+
+        if cls is not LocalCoreRecordFactory or type(core) is not CoreAdmission:
+            raise MemoryPatchError(ErrorCode.ADMISSION_DENIED)
+        binding = core.require_deployment_store(principal)
+        factory = cls.__new__(cls)
+        factory._initialize(Path(binding.directory) / binding.filename, core)
+        store = GuardianSQLite(core, principal)
+        factory._guardian_store = store
+        factory.db, factory._identity, factory._columns = store.db, store.file, COLUMNS
+        return factory
+
+    def _initialize(self, path, core):
+        import threading
+
+        self.path = path
+        self._guardian_store = self._guardian_binding = self._guardian_attempt = None
+        self._native_history_binding = self._native_history_transaction = None
+        self.core, self.lock, self.closed = core, threading.RLock(), False
+        self._columns = ('scope_key', 'kind', 'record_id', 'revision', 'record_json', 'record_digest')
+
+    def _open_legacy(self, expected_file):
         import os
         import sqlite3
         import stat
-        import threading
-        from pathlib import Path
-        self.path=Path(path).absolute()
         parent=self.path.parent
         if (parent.is_symlink() or parent.resolve()!=parent or parent.stat().st_uid!=os.getuid()
-                or parent.stat().st_mode&0o077 or type(core) is not CoreAdmission):
+                or parent.stat().st_mode&0o077):
             raise MemoryPatchError(ErrorCode.ADMISSION_DENIED)
         fd=os.open(self.path,os.O_RDWR|os.O_NOFOLLOW|(0 if expected_file is not None else os.O_CREAT),0o600)
         try:
@@ -444,9 +522,47 @@ class LocalCoreRecordFactory:
             self.db.execute('CREATE TABLE IF NOT EXISTS core_records_v1 ('
                 'scope_key TEXT NOT NULL,kind TEXT NOT NULL,record_id TEXT NOT NULL,revision INTEGER NOT NULL,'
                 'record_json TEXT NOT NULL,record_digest TEXT NOT NULL,PRIMARY KEY(scope_key,kind,record_id))')
-        self.core,self.lock,self.closed=core,threading.RLock(),False
-        self._native_history_binding = None
-        self._native_history_transaction = None
+
+    def bind_guardian(self, runner, governor, ledger, *, route=None):
+        """Enroll existing services in the explicitly selected local format."""
+        from runtime.memory_patch.persistence._guardian_writes import GuardianBinding
+
+        with self.lock:
+            if (self._guardian_store is None or self._guardian_binding is not None or self.closed
+                    or self.db.in_transaction or transaction_active()):
+                raise MemoryPatchError(ErrorCode.ADMISSION_DENIED)
+            self._guardian_binding = GuardianBinding(self, runner, governor, ledger, route=route)
+
+    def _begin_guardian(self, runner, context, callback, attempt):
+        self.lock.acquire()
+        try:
+            if self.closed or self._guardian_binding is None or self._guardian_attempt is not None:
+                raise MemoryPatchError(ErrorCode.ADMISSION_DENIED)
+            self.core.require(context.principal, context.purpose, scope=context.scope)
+            self._guardian_store.check_files(allow_journal=False)
+            origin = self._guardian_binding.begin(runner, context, callback, attempt)
+            self._guardian_store.transaction('BEGIN')
+            self._guardian_store.check_schema()
+            adapter = LocalCoreTransaction(self, context)
+            self._guardian_attempt = adapter._guardian = origin
+            return adapter
+        except BaseException:
+            try:
+                if not self.closed and self.db.in_transaction:
+                    self._guardian_store.transaction('ROLLBACK')
+            except BaseException:
+                self._fence_failed_rollback()
+                raise
+            finally:
+                self.lock.release()
+            raise
+
+    def _fence_failed_rollback(self):
+        self.core.close()
+        try:
+            self.close()
+        except Exception:
+            pass
 
     def bind_native_history(self, access):
         """Bind once to this original Native graph, without issuing authority."""
@@ -461,7 +577,8 @@ class LocalCoreRecordFactory:
         from runtime.mission import governor, jobs
         with self.lock:
             if (type(self) is not LocalCoreRecordFactory or type(access) is not NativeCoreAccess
-                    or self._native_history_binding is not None or self.closed or _IN_TRANSACTION.get()
+                    or self._guardian_store is not None or self._native_history_binding is not None
+                    or self.closed or _IN_TRANSACTION.get()
                     or type(self.db) is not sqlite3.Connection or self.db.in_transaction):
                 raise MemoryPatchError(ErrorCode.ADMISSION_DENIED)
             foundation = access.foundation
@@ -498,6 +615,9 @@ class LocalCoreRecordFactory:
         return binding
 
     def _file_check(self):
+        if self._guardian_store is not None:
+            self._guardian_store.check_files()
+            return
         import os
         import stat
         try:
@@ -510,6 +630,8 @@ class LocalCoreRecordFactory:
         except OSError as error:raise MemoryPatchError(ErrorCode.INTEGRITY_FAILED) from error
 
     def begin(self, context, *, attempt):
+        if self._guardian_store is not None:
+            raise MemoryPatchError(ErrorCode.ADMISSION_DENIED)
         self.lock.acquire()
         try:
             self._file_check()
@@ -533,7 +655,14 @@ class LocalCoreRecordFactory:
         with self.lock:
             if not self.closed:
                 self._native_history_transaction = None
-                self.closed=True;self.db.close()
+                if self._guardian_attempt is not None:
+                    self._guardian_attempt.invalidate()
+                    self._guardian_attempt = None
+                self.closed = True
+                if self._guardian_store is None:
+                    self.db.close()
+                else:
+                    self._guardian_store.close()
 
 
 class LocalCoreTransaction:
@@ -545,6 +674,15 @@ class LocalCoreTransaction:
         self._history_origin = None
         self._history_stamp = None
         self._history_products = {}
+        self._guardian = None
+
+    def _clear_guardian(self, view=None):
+        origin = self._guardian
+        if origin is not None and (view is None or origin.view is view):
+            origin.invalidate()
+            self._guardian = None
+            if self.factory._guardian_attempt is origin:
+                self.factory._guardian_attempt = None
 
     def _bind_history_view(self, view):
         registered = self.factory._native_history_transaction
@@ -599,6 +737,10 @@ class LocalCoreTransaction:
             raise MemoryPatchError(ErrorCode.TRANSACTION_FAILED)
         self.factory._file_check()
         self.factory.core.require(self.context.principal,self.context.purpose,scope=self.context.scope)
+        if self.factory._guardian_store is not None:
+            if self._guardian is None:
+                raise MemoryPatchError(ErrorCode.TRANSACTION_FAILED)
+            self._guardian.check(self)
 
     def _read(self,row,kind):
         from runtime.memory_patch.adapters.cockroach.repositories import restore_record
@@ -606,19 +748,21 @@ class LocalCoreTransaction:
 
     def get(self,kind,record_id):
         self._check(kind)
-        row=self.factory.db.execute('SELECT record_json,record_digest FROM core_records_v1 '
-            'WHERE scope_key=? AND kind=? AND record_id=?',(self.scope_key,kind.value,record_id)).fetchone()
+        owner, family, key, _, content, digest = self.factory._columns
+        row=self.factory.db.execute(f'SELECT {content} AS record_json,{digest} AS record_digest FROM core_records_v1 '
+            f'WHERE {owner}=? AND {family}=? AND {key}=?',(self.scope_key,kind.value,record_id)).fetchone()
         return self._read(row,kind)
 
     def scan(self,kind,*,limit=128,states=(),operation_kind=None):
         self._check(kind)
-        where='' if not states else " AND json_extract(record_json,'$.payload.state') IN ("+','.join('?' for _ in states)+')'
+        owner, family, key, _, content, digest = self.factory._columns
+        where='' if not states else f" AND json_extract({content},'$.payload.state') IN ("+','.join('?' for _ in states)+')'
         args=(self.scope_key,kind.value,*states)
         if operation_kind is not None:
-            where+=" AND json_extract(record_json,'$.payload.operation_kind')=?"
+            where+=f" AND json_extract({content},'$.payload.operation_kind')=?"
             args+= (operation_kind,)
-        rows=self.factory.db.execute('SELECT record_json,record_digest FROM core_records_v1 '
-            'WHERE scope_key=? AND kind=?'+where+' ORDER BY record_id LIMIT ?',
+        rows=self.factory.db.execute(f'SELECT {content} AS record_json,{digest} AS record_digest FROM core_records_v1 '
+            f'WHERE {owner}=? AND {family}=?'+where+f' ORDER BY {key} LIMIT ?',
             (*args,limit)).fetchall()
         return tuple(self._read(row,kind) for row in rows)
 
@@ -635,34 +779,53 @@ class LocalCoreTransaction:
 
     def insert(self,record):
         import sqlite3
-        raw=self._write(record)
-        try:self.factory.db.execute('INSERT INTO core_records_v1 VALUES(?,?,?,?,?,?)',
-            (self.scope_key,record.kind.value,record.record_id,record.revision,raw,record.payload_digest))
+        try:
+            if self.factory._guardian_store is not None:
+                self.factory._guardian_store.write(self, record)
+                return
+            raw = self._write(record)
+            values = (self.scope_key,record.kind.value,record.record_id,record.revision,raw,record.payload_digest)
+            self.factory.db.execute('INSERT INTO core_records_v1 VALUES(?,?,?,?,?,?)', values)
         except sqlite3.IntegrityError:raise MemoryPatchError(ErrorCode.STATE_CONFLICT) from None
 
     def replace(self,record,*,expected_revision):
-        raw=self._write(record)
-        if record.revision!=expected_revision+1:raise MemoryPatchError(ErrorCode.STATE_CONFLICT)
-        changed=self.factory.db.execute('UPDATE core_records_v1 SET revision=?,record_json=?,record_digest=? '
-            'WHERE scope_key=? AND kind=? AND record_id=? AND revision=?',
-            (record.revision,raw,record.payload_digest,self.scope_key,record.kind.value,record.record_id,expected_revision)).rowcount
-        if changed!=1:raise MemoryPatchError(ErrorCode.STATE_CONFLICT)
+        if self.factory._guardian_store is not None:
+            if type(expected_revision) is not int:
+                raise MemoryPatchError(ErrorCode.STATE_CONFLICT)
+            cursor = self.factory._guardian_store.write(self, record, expected_revision=expected_revision)
+        else:
+            raw = self._write(record)
+            if record.revision!=expected_revision+1:raise MemoryPatchError(ErrorCode.STATE_CONFLICT)
+            values = (record.revision,raw,record.payload_digest,self.scope_key,record.kind.value,record.record_id,expected_revision)
+            cursor = self.factory.db.execute('UPDATE core_records_v1 SET revision=?,record_json=?,record_digest=? '
+                'WHERE scope_key=? AND kind=? AND record_id=? AND revision=?', values)
+        if cursor.rowcount!=1:raise MemoryPatchError(ErrorCode.STATE_CONFLICT)
 
     def commit(self):
-        try:self.factory.db.commit()
+        try:
+            store = self.factory._guardian_store
+            if store is None:
+                self.factory.db.commit()
+            else:
+                store.transaction('COMMIT', adapter=self)
         except Exception as error:raise CommitOutcomeUnknown() from error
-        finally:self._clear_history()
+        finally:
+            self._clear_history()
+            self._clear_guardian()
 
     def rollback(self):
         try:
-            if not self.factory.closed and self.factory.db.in_transaction:self.factory.db.rollback()
+            if not self.factory.closed and self.factory.db.in_transaction:
+                if self.factory._guardian_store is None:
+                    self.factory.db.rollback()
+                else:
+                    self.factory._guardian_store.transaction('ROLLBACK')
         except Exception as error:
-            self.factory.closed=True
-            self.factory.core.close()
-            try:self.factory.db.close()
-            except Exception:pass
+            self.factory._fence_failed_rollback()
             raise CommitOutcomeUnknown() from error
-        finally:self._clear_history()
+        finally:
+            self._clear_history()
+            self._clear_guardian()
 
     def close(self):
         if self.active:

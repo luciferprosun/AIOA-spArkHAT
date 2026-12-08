@@ -1,0 +1,32 @@
+{
+  "schema": "aioa.direct-chat.polkit-pam-agent-review.v1",
+  "disposition": "EXTERNAL_INTEGRATION_ABSENT",
+  "require_effective_default": "DENY",
+  "policy_action": "org.aioa.sparkhat.owner-mission-go",
+  "policy_result_for_exact_pending_subject": "AUTH_SELF",
+  "pending_input": "/run/aioa-direct-chat/pending-go.json",
+  "subject_verifier_entry": "/opt/aioa-direct-chat/image/direct-chat-auth-verifier.py",
+  "process_subject": ["pid", "start_ticks", "uid"],
+  "pam_service": "polkit-1",
+  "pam_stack_paths": ["/etc/pam.d/polkit-1", "/etc/pam.d/common-auth", "/etc/pam.d/common-account"],
+  "agent_contract": {
+    "physical_tty": 12,
+    "seat": "seat0",
+    "exclusive_seat_custodian_evidence": null,
+    "dedicated_agent_package_and_dependency_manifest": null,
+    "enrolled_human_identity": null,
+    "requester_process_and_dbus_sender_binding": null,
+    "backend_single_check_cookie_and_pam_completion_binding": null,
+    "effective_policy_and_full_pam_stack_evidence": null,
+    "fresh_self_success_and_negative_ceremony_receipts": null,
+    "issuer_process_profile_and_exclusive_public_key_evidence": null
+  },
+  "result_publication": {
+    "producer": "Root-managed PolicyKit backend integration and dedicated local agent",
+    "receipt": "/run/aioa-direct-chat-host/polkit-receipt.json",
+    "signed_bytes": "Canonical ASCII JSON array [aioa.direct-chat.polkit-receipt.v1, body]",
+    "scheme": "Ed25519",
+    "supervisor_publication": "/run/aioa-direct-chat/auth-result.json",
+    "publisher_provenance": "Supervisor credentialled unnamed launch channel and per-launch in-memory result digest"
+  }
+}

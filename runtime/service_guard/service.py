@@ -5,6 +5,7 @@ inside a retryable transaction. An acknowledged intent is consumed once; every
 later delivery takes the read-only target reconciliation route.
 """
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -13,6 +14,7 @@ import time
 import uuid
 
 from runtime.core_admission import Capability, CoreAdmission
+from runtime.memory_patch.persistence._guardian_native import native_producer
 from runtime.memory_patch.audit import append_domain_event
 from runtime.memory_patch.contracts.serialization import canonical_json_bytes, canonical_sha256
 from runtime.memory_patch.errors import CommitOutcomeUnknown, MemoryPatchError
@@ -36,6 +38,7 @@ def plain(value):
 class CoreServiceGuard:
     """Admitted domain service; does not create a Core, credential source or loop."""
     @staticmethod
+    @native_producer
     def dispatch_registered_remote_git(route,principal,warrant,operation,reservation,*,cancel):
         """Same-Core, USD0 remote START; no credential/effect before its ACK."""
         from runtime.mission.git_publish import CoreRemoteGitRoute
@@ -43,8 +46,10 @@ class CoreServiceGuard:
         require(type(route) is CoreRemoteGitRoute,'GITHUB_REGISTERED_ROUTE_REQUIRED')
         route.core.require(principal,Capability.COMMIT,scope=route.scope)
         local_patch=route.mode=='LOCAL_PATCH_FIXTURE'
+        publication=getattr(route,'publication',None)
+        local_coding=getattr(route,'local_coding',None)
         if not local_patch:
-            from runtime.mcp_bridge.github_remote import _require_workflow_free_base
+            from runtime.mcp_bridge.github_remote import require_workflow_policy
 
         with route.target_guard():
             route.check();require(not cancel.cancelled,'GITHUB_STOPPED')
@@ -55,6 +60,8 @@ class CoreServiceGuard:
                 # Delivery of an already acknowledged intent is read-only,
                 # including after a consumed warrant or expired owner session.
                 if existing is None:
+                    if publication is not None:
+                        publication._require_dispatch_in_transaction(tx, route.plan, cancel)
                     if prepared_plan is None:route.validate(tx,warrant,operation)
                     else:route.validate(tx,warrant,operation,
                         _prepared_plan=prepared_plan,_prepared_plan_digest=prepared_digest)
@@ -63,17 +70,25 @@ class CoreServiceGuard:
                         # policy refusal needs no effect intent or credential.
                         try:
                             route.plan.require_public_content()
-                            _require_workflow_free_base(route.base)
+                            require_workflow_policy(route.plan,route.base,route.tree)
                         except ValueError as denial:
                             raise WarrantError(str(denial)) from None
                 require(reservation.money_nano==0 and reservation.risk_units==1,'GITHUB_RESOURCE_BINDING')
                 return route.journal._start_in_transaction(tx,warrant,operation,reservation,
                     local_zero=local_patch,remote_zero=not local_patch)
-            marker=route._run(principal,Capability.COMMIT,start)
+            start_gate = (publication._serialized() if publication is not None else
+                          local_coding.hold() if local_coding is not None else nullcontext())
+            with start_gate:
+                if local_coding is not None:
+                    local_coding.require_owned(route, cancel)
+                marker=route._run(principal,Capability.COMMIT,start)
             if prepared_plan is not None:
                 route._require_native_local_source(prepared_plan,prepared_digest)
             if not marker['local_step_now' if local_patch else 'remote_step_now']:return marker
             def release():
+                if local_coding is not None:
+                    with local_coding.hold():
+                        local_coding.require_owned(route, cancel)
                 route.check();require(not cancel.cancelled,'GITHUB_STOPPED')
                 if local_patch and getattr(route, 'native_access', None) is not None:
                     release_plan=route.plan
@@ -90,9 +105,13 @@ class CoreServiceGuard:
                 return route._dispatch_local_patch(principal,warrant,operation,release,cancel)
             api=route.bind_api(release,cancel)
             route.record_credential_scope(principal,warrant,operation,api)
+            options=({'reader':publication._readback_api(route.plan,route.base,route.request_budget)}
+                     if publication is not None else {})
             observation=api.execute(check=release,cancel=cancel,
-                begin_step=lambda step,digest:route.begin_step(principal,warrant,operation,step,digest))
+                begin_step=lambda step,digest:route.begin_step(principal,warrant,operation,step,digest),**options)
             release()
+            if publication is not None:
+                return route._complete_remote(principal,warrant,observation)
             return route.complete(principal,warrant,observation)
 
     @staticmethod

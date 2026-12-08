@@ -17,6 +17,7 @@ from lab.archaioa.decision_root import DecisionDependencyRoot
 from lab.archaioa.evidence import EvidenceRef
 from lab.archaioa.warrant import EffectWarrant
 from runtime.core_admission import Capability
+from runtime.memory_patch.persistence._guardian_native import native_producer
 from runtime.memory_patch.audit import append_domain_event
 from runtime.memory_patch.contracts.serialization import (
     canonical_json_bytes,
@@ -199,6 +200,7 @@ class CorePatchCapsules:
             "CAPSULE_SOURCE_DRIFT",
         )
 
+    @native_producer
     def prepare(
         self,
         principal,

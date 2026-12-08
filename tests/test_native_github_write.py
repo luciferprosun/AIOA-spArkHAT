@@ -10,7 +10,7 @@ import test_mobile_chat as chat_fixture
 import test_github_remote_execution as protocol_fixture
 from runtime.mcp_bridge.github_remote import InstallationCredential
 from runtime.mobile_gateway import wire
-from runtime.mission.git_publish import GitTreeSnapshot,git_object,DEMO_REPOSITORY
+from runtime.mission.git_publish import AIOA_GITHUB_INSTALLATION_ID, REPOSITORY, GitTreeSnapshot,git_object,DEMO_REPOSITORY
 
 
 class NativeGitHubWriteTests(unittest.TestCase):
@@ -18,15 +18,16 @@ class NativeGitHubWriteTests(unittest.TestCase):
     tearDown=pairing.PairingTests.tearDown
     start=chat_fixture.NativeChatTests.start
 
-    def proposal(self,read_error=None):
+    def proposal(self,read_error=None,*,aioa_repository=False):
         from test_native_repository_context import PublicRepositoryFixture
         from runtime.meta_hackathon.native_tools import chat_read_context
-        fixture=PublicRepositoryFixture(True)
+        operation='github.code_context' if aioa_repository else 'github.demo_context'
+        fixture=PublicRepositoryFixture(not aioa_repository)
         with patch('runtime.mcp_bridge.native_read._github_json',side_effect=fixture.get):
-            self.app.operator_request(os.getuid(),{'op':'tool_read','operation':'github.demo_context','request_id':'9'*32})
+            self.app.operator_request(os.getuid(),{'op':'tool_read','operation':operation,'request_id':'9'*32})
         context=chat_read_context(self.app,'9'*32)
         raw=json.dumps({'schema':'aioa.muse.github-change.v1','operation':'code.commit_draft_pr',
-            'target_repo':DEMO_REPOSITORY,'title':'Add reviewed contract','body':'Proposed code; tests not run.',
+            'target_repo':fixture.repo,'title':'Add reviewed contract','body':'Proposed code; tests not run.',
             'files':{'agent-demo/contracts.py':'VALUE = 1\n'}})
         message={'state':'SUCCEEDED','live_verified':True,'current_source':True,'reply':raw,
             'source_sha':self.source[0],'capsule_digest':self.source[1],'request_id':'a'*32,'thread_id':'b'*32,
@@ -103,6 +104,58 @@ class NativeGitHubWriteTests(unittest.TestCase):
         self.assertEqual('aioa/muse-'+'d'*32,result['review']['branch'])
         wire.verify(self.app.identity.spki,result['signature'],{k:v for k,v in result.items() if k!='signature'})
         self.assertIn('GITHUB_APP_NOT_CONFIGURED',result['blockers'])
+
+    def test_openrouter_proposal_rechecks_candidate_and_read_receipt_before_mint(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from runtime.core_admission import Capability
+        from runtime.meta_hackathon import github_write
+        from runtime.mission.intent import CoreIntentJournal
+        from test_native_repository_context import PublicRepositoryFixture
+
+        fixture = PublicRepositoryFixture(False)
+        read_id = '9' * 32
+        with patch('runtime.mcp_bridge.native_read._github_json', side_effect=fixture.get):
+            self.app.operator_request(os.getuid(), {
+                'op': 'tool_read', 'operation': 'github.code_context', 'request_id': read_id,
+            })
+        base = GitTreeSnapshot(fixture.tree, {'README.md': ('100644', 'blob', fixture.blob)})
+        self.app.intent_journal = CoreIntentJournal(self.app.ledger, self.app.missions._chat_governor)
+        request = {'op': 'tool_proposal', 'request_id': 'd' * 32, 'chat_request_id': 'a' * 32,
+                   'read_request_id': read_id, 'title': 'Add duration utility', 'body': 'Owner review required.'}
+        with patch('runtime.mcp_bridge.github_remote.read_demo_base', return_value=('c' * 40, base)) as read:
+            with self.assertRaisesRegex(ValueError, 'GITHUB_CODING_ARTIFACT_REQUIRED'):
+                self.app.operator_request(os.getuid(), request)
+            read.assert_not_called()
+        statement = {'reply_sha256': '1' * 64, 'evidence': {'signed_candidate': {
+            'receipt': {'capsule': {'expires_at': int(time.time()) + 290}},
+        }}}
+        files = {'agent-demo/contracts.py': 'VALUE = 1\n'}
+        handoff = SimpleNamespace(resolve=Mock(return_value=(statement, files)), verify_preimage=Mock())
+        self.app.openrouter_handoff = handoff
+        with patch('runtime.mcp_bridge.github_remote.read_demo_base', return_value=('c' * 40, base)), \
+                patch('runtime.mcp_bridge.github_remote.GitHubAppCredentialSource.configuration',
+                      return_value=({'installation_id': AIOA_GITHUB_INSTALLATION_ID}, None)), \
+                patch('runtime.mcp_bridge.github_remote.GitHubAppCredentialSource.mint') as mint:
+            result = self.app.operator_request(os.getuid(), request)
+            self.assertEqual('GITHUB_PROPOSED', result['status'])
+            self.assertTrue(result['approval_available'])
+            self.assertEqual(REPOSITORY, result['review']['repository'])
+            self.assertEqual(files, result['review']['files'])
+            wire.verify(self.app.identity.spki, result['signature'],
+                        {key: value for key, value in result.items() if key != 'signature'})
+            operation = github_write._get(self.app, request['request_id']).payload['operation']
+            self.assertEqual(result['review']['expected_commit_sha'], operation['payload']['commit_sha'])
+            with self.assertRaisesRegex(ValueError, 'GITHUB_REQUEST_CONFLICT'):
+                self.app.operator_request(os.getuid(), {**request, 'title': 'Different title'})
+            handoff.resolve.return_value = (statement, {'agent-demo/contracts.py': 'VALUE = 2\n'})
+            with self.assertRaisesRegex(ValueError, 'GITHUB_CODING_ARTIFACT_CHANGED'):
+                github_write.dispatch(self.app, self.app.core.local_operator(Capability.OWNER_APPROVAL), {
+                    'op': 'github_write_approve', 'operation_id': request['request_id'],
+                    'review_digest': result['review_digest'],
+                })
+            mint.assert_not_called()
 
     def test_bad_review_and_missing_credentials_never_mint_or_dispatch(self):
         result=self.proposal()
@@ -183,6 +236,50 @@ class NativeGitHubWriteTests(unittest.TestCase):
                 history = self.app.operator_request(os.getuid(), {'op': 'github_write_list'})
                 self.assertEqual('GITHUB_UNKNOWN', history['operations'][0]['status'])
             network.assert_not_called()
+
+    def test_aioa_native_publication_reaches_only_exact_demo_ref_in_fixture(self):
+        from runtime.meta_hackathon import github_write
+        from runtime.mobile_gateway.service import plain
+
+        self.app.operator_request(os.getuid(),{'op':'chat_session_start','request_id':'f'*32,'local_money_limit_usd':None})
+        installation_id = AIOA_GITHUB_INSTALLATION_ID
+        operation_id = 'd' * 32
+        with patch('runtime.mcp_bridge.github_remote.GitHubAppCredentialSource.configuration',
+                   return_value=({'installation_id':installation_id},None)):
+            review = self.proposal(aioa_repository=True)
+            data = plain(self.app.mobile._get('native-github-'+operation_id).payload)
+        self.assertEqual(REPOSITORY, review['review']['repository'])
+        self.assertEqual('aioa/demo-'+operation_id, review['review']['branch'])
+        self.assertFalse(review['execution_authorized'])
+        port = protocol_fixture.RemoteExecutionTests()
+        port.setUp()
+        port.plan,port.base = github_write._decode(data)
+        port.tree = port.plan.tree_for(port.base)
+        port.commit = port.plan.commit_sha_for_tree(port.tree.sha)
+        port.credential = InstallationCredential(
+            'ghs_NATIVE_TEST_FIXTURE_ONLY', installation_id, int(time.time())+3600, 'a'*64, 'LIVE',
+            repository_id=port.plan.repository_id, repository=port.plan.repository, plan_digest=port.plan.digest,
+        )
+        port.marker_assertion = lambda: self.assertIsNotNone(self.app.mobile._get('github-step-'+operation_id+'-tree'))
+        with (patch('runtime.mcp_bridge.github_remote.GitHubAppCredentialSource.configuration',
+                    return_value=({'installation_id':installation_id},None)),
+              patch('runtime.mcp_bridge.github_remote.GitHubAppCredentialSource.mint',return_value=port.credential) as mint,
+              patch('runtime.mcp_bridge.github_remote._https_once',side_effect=port.transport)):
+            for digest in ('0'*64, review['review_digest']):
+                action = {'op':'github_write_approve','operation_id':operation_id,'review_digest':digest}
+                if digest != review['review_digest']:
+                    with self.assertRaises(wire.MobileError):
+                        self.app.operator_request(os.getuid(), action)
+                    mint.assert_not_called()
+                    continue
+                self.app.operator_request(os.getuid(), action)
+            self.app.missions._workers['github-'+operation_id].join(timeout=20)
+            state = self.app.operator_request(os.getuid(),{'op':'github_write_status','operation_id':operation_id})
+        self.assertEqual('GITHUB_VERIFIED', state['status'], state.get('error'))
+        self.assertEqual(port.commit, state['result']['receipt']['commit_sha'])
+        self.assertEqual(port.tree.sha, state['result']['observation']['tree_sha'])
+        posts = [(path, payload) for method, path, payload in port.calls if method == 'POST']
+        self.assertEqual(list(port.plan.steps(port.base, port.tree).values()), posts)
 
     def test_native_owner_to_core_to_git_protocol_receipt_is_offline_test_only(self):
         from dataclasses import replace

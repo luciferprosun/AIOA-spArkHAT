@@ -49,12 +49,12 @@ def restore_record(raw: str, digest: str, *, kind: RecordKind, scope: OwnerScope
             OwnerScope(**data["scope"]),
             data["revision"],
             data["payload"],
+            expected_canonical=raw,
         )
         if (
             record.kind is not kind
             or record.scope != scope
             or record.payload_digest != digest
-            or canonical_record(record) != raw
         ):
             raise ValueError("record identity")
         return record

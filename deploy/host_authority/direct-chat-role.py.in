@@ -1,0 +1,18 @@
+"""Fixed child entry. Only the original supervisor supplies role descriptors."""
+
+import sys
+
+
+if __name__ == '__main__':
+    if (len(sys.argv) != 2 or sys.argv[0] != '/opt/aioa-direct-chat/image/direct-chat-role.py'
+            or sys.argv[1] not in ('core', 'broker', 'console')
+            or not (sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode)):
+        raise SystemExit(78)
+    sys.path[:] = ['/usr/lib/python3.12', '/usr/lib/python3.12/lib-dynload',
+                   '/opt/aioa-direct-chat/image', '/opt/aioa-direct-chat/image/runtime']
+    from runtime.host_authority_platform.bootstrap import role_main
+
+    try:
+        role_main(sys.argv[1])
+    except Exception:
+        raise SystemExit(78) from None

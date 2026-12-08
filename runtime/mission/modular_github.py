@@ -1,0 +1,273 @@
+"""Public GitHub observations for a repository and branch selected by the operator."""
+import base64
+import difflib
+import hashlib
+import json
+import re
+import time
+from urllib.parse import quote
+
+from providers.exact import ExactCallError
+from runtime.mcp_bridge import github_ci, github_remote, native_read
+from runtime.mcp_bridge.github_collaboration import CollaborationRead, GitHubCollaborationReader
+from runtime.memory_patch.contracts.serialization import canonical_sha256
+from runtime.mission.git_publish import DEMO_REPOSITORY, DEMO_REPOSITORY_ID
+from runtime.mobile_gateway.wire import RESPONSE_LIMIT, strict_json
+
+REPOSITORIES = dict(native_read.CONTEXT_REPOSITORIES.values())
+BRANCH = 'main'
+OPERATIONS = {
+    'github_repository': 'Read repository metadata, selected branch head, and root file names.',
+    'github_source': 'Read the exact source file selected by the owner at the selected branch head.',
+    'github_diff': 'Compare the selected file at the selected branch head with its first parent.',
+    'github_branches': 'List the first page of branches and their commit SHAs.',
+    'github_commits': 'List recent commits on the selected branch.',
+    'github_issues': 'Read the first page of repository issues.',
+    'github_pull_requests': 'Read the latest repository pull request.',
+    'github_ci': 'Read the latest GitHub Actions status for the selected branch head.',
+}
+FILE_OPERATIONS = frozenset({'github_source', 'github_diff'})
+PATH = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*){0,3}')
+SHA = re.compile(r'[a-f0-9]{40}')
+
+
+def require(condition, code='MOD_GITHUB_READ_UNVERIFIED'):
+    if not condition:
+        raise ExactCallError(code)
+
+
+def targets():
+    return [{'repository': name, 'branches': [BRANCH]} for name in REPOSITORIES]
+
+
+def selection(value, tool_names):
+    require(type(value) is dict and set(value) == {'repository', 'branch', 'path'},
+            'MOD_GITHUB_SCOPE_DENIED')
+    repository, branch, path = (value[key] for key in ('repository', 'branch', 'path'))
+    require(type(repository) is str and repository in REPOSITORIES and branch == BRANCH
+            and type(path) is str and (path == '' or len(path) <= 160 and PATH.fullmatch(path))
+            and (not FILE_OPERATIONS.intersection(tool_names) or path),
+            'MOD_GITHUB_SCOPE_DENIED')
+    return repository, branch, path
+
+
+def file_diff(path, before, after):
+    """Preserve final-newline changes in the displayed unified diff."""
+    def lines(text):
+        if not text:
+            return []
+        body = text.split('\n')
+        return [line + '\n' for line in body[:-1]] + ([body[-1]] if body[-1] else [])
+
+    delta = difflib.unified_diff(
+        lines(before), lines(after),
+        fromfile='/dev/null' if before is None else 'a/' + path,
+        tofile='/dev/null' if after is None else 'b/' + path,
+    )
+    return ''.join(line if line.endswith('\n') else line + '\n\\ No newline at end of file\n'
+                   for line in delta)
+
+
+def publication_preview(files, candidate, title, body, protected):
+    """Prepare a synthetic add-file proposal for review without creating a Core warrant."""
+    require(type(title) is str and title.strip() and len(title.encode()) <= 160
+            and all(char.isprintable() for char in title)
+            and type(body) is str and body.strip() and len(body.encode()) <= 4000
+            and all(char.isprintable() or char in '\n\t' for char in body)
+            and not protected(title) and not protected(body), 'MOD_GITHUB_PR_TEXT_DENIED')
+    require(files and len({path.casefold() for path in files}) == len(files)
+            and sum(len(text.encode()) for text in files.values()) <= 16384
+            and all(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,47}\.(?:md|py)', path)
+                    and not re.fullmatch(r'(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])', path.split('.')[0])
+                    and 0 < len(text.encode()) <= 8192 and text.endswith('\n')
+                    and all(char.isprintable() or char in '\n\t' for char in text)
+                    and not protected(path) and not protected(text) for path, text in files.items()),
+            'MOD_GITHUB_PR_FILES_DENIED')
+    proposed = {'schema': 'aioa.muse.github-change.v1', 'operation': 'code.commit_draft_pr',
+                'target_repo': DEMO_REPOSITORY, 'title': title, 'body': body,
+                'files': {'agent-demo/' + path: text for path, text in sorted(files.items())}}
+    proposal_digest = canonical_sha256(proposed)
+    operation_id = proposal_digest[:32]
+    return {'state': 'HELD', 'candidate_sha256': candidate, 'proposal_sha256': proposal_digest,
+            'repository': DEMO_REPOSITORY, 'repository_id': DEMO_REPOSITORY_ID,
+            'base_ref': BRANCH, 'base_sha': None, 'base_tree_sha': None,
+            'branch': 'aioa/muse-' + operation_id, 'ref': 'refs/heads/aioa/muse-' + operation_id, 'draft': True,
+            'files': {path: hashlib.sha256(text.encode()).hexdigest() for path, text in proposed['files'].items()},
+            'target_confirmed_disposable': False, 'mode': 'PROPOSAL_ONLY',
+            'commit_message': title + '\n\nAIOA operation: ' + operation_id + '\n',
+            'title': title, 'body': body,
+            'diff': ''.join(file_diff(path, None, text) for path, text in proposed['files'].items()),
+            'required': 'Confirm the proposed repository is disposable. Bind the qualified Native GitHub Core '
+                        'and scoped App installation to read the base SHA and tree. Then approve the exact '
+                        'synthetic change, new ref, commit message and draft pull request through that Core.'}
+
+
+def _sha(value):
+    require(type(value) is str and SHA.fullmatch(value))
+    return value
+
+
+class PublicGitHubWorkspace:
+    """Compose the existing fixed-host transport and typed read projections."""
+
+    def __init__(self, scope, cancel, deadline, *, repository_id=None, scoped_transport=None,
+                 scoped_visibility='private'):
+        self.repository, self.branch, self.path = scope
+        self.repository_id = REPOSITORIES[self.repository] if repository_id is None else repository_id
+        require(scoped_transport is None or scoped_visibility in ('public', 'private'))
+        self.visibility = 'public' if scoped_transport is None else scoped_visibility
+        self.scoped_transport = scoped_transport
+        self.prefix = '/repos/' + self.repository
+        self.url = 'https://github.com/' + self.repository
+        self.cancel = cancel
+        self.deadline = min(deadline, time.monotonic() + 15)
+        self.requests = 0
+        self.response_statuses = []
+
+    def check(self):
+        self.cancel.check(self.deadline)
+
+    def _transport(self, method, path, payload, bearer, cancel, timeout):
+        self.check()
+        require(method == 'GET' and payload is bearer is None and cancel is self.cancel
+                and (path == self.prefix or path.startswith(self.prefix + '/'))
+                and self.requests < 15)
+        self.requests += 1
+        send = self.scoped_transport or github_remote._https_once
+        result = send(
+            'GET', path, None, None, cancel, min(timeout, self.deadline - time.monotonic()))
+        self.response_statuses.append(result[0])
+        self.check()
+        return result
+
+    def _get(self, suffix=''):
+        status, body = self._transport('GET', self.prefix + suffix, None, None, self.cancel, 8)
+        require(status == 200, 'MOD_GITHUB_HTTP_' + str(status))
+        return strict_json(body, limit=RESPONSE_LIMIT)
+
+    def _head(self):
+        head = self._get('/branches/' + quote(self.branch, safe=''))
+        require(head.get('name') == self.branch and type(head.get('protected')) is bool)
+        return _sha(head['commit']['sha']), head['protected']
+
+    def _collaboration(self, kind, sha=None):
+        reader = GitHubCollaborationReader(self.repository_id, self.repository, transport=self._transport)
+        return reader.read(CollaborationRead(kind, sha=sha), check=self.check,
+                           cancel=self.cancel, deadline=self.deadline)
+
+    def _latest_pull(self):
+        # A GitHub PR response contains both base and head repository metadata.
+        # A one-row page stays within the fixed transport's response limit.
+        status, raw = self._transport('GET', self.prefix + '/pulls?state=all&per_page=1',
+                                      None, None, self.cancel, 8)
+        require(status == 200, 'MOD_GITHUB_HTTP_' + str(status))
+        rows = strict_json(b'{"items":' + raw + b'}', limit=RESPONSE_LIMIT)['items']
+        require(type(rows) is list and len(rows) <= 1 and all(type(row) is dict for row in rows))
+        reader = GitHubCollaborationReader(self.repository_id, self.repository, transport=self._transport)
+        return [reader._project_target(row, 'pull_request') for row in rows]
+
+    def _tree(self, sha):
+        value = self._get('/git/trees/' + _sha(sha))
+        require(value.get('sha') == sha and value.get('truncated') is False
+                and type(value.get('tree')) is list and all(type(row) is dict for row in value['tree']))
+        return value['tree']
+
+    def _file(self, tree):
+        parts = self.path.split('/')
+        for index, name in enumerate(parts):
+            rows = [row for row in self._tree(tree) if row.get('path') == name]
+            if not rows:
+                return None
+            require(len(rows) == 1)
+            row = rows[0]
+            tree = _sha(row.get('sha'))
+            if index < len(parts) - 1:
+                require(row.get('type') == 'tree' and row.get('mode') == '040000')
+            else:
+                require(row.get('type') == 'blob' and row.get('mode') in ('100644', '100755'),
+                        'MOD_GITHUB_FILE_TYPE_DENIED')
+        blob = self._get('/git/blobs/' + tree)
+        require(blob.get('sha') == tree and blob.get('encoding') == 'base64'
+                and type(blob.get('size')) is int and 0 <= blob['size'] <= 4096,
+                'MOD_GITHUB_FILE_LIMIT')
+        raw = base64.b64decode(blob['content'].replace('\n', ''), validate=True)
+        require(len(raw) == blob['size'] and hashlib.sha1(f'blob {len(raw)}\0'.encode() + raw).hexdigest() == tree)
+        text = raw.decode('utf-8')
+        require('\0' not in text and '\r' not in text, 'MOD_GITHUB_FILE_TYPE_DENIED')
+        return {'path': self.path, 'blob_sha': tree, 'sha256': hashlib.sha256(raw).hexdigest(), 'text': text}
+
+    def read(self, tool, protected):
+        repo = self._get()
+        require(self.scoped_transport is None or tool in ('github_repository', 'github_source'),
+                'MOD_GITHUB_SCOPE_DENIED')
+        require(type(repo.get('id')) is int and repo['id'] == self.repository_id
+                and repo.get('full_name') == self.repository and repo.get('visibility') == self.visibility
+                and repo.get('private') is (self.visibility == 'private') and repo.get('html_url') == self.url,
+                'MOD_GITHUB_PUBLIC_REPOSITORY_REQUIRED' if self.visibility == 'public'
+                else 'MOD_GITHUB_PRIVATE_REPOSITORY_REQUIRED')
+        data = {'repository': self.repository, 'repository_id': self.repository_id,
+                'url': self.url, 'visibility': self.visibility, 'taint': 'REMOTE_UNTRUSTED_DATA'}
+        if tool == 'github_pull_requests':
+            data.update(items=[{key: value for key, value in row.items() if key != 'body'}
+                               for row in self._latest_pull()], page_size=1)
+        elif tool in ('github_branches', 'github_issues'):
+            page = self._collaboration(tool.removeprefix('github_'))
+            rows = page['items']
+            # Keep list metadata in the model context. Issue and PR bodies are outside this view.
+            data.update(items=[{key: value for key, value in row.items() if key != 'body'} for row in rows],
+                        has_more=page['next_page'] is not None)
+        else:
+            head, branch_protected = self._head()
+            data.update(branch=self.branch, head_sha=head, commit_url=self.url + '/commit/' + head)
+            if tool == 'github_ci':
+                runs = self._get('/actions/runs?head_sha=' + head + '&per_page=1')
+                rows = runs.get('workflow_runs')
+                require(type(rows) is list and type(runs.get('total_count')) is int
+                        and runs['total_count'] >= 0 and len(rows) == min(runs['total_count'], 1))
+                items = []
+                for row in rows:
+                    number = row.get('id')
+                    require(type(number) is int and number > 0 and row.get('head_sha') == head
+                            and row.get('repository', {}).get('id') == self.repository_id)
+                    items.append({'run_id': number, 'state': github_ci._state(row),
+                                  'status': row.get('status'), 'conclusion': row.get('conclusion'),
+                                  'url': self.url + '/actions/runs/' + str(number)})
+                data.update(items=items, total_count=runs['total_count'], required_checks_verified=False)
+            elif tool == 'github_commits':
+                # The collaboration reader's commit binding pins the head and first-parent chain.
+                commits = []
+                while head and len(commits) < 3:
+                    commit, = self._collaboration('commit', sha=head)['items']
+                    commits.append({**commit, 'url': self.url + '/commit/' + head})
+                    head = next(iter(commit['parent_shas']), None)
+                data['items'] = commits
+            else:
+                commit, = self._collaboration('commit', sha=head)['items']
+                tree = commit['tree_sha']
+                data['tree_sha'] = tree
+                if tool == 'github_repository':
+                    data.update(default_branch=repo['default_branch'], protected=branch_protected)
+                    if self.visibility == 'public':
+                        files = [row['path'] for row in self._tree(tree)
+                                 if type(row.get('path')) is str and PATH.fullmatch(row['path'])
+                                 and not protected(row['path'])]
+                        data.update(root_entries=files[:30], truncated=len(files) > 30)
+                else:
+                    file = self._file(tree)
+                    data.update(path=self.path, file_url=self.url + '/blob/' + head + '/' + quote(self.path))
+                    if tool == 'github_source':
+                        require(file is not None, 'MOD_GITHUB_FILE_NOT_FOUND')
+                        data.update(file)
+                    else:
+                        parent = next(iter(commit['parent_shas']), None)
+                        before = self._file(self._collaboration('commit', sha=parent)['items'][0]['tree_sha']) if parent else None
+                        require(before is not None or file is not None, 'MOD_GITHUB_FILE_NOT_FOUND')
+                        data.update(parent_sha=parent, before_sha256=before and before['sha256'],
+                                    after_sha256=file and file['sha256'],
+                                    diff=file_diff(self.path, before and before['text'], file and file['text']))
+        display = json.dumps(data, ensure_ascii=False)
+        require(len(display.encode()) <= 16000 and not protected(display)
+                and all(not protected(value) for value in (data.get('text', ''), data.get('diff', ''))),
+                'MOD_GITHUB_PROTECTED_OR_OVERSIZED')
+        self.check()
+        return data

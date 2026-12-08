@@ -1,0 +1,397 @@
+"""Anonymous HTTPS document reads and English Wikipedia search for the private agent."""
+import http.client
+from contextlib import contextmanager
+from contextvars import ContextVar
+import hashlib
+from html.parser import HTMLParser
+import ipaddress
+import json
+from queue import Empty, Queue
+import re
+import socket
+import ssl
+import threading
+import time
+from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit
+
+from runtime.meta_hackathon.network_admission import _public_ips
+from providers.exact import CancellationToken, ExactCallError, _SettlementHTTPResponse
+from runtime.secret_redaction import contains_sensitive_material, redact_sensitive_text
+
+_SEARCH_HOST = 'en.wikipedia.org'
+_MAX_BYTES = 512 * 1024
+_RESOLVERS = threading.BoundedSemaphore(2)
+_DOCUMENT_STEP = ContextVar('owner_document_step', default=None)
+_LABEL = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+
+
+def page_url(url, *, search=False):
+    """Validate the authority and request target before DNS or user display."""
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname or ''
+        decoded = unquote(url)
+        if (len(url) > 1024 or not url.isascii() or not all(32 < ord(c) < 127 for c in url)
+                or '\\' in decoded or any(ord(c) < 32 or ord(c) == 127 for c in decoded)
+                or parsed.scheme != 'https' or parsed.netloc != host or '#' in url
+                or unquote(parsed.path).startswith('//')
+                or not re.fullmatch(rf'(?:{_LABEL}\.)+{_LABEL}', host)
+                or host.rsplit('.', 1)[-1].isdigit()
+                or host.endswith(('.localhost', '.local', '.internal', '.onion', '.test', '.invalid'))
+                or any(label.startswith('xn--') for label in host.split('.'))
+                or ('?' in url and not search) or contains_sensitive_material(decoded)):
+            raise ValueError
+        if search and (host != _SEARCH_HOST or parsed.path != '/w/rest.php/v1/search/page'):
+            raise ValueError
+        return parsed
+    except (ValueError, TypeError, AttributeError):
+        raise ExactCallError('WEB_URL_DENIED') from None
+
+
+def _resolve(host, check, *, pinned=None, lookup_host=None):
+    # getaddrinfo has no portable cancellation interface. Keep stragglers bounded
+    # and discard their answers when the calling turn stops or times out.
+    check()
+    if not _RESOLVERS.acquire(blocking=False):
+        raise ExactCallError('WEB_DNS_BUSY')
+    answers = Queue(maxsize=1)
+
+    def lookup():
+        try:
+            lookup_address = socket.getaddrinfo if lookup_host is None else lookup_host
+            answers.put(lookup_address(host + '.', 443, type=socket.SOCK_STREAM))
+        except OSError:
+            answers.put(())
+        finally:
+            _RESOLVERS.release()
+
+    worker = threading.Thread(target=lookup, daemon=True)
+    try:
+        worker.start()
+    except RuntimeError:
+        _RESOLVERS.release()
+        raise ExactCallError('WEB_DNS_UNAVAILABLE') from None
+    while True:
+        check()
+        try:
+            rows = answers.get(timeout=.05)
+            break
+        except Empty:
+            continue
+    if not rows:
+        raise ExactCallError('WEB_DNS_UNAVAILABLE')
+    addresses = tuple(dict.fromkeys(row[4][0] for row in rows))
+    if not _public_ips(addresses):
+        raise ExactCallError('WEB_DNS_DENIED')
+    if pinned is not None:
+        # Reject changes even when both sets are public. The socket below uses
+        # the numeric address from this lookup, with no second resolution.
+        current = frozenset(ipaddress.ip_address(value) for value in addresses)
+        if any(ip.is_reserved or getattr(ip, 'scope_id', None) for ip in current):
+            raise ExactCallError('WEB_DNS_DENIED')
+        if pinned and current != pinned:
+            raise ExactCallError('WEB_DNS_CHANGED')
+        pinned.update(current)
+    # IPv4-only connections avoid platform-dependent IPv6 translation and tunnels.
+    for family, kind, protocol, _, address in rows:
+        if family == socket.AF_INET and _public_ipv4_endpoint(address):
+            return family, kind, protocol, address
+    raise ExactCallError('WEB_IPV4_UNAVAILABLE')
+
+
+def _public_ipv4_endpoint(address):
+    if len(address) != 2 or address[1] != 443:
+        return False
+    try:
+        ip = ipaddress.IPv4Address(address[0])
+        return ip.is_global and not ip.is_reserved
+    except ValueError:
+        return False
+
+
+def origin_page_url(url, origin):
+    """Validate a document request against one exact HTTPS origin."""
+    parsed = page_url(url)
+    if origin != f'https://{parsed.hostname}' or not (url == origin or url.startswith(origin + '/')):
+        raise ExactCallError('WEB_ORIGIN_DENIED')
+    return parsed
+
+
+def _origin_redirect(location, origin):
+    # A narrow redirect grammar avoids normalization hiding a different
+    # authority, protocol, or request target before validation.
+    if location.startswith('/') and not location.startswith('//'):
+        return origin + location
+    if location.startswith('https://'):
+        return location
+    raise ExactCallError('WEB_REDIRECT_DENIED')
+
+
+def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, origin=None,
+         offline_wire=None, origin_pins=None):
+    def check():
+        cancel.check(deadline)
+
+    pinned = origin_pins
+    if origin is not None and pinned is None:
+        pinned = set()
+    for _ in range(3):
+        check()
+        parsed = origin_page_url(url, origin) if pinned is not None else page_url(url, search=search)
+        if protected(unquote(url)):
+            raise ExactCallError('WEB_PROTECTED_VALUE')
+        lookup = {} if offline_wire is None else {'lookup_host': offline_wire.resolve}
+        endpoint = (_resolve(parsed.hostname, check, pinned=pinned, **lookup) if pinned is not None
+                    else _resolve(parsed.hostname, check))
+        family, kind, protocol, address = endpoint
+        context = ssl.create_default_context() if offline_wire is None else offline_wire
+        open_socket = socket.socket if offline_wire is None else offline_wire.socket
+        connection = http.client.HTTPSConnection(parsed.hostname, context=context)
+        connection.response_class = _SettlementHTTPResponse
+        connection.auto_open = 0
+        watchdog = threading.Timer(max(.001, deadline - time.monotonic()), cancel.interrupt_transport)
+        watchdog.daemon = True
+        watchdog_started = False
+        try:
+            cancel.attach(connection)
+            watchdog.start()
+            watchdog_started = True
+            with open_socket(family, kind, protocol) as raw_socket:
+                cancel.track_socket(raw_socket)
+                check()
+                raw_socket.settimeout(max(.001, deadline - time.monotonic()))
+                raw_socket.connect(address)
+                if pinned is not None and raw_socket.getpeername() != address:
+                    raise ExactCallError('WEB_PEER_DENIED')
+                # Preserve the validated hostname for certificate verification/SNI.
+                transport = context.wrap_socket(raw_socket, server_hostname=parsed.hostname,
+                                                             do_handshake_on_connect=False)
+                connection.sock = transport
+                cancel.track_socket(transport)
+                check()
+                transport.do_handshake()
+                target = parsed.path or '/'
+                if parsed.query:
+                    target += '?' + parsed.query
+                check()
+                connection.request('GET', target, headers={
+                    'User-Agent': 'AIOA-spArkHAT/0.2 (https://github.com/luciferprosun/AIOA-spArkHAT)',
+                    'Accept-Encoding': 'identity',
+                    'Accept': 'application/json' if search else 'text/html, text/plain',
+                })
+                with connection.getresponse() as response:
+                    check()
+                    if response.status in (301, 302, 303, 307, 308):
+                        locations = response.headers.get_all('Location', [])
+                        if search or len(locations) != 1 or not locations[0]:
+                            raise ExactCallError('WEB_REDIRECT_DENIED')
+                        url = (_origin_redirect(locations[0], origin) if pinned is not None
+                               else urljoin(url, locations[0]))
+                        continue
+                    if response.status != 200:
+                        raise ExactCallError(f'WEB_HTTP_{response.status}')
+                    if pinned is not None:
+                        if (len(response.headers.get_all('Content-Type', [])) != 1
+                                or any(len(response.headers.get_all(header, [])) > 1 for header in
+                                       ('Content-Encoding', 'Content-Disposition'))):
+                            raise ExactCallError('WEB_CONTENT_UNSUPPORTED')
+                        lengths = response.headers.get_all('Content-Length', [])
+                        encodings = response.headers.get_all('Transfer-Encoding', [])
+                        if (len(lengths) + len(encodings) > 1
+                                or lengths and not re.fullmatch('[0-9]{1,10}', lengths[0])
+                                or encodings and not response.chunked):
+                            raise ExactCallError('WEB_RESPONSE_FRAMING_DENIED')
+                    content_type = response.headers.get_content_type()
+                    allowed = ('application/json',) if search else ('text/html', 'text/plain')
+                    if (content_type not in allowed or response.headers.get('Content-Encoding', 'identity').lower()
+                            != 'identity' or response.headers.get('Content-Disposition', '').lower().startswith('attachment')):
+                        raise ExactCallError('WEB_CONTENT_UNSUPPORTED')
+                    body = bytearray()
+                    # read1 closes a Connection: close stream on the final declared byte.
+                    while len(body) <= _MAX_BYTES and response.length != 0:
+                        check()
+                        transport.settimeout(max(.001, deadline - time.monotonic()))
+                        chunk = response.read1(min(8192, _MAX_BYTES + 1 - len(body)))
+                        if not chunk:
+                            if response.length:
+                                raise ExactCallError('WEB_INCOMPLETE_RESPONSE')
+                            break
+                        body.extend(chunk)
+                    check()
+                    truncated = len(body) > _MAX_BYTES
+                    if pinned is not None and truncated:
+                        raise ExactCallError('WEB_DOCUMENT_TOO_LARGE')
+                    return url, content_type, bytes(body[:_MAX_BYTES]), truncated
+        except (OSError, http.client.HTTPException, ValueError):
+            check()
+            raise ExactCallError('WEB_TRANSPORT_UNAVAILABLE') from None
+        finally:
+            watchdog.cancel()
+            if pinned is not None and watchdog_started:
+                watchdog.join()
+            cancel.detach()
+            connection.close()
+    raise ExactCallError('WEB_REDIRECT_LIMIT')
+
+
+class _PageLinks(HTMLParser):
+    """Offer bounded same-origin document anchors. No embedded resource is loaded."""
+    _INERT = {'head', 'script', 'style', 'template', 'noscript', 'form', 'iframe', 'object',
+              'svg', 'math', 'canvas', 'audio', 'video', 'textarea', 'select', 'button'}
+    _VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta',
+             'param', 'source', 'track', 'wbr'}
+
+    def __init__(self, base, origin, protected):
+        super().__init__(convert_charrefs=True)
+        self.base, self.origin, self.protected = base, origin, protected
+        self.links = []
+        self.has_base = False
+        self.suppressed = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'base' and any(name == 'href' for name, _ in attrs):
+            self.has_base = True
+        if tag in self._VOID:
+            return
+        if self.suppressed or tag in self._INERT or any(
+                name in ('style', 'hidden', 'inert') or name == 'aria-hidden' and value == 'true'
+                for name, value in attrs):
+            self.suppressed.append(tag)
+            return
+        if tag != 'a' or len(self.links) >= 16 or self.has_base:
+            return
+        if any(name in ('download', 'ping', 'target') or name.startswith('on')
+               for name, _ in attrs):
+            return
+        hrefs = [value for name, value in attrs if name == 'href']
+        if len(hrefs) != 1 or not hrefs[0]:
+            return
+        href = hrefs[0]
+        if (len(href) > 1024 or not href.isascii() or any(not 32 < ord(c) < 127 for c in href)
+                or href.startswith('//') or '\\' in unquote(href) or '#' in href or '?' in href):
+            return
+        try:
+            if urlsplit(href).scheme and not href.startswith('https://'):
+                return
+            destination = urljoin(self.base, href)
+            origin_page_url(destination, self.origin)
+        except (ExactCallError, ValueError):
+            return
+        if destination != self.base and destination not in self.links and not self.protected(unquote(destination)):
+            self.links.append(destination)
+
+    def handle_endtag(self, tag):
+        if self.suppressed and self.suppressed[-1] == tag:
+            self.suppressed.pop()
+
+
+class DocumentLinkStep:
+    """Capture one existing broker GET and carry its DNS pins to the next owner click."""
+    def __init__(self, url, origin, pins=()):
+        self.url, self.origin = url, origin
+        self.pins = set(pins)
+        self.used = False
+        self.final_url = self.body_sha256 = None
+        self.links = ()
+
+    @contextmanager
+    def capture(self):
+        if self.used or _DOCUMENT_STEP.get() is not None:
+            raise ExactCallError('BROWSER_NAVIGATION_SCOPE_DENIED')
+        token = _DOCUMENT_STEP.set(self)
+        try:
+            yield
+        finally:
+            _DOCUMENT_STEP.reset(token)
+
+    def observe(self, final_url, content_type, body, protected):
+        if content_type == 'text/html':
+            parser = _PageLinks(final_url, self.origin, protected)
+            parser.feed(body.decode('utf-8', 'replace'))
+            parser.close()
+            self.links = () if parser.has_base else tuple(parser.links)
+        self.final_url = final_url
+        self.body_sha256 = hashlib.sha256(body).hexdigest()
+
+
+def fetch_origin_document(url, origin, cancel, deadline, *, protected, offline_wire=None):
+    """Read one bounded, anonymous document. This port cannot fetch subresources."""
+    origin_page_url(url, origin)
+    step = _DOCUMENT_STEP.get()
+    if step is not None:
+        if step.used or (url, origin) != (step.url, step.origin):
+            raise ExactCallError('BROWSER_NAVIGATION_SCOPE_DENIED')
+        step.used = True
+    final_url, content_type, body, _ = _get(url, cancel, deadline, protected=protected,
+                                           origin=origin, offline_wire=offline_wire,
+                                           origin_pins=step.pins if step is not None else None)
+    if step is not None:
+        step.observe(final_url, content_type, body, protected)
+    return final_url, content_type, body
+
+
+class _Text(HTMLParser):
+    _SKIP = {'script', 'style', 'template', 'noscript', 'svg', 'iframe', 'nav', 'footer'}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self.hidden = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self._SKIP:
+            self.hidden.append(tag)
+
+    def handle_endtag(self, tag):
+        if self.hidden and self.hidden[-1] == tag:
+            self.hidden.pop()
+
+    def handle_data(self, data):
+        if not self.hidden and data.strip():
+            self.parts.append(data)
+
+
+def _visible(text):
+    parser = _Text()
+    parser.feed(text)
+    parser.close()
+    return ' '.join(' '.join(parser.parts).split())
+
+
+def fetch_page(url, cancel, deadline, *, protected):
+    url, content_type, body, truncated = _get(url, cancel, deadline, protected=protected)
+    body = body.decode('utf-8', 'replace')
+    text = _visible(body) if content_type == 'text/html' else ' '.join(body.split())
+    if not text:
+        raise ExactCallError('WEB_NO_TEXT')
+    if protected(text, detect_common=False):
+        raise ExactCallError('WEB_PROTECTED_VALUE')
+    text = redact_sensitive_text(text)
+    return {'url': url, 'text': text[:4500], 'truncated': truncated or len(text) > 4500}
+
+
+def search_pages(query, cancel, deadline, *, protected):
+    endpoint = f'https://{_SEARCH_HOST}/w/rest.php/v1/search/page?'
+    _, _, body, truncated = _get(endpoint + urlencode({'q': query, 'limit': 3}), cancel, deadline,
+                                 search=True, protected=protected)
+    try:
+        pages = json.loads(body)['pages']
+        if truncated or type(pages) is not list or len(pages) > 3:
+            raise ValueError
+        results = []
+        for page in pages:
+            key = page['key']
+            if not isinstance(key, str) or not key or key in {'.', '..'} or '/' in key:
+                continue
+            url = f'https://{_SEARCH_HOST}/wiki/' + quote(key, safe='')
+            page_url(url)
+            title = page['title']
+            snippet = _visible(page.get('excerpt') or '')
+            if type(title) is not str or any(protected(value, detect_common=False)
+                                             for value in (unquote(url), title, snippet)):
+                continue
+            results.append({'url': url, 'title': redact_sensitive_text(title)[:180],
+                            'snippet': redact_sensitive_text(snippet)[:350]})
+        return {'index': 'English Wikipedia', 'results': results}
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise ExactCallError('WEB_SEARCH_RESPONSE_INVALID') from None

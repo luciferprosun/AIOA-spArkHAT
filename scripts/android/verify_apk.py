@@ -51,9 +51,13 @@ def parse_badging(text, *, channel=None):
     lib.require(minimum.group(1)=='26' and target.group(1)=='36','BLOCKED_APK_SDK')
     # Google's existing code-scanner dependency reads connectivity state.
     # Neither network changes nor camera/location access are allowed here.
-    lib.require('android.permission.INTERNET' in permissions and permissions <= {
+    allowed_permissions = {
         'android.permission.INTERNET','android.permission.ACCESS_NETWORK_STATE',
-        cosmic4.PACKAGE+'.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION' if is_cosmic4 else RECEIVER_PERMISSION},'BLOCKED_APK_PERMISSIONS')
+        cosmic4.PACKAGE+'.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION' if is_cosmic4 else RECEIVER_PERMISSION}
+    if not is_cosmic4 and p.groups() == ('eu.sparkhat.aioa.companion', '4', '0.3.1-cosmic'):
+        allowed_permissions.add('android.permission.USE_BIOMETRIC')
+    lib.require('android.permission.INTERNET' in permissions and permissions <= allowed_permissions,
+                'BLOCKED_APK_PERMISSIONS')
     return {'package':p.group(1),'version_code':int(p.group(2)),'version_name':p.group(3),'min_sdk':26,'target_sdk':36,
         'permissions':sorted(permissions),'debuggable':'application-debuggable' in text}
 

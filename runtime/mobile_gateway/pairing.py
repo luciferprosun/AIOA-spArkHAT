@@ -6,6 +6,7 @@ approve the exact request digest. No provider, listener, database or Core here.
 import secrets
 from runtime.core_admission import Capability
 from runtime.memory_patch.persistence.ports import RecordKind
+from runtime.memory_patch.persistence._guardian_native import native_producer
 from . import wire
 from .service import plain, require
 
@@ -37,7 +38,10 @@ class Pairing:
         require(row is not None)
         self._bound(row.payload)
         if spki is not None:require(row.payload['device_spki']==spki)
-        if active:require(not row.payload['revoked'],403)
+        if active:
+            require(not row.payload['revoked'],403)
+            if self.g.protected_transport:
+                tx.require_current(row)
         return row
 
     def _nonce(self,tx,row,value):
@@ -56,7 +60,8 @@ class Pairing:
         data['nonce_count']=data.get('nonce_count',0)+1
         return self._save(tx,row.record_id,data,row)
 
-    def owner(self,principal,value):
+    @native_producer
+    def owner(self,principal,value,*,capture=None):
         g=self.g
         with g._lock:
             g._ready();g.core.require(principal,Capability.OWNER_APPROVAL,scope=g.scope)
@@ -73,7 +78,7 @@ class Pairing:
                     require(len(tx.scan(RecordKind.OPERATION,limit=128,states=('MOBILE_PAIRING_INVITE',)))<128,429)
                     self._save(tx,'mobile-invite-'+invite['invite_id'],dict(state='MOBILE_PAIRING_INVITE',
                         packet=packet,used=False,core_instance_id=g.native_host.instance_id))
-                g._run(Capability.OWNER_APPROVAL,save,principal)
+                g._transport_run(op, value, save, capture=capture, principal=principal)
                 return packet
             if op=='pairing_list':
                 def listing(tx):
@@ -105,6 +110,7 @@ class Pairing:
                 def approve(tx):
                     row=tx.get(RecordKind.OPERATION,'mobile-pairing-'+value['request_id']);require(row is not None)
                     data=plain(row.payload);g._binding(data);self._bound(data)
+                    if g.protected_transport:tx.require_current(row)
                     require(now<data['expires_at'])
                     require(data['phase']=='PENDING',409)
                     require(value['request_digest']==data['request_digest'] and value['sas']==data['sas'])
@@ -124,7 +130,7 @@ class Pairing:
                     self._save(tx,key,binding,old)
                     data['phase']='APPROVED';self._save(tx,row.record_id,data,row)
                     return self._view(tx,tx.get(RecordKind.OPERATION,row.record_id))
-                return g._run(Capability.OWNER_APPROVAL,approve,principal)
+                return g._transport_run(op, value, approve, capture=capture, principal=principal)
             require(type(value['device_id']) is str and wire.HEX64.fullmatch(value['device_id']),400)
             def revoke(tx):
                 # Revocation must still close fresh legacy access after a prior
@@ -139,7 +145,7 @@ class Pairing:
                         invalidated=plain(grant.payload);invalidated.update(used=True,revoked=True)
                         self._save(tx,grant.record_id,invalidated,grant)
                 return {'device_id':value['device_id'],'revoked':True,'revoked_sessions':count}
-            return g._run(Capability.OWNER_APPROVAL,revoke,principal)
+            return g._transport_run(op, value, revoke, capture=capture, principal=principal)
 
     def _view(self,tx,row):
         data=row.payload
@@ -152,6 +158,7 @@ class Pairing:
         return {**{k:data[k] for k in ('request_id','request_digest','device_id','device_name','sas','expires_at')},
             'state':state,'automatic_retry':False}
 
+    @native_producer
     def handle(self,action,path,value):
         g=self.g;now=int(g.clock())
         require(set(value)==COMMON|EXTRA[action],400)
@@ -180,6 +187,7 @@ class Pairing:
             def begin(tx):
                 row=tx.get(RecordKind.OPERATION,'mobile-invite-'+invite['invite_id']);require(row is not None)
                 require(row.payload['core_instance_id']==g.native_host.instance_id)
+                if g.protected_transport:tx.require_current(row)
                 require(plain(row.payload['packet'])==packet)
                 require(not row.payload['used'],409)
                 key='mobile-pairing-'+value['request_id'];require(tx.get(RecordKind.OPERATION,key) is None,409)
@@ -192,12 +200,13 @@ class Pairing:
                 old=plain(row.payload);old['used']=True;self._save(tx,row.record_id,old,row)
                 self._nonce(tx,record,value)
                 return self._view(tx,record)
-            data=g._run(Capability.COMMIT,begin)
+            data=g._transport_run(action, value, begin)
         elif action in {'pairing_status','pairing_complete'}:
             def access(tx):
                 row=tx.get(RecordKind.OPERATION,'mobile-pairing-'+value['request_id']);require(row is not None)
                 require(row.payload['device_spki']==value['device_spki'])
                 g._binding(row.payload);self._bound(row.payload)
+                if g.protected_transport:tx.require_current(row)
                 row=self._nonce(tx,row,value)
                 if action=='pairing_status':return self._view(tx,row)
                 require(row.payload['phase']!='COMPLETED',409)
@@ -207,7 +216,7 @@ class Pairing:
                 require(binding.payload['approval_request_digest']==row.payload['request_digest'],403)
                 record=plain(row.payload);record['phase']='COMPLETED';self._save(tx,row.record_id,record,row)
                 return g._issue_session(tx,value['device_spki'],now,binding_id=device_id)
-            data=g._run(Capability.COMMIT,access)
+            data=g._transport_run(action, value, access)
         else:
             require(value['device_id']==device_id)
             def reconnect(tx):
@@ -228,12 +237,13 @@ class Pairing:
                     return result
                 challenge=tx.get(RecordKind.OPERATION,'mobile-challenge-'+device_id);require(challenge is not None)
                 saved=plain(challenge.payload);g._binding(saved);self._bound(saved)
+                if g.protected_transport:tx.require_current(challenge)
                 require(not saved['used'],409)
                 require(saved['device_id']==device_id and saved['challenge_id']==value['challenge_id'] and saved['challenge_nonce']==value['challenge_nonce']
                     and saved['approval_request_digest']==approval and now<saved['expires_at'])
                 saved['used']=True;self._save(tx,challenge.record_id,saved,challenge)
                 return g._issue_session(tx,value['device_spki'],now,binding_id=device_id)
-            data=g._run(Capability.COMMIT,reconnect)
+            data=g._transport_run(action, value, reconnect)
         response_proof=dict(schema='aioa.mobile.pairing-response.v1',method='POST',path=path,
             request_sha256=wire.digest(wire.canonical(value)),nonce=value['nonce'],audience=g.identity.audience,
             origin=g.origin,source_sha=g.source[0],capsule_digest=g.source[1],owner_scope_digest=g.owner_scope_digest,

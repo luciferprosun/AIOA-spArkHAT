@@ -5,12 +5,13 @@ It reuses Native's admitted owner, SQLite, host signer, worker cancellation,
 warrant ledger, policy epoch, intent/outbox and ServiceGuard. No ambient gh
 credential is used. Every ambiguous mutation is readback-only afterwards.
 """
+import base64
 import json
 import re
 import threading
 import time
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -19,13 +20,18 @@ from lab.archaioa.warrant import EffectWarrant, RevisionPolicy
 from runtime.core_admission import Capability
 from runtime.failure_boundary import RepairBoundaryError, failure_boundary
 from runtime.mcp_bridge import github_remote
+from runtime.memory_patch.persistence._guardian_native import native_producer
 from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.memory_patch.persistence.ports import RecordKind, StoredRecord
 from runtime.mission.git_publish import (
+    AIOA_GITHUB_INSTALLATION_ID, REPOSITORY,
     DEMO_REPOSITORY,
     CoreRemoteGitRoute,
     GitTreeSnapshot,
     RemoteGitPlan,
+    SelectedGitPlan,
+    SparkReportBlob,
+    VerifiedPatchSet,
     verify_retained_github_result,
 )
 from runtime.mission.governor import ReservationRequest
@@ -40,24 +46,28 @@ OPS=frozenset(('github_auth_status','github_write_list','github_write_status','g
                'github_write_reconcile','github_write_stop'))
 
 
-def _source(host):
-    return github_remote.GitHubAppCredentialSource(host.root/'github-app',mode='LIVE')
+def _source(host, *, aioa_repository=False):
+    root = github_remote.owner_github_app_root() if aioa_repository else host.root/'github-app'
+    return github_remote.GitHubAppCredentialSource(root,mode='LIVE')
 
 
-def authorization(host):
+def authorization(host, *, aioa_repository=False):
     host._require_qualified_operator()
+    repository = REPOSITORY if aioa_repository else DEMO_REPOSITORY
     try:
-        config,_=_source(host).configuration()
+        config,_=(_source(host,aioa_repository=True) if aioa_repository else _source(host)).configuration()
+        require(not aioa_repository or config['installation_id']==AIOA_GITHUB_INSTALLATION_ID,
+                'GITHUB_INSTALLATION_BINDING')
         return {'status':'APP_CONFIGURED_SCOPE_CHECK_AT_START','configured':True,
-            'installation_id':config['installation_id'],'repository':DEMO_REPOSITORY,
+            'installation_id':config['installation_id'],'repository':repository,
             'permissions':dict(github_remote.PERMISSIONS),'scope_verified':False,
             'credential_disclosed':False,'ambient_cli_used':False}
     except ValueError:
         return {'status':'BLOCKED_EXTERNAL','configured':False,'reason':'GITHUB_APP_NOT_CONFIGURED',
-            'repository':DEMO_REPOSITORY,'scope_verified':False,'credential_disclosed':False,'ambient_cli_used':False}
+            'repository':repository,'scope_verified':False,'credential_disclosed':False,'ambient_cli_used':False}
 
 
-def blockers(host):
+def blockers(host, *, aioa_repository=False):
     host._require_qualified_operator()
     governor=getattr(host.missions,'_chat_governor',None)
     if governor is None:return ['NATIVE_CHAT_GOVERNOR_REQUIRED']
@@ -68,7 +78,8 @@ def blockers(host):
     if state['kill']:reasons.append('KILL_SWITCH')
     if any(r['state']=='UNKNOWN' for r in state['reservations'].values()):
         reasons.append('BLOCKED_OWNER_LIABILITY_UNKNOWN')
-    if not authorization(host)['configured']:reasons.append('GITHUB_APP_NOT_CONFIGURED')
+    if not (authorization(host,aioa_repository=True) if aioa_repository else authorization(host))['configured']:
+        reasons.append('GITHUB_APP_NOT_CONFIGURED')
     return reasons
 
 
@@ -154,6 +165,7 @@ def history(host):
         'automatic_retry':False}
 
 
+@native_producer
 def _save(host,operation_id,data,*,expected=None):
     foundation=getattr(host,'foundation',None)
     settling=foundation is not None and getattr(foundation.lifecycle._boundary,'settlement_handle',None) is not None
@@ -171,9 +183,33 @@ def _save(host,operation_id,data,*,expected=None):
 
 def _decode(data):
     p=data['plan']
-    plan=RemoteGitPlan(files={k:v.encode() for k,v in p['files'].items()},title=p['pr_title'],body=p['pr_body'],
+    report = None
+    if 'spark_report' in p:
+        encoded = data.get('report_bytes')
+        require(type(encoded) is str and len(encoded) <= 43692, 'GITHUB_REPORT_BINDING')
+        report = SparkReportBlob(base64.b64decode(encoded, validate=True), data['report_receipt_sha256'])
+        require(p['spark_report'] == report.metadata()
+                and data['request_window'].get('report_receipt_sha256') == report.receipt_sha256
+                and canonical_sha256(data['report_receipt']['statement']) == report.receipt_sha256,
+                'GITHUB_REPORT_BINDING')
+    binding=dict(title=p['pr_title'], body=p['pr_body'], openrouter_read_context_sha256=p.get('openrouter_read_context_sha256'),
         **{k:p[k] for k in ('operation_id','issued_at','base_sha','base_tree_sha','source_sha','capsule_digest',
                            'source_reply_sha256','source_receipt_sha256')})
+    files = {path: text.encode() for path, text in p['files'].items()}
+    if p.get('schema') == 'aioa.github-selected-patch.v1':
+        from runtime.mission.patchset import PatchSet
+
+        proof = data['selection_proof']
+        require(report is None and set(proof) == {'patchset', 'before'}
+                and set(proof['before']) == set(files), 'GITHUB_SELECTION_BINDING')
+        before = tuple(sorted((path, None if text is None else text.encode()) for path, text in proof['before'].items()))
+        checked = VerifiedPatchSet(PatchSet.from_record(proof['patchset']), tuple(sorted(files.items())),
+                                   p['candidate_capsule_sha256'], before)
+        plan = SelectedGitPlan(patch=checked, recipe_digest=p['recipe_sha256'],
+                               source_snapshot_digest=p['source_snapshot_sha256'], **binding)
+    else:
+        require('selection_proof' not in data, 'GITHUB_SELECTION_BINDING')
+        plan = RemoteGitPlan(files=files, report=report, aioa_repository=p['repository']==REPOSITORY, **binding)
     base=GitTreeSnapshot(p['base_tree_sha'],{k:tuple(v) for k,v in data['base_entries'].items()})
     require(plan.payload()==p,'GITHUB_PLAN_INTEGRITY')
     return plan,base
@@ -206,6 +242,30 @@ def _check(host,data,*,write):
         context=data.get('source_read_context')
         require(type(context) is dict,'GITHUB_DEMO_READ_REQUIRED')
         require(chat_read_context(host,context['request_id'])==context,'GITHUB_SOURCE_READ_CHANGED')
+        if data['plan'].get('openrouter_read_context_sha256') is not None:
+            handoff=getattr(host,'openrouter_handoff',None)
+            require(handoff is not None,'GITHUB_CODING_ARTIFACT_REQUIRED')
+            statement,files=handoff.resolve(data['source_chat_request_id'])
+            plan,base=_decode(data)
+            handoff.verify_preimage(statement,plan.base_sha,base)
+            if type(plan) is SelectedGitPlan:
+                require(handoff.selected_preparation(statement, files, context) == plan.patch
+                        and plan.source_snapshot_digest == statement['evidence']['source_snapshot_sha256']
+                        and plan.recipe_digest == statement['evidence']['selected_recipe_sha256'], 'GITHUB_SELECTION_DIFF_CHANGED')
+            else:
+                require('selected_patch' not in statement['evidence'], 'GITHUB_SELECTION_BINDING')
+            if plan.report is not None:
+                report, packet = handoff.spark_report.resolve(statement, plan.report.receipt_sha256)
+                require(report == plan.report and packet == data['report_receipt'], 'GITHUB_REPORT_BINDING')
+            if getattr(getattr(host, 'foundation', None), 'spec', None) is not None and host.foundation.spec.openrouter_coding:
+                cpl_digest = canonical_sha256(statement['formal_cpl'])
+                require(data.get('formal_cpl_sha256') == cpl_digest, 'GITHUB_CPL_DECISION_CHANGED')
+            require(context['operation']=='github.code_context'
+                    and plan.openrouter_read_context_sha256==canonical_sha256(context)
+                    and plan.source_receipt_sha256==canonical_sha256(statement)
+                    and plan.source_reply_sha256==statement['reply_sha256']
+                    and plan.files=={path:text.encode() for path,text in files.items()},
+                    'GITHUB_CODING_ARTIFACT_CHANGED')
         require(host._auth_deadline==data.get('owner_auth_deadline'),'GITHUB_OWNER_LEASE_CHANGED')
         if data.get('source_chat_authorization') is not None:
             from .chat_session import require_active
@@ -213,6 +273,14 @@ def _check(host,data,*,write):
         row=_get(host,data['operation_id'])
         require(row is not None and not row.payload.get('stop_requested',False),'GITHUB_STOPPED')
     require(canonical_sha256(data['operation'])==data['review_digest'],'GITHUB_REVIEW_CHANGED')
+    if data['plan'].get('schema') == 'aioa.github-selected-patch.v1':
+        # Rebuild from the actual signed coding artifacts and current authority binding, not a stored hash alone.
+        route = _route(host, data, write=write)
+        epoch = data['operation']['payload']['policy_epoch']
+        require(data['operation'] == route.operation(host.instance_id, epoch), 'GITHUB_SELECTION_OPERATION_BINDING')
+        if write and getattr(host, 'foundation', None) is not None:
+            current_epoch = _run(host, Capability.READ, host.foundation.governor._load)['epoch']
+            require(current_epoch == epoch, 'GITHUB_SELECTION_POLICY_EPOCH_CHANGED')
 
 
 def _boot_digest(operation_id):
@@ -226,10 +294,14 @@ def _elapsed_clock_ms():
     return time.clock_gettime_ns(time.CLOCK_BOOTTIME)//1_000_000
 
 
-def _budget_template(operation_id):
-    return {'schema':'aioa.github-session-request-count.v1','operation_id':operation_id,
+def _budget_template(operation_id, report_digest=None):
+    window = {'schema':'aioa.github-session-request-count.v1','operation_id':operation_id,
             'boot_digest':_boot_digest(operation_id),'start_ms':_elapsed_clock_ms(),
             'used':0,'repository_posts':0,'token_mints':0}
+    if report_digest is not None:
+        require(type(report_digest) is str and re.fullmatch('[a-f0-9]{64}', report_digest), 'GITHUB_REPORT_BINDING')
+        window.update(report_receipt_sha256=report_digest, report_blob_posts=0)
+    return window
 
 
 def _remaining_request_seconds(window):
@@ -242,11 +314,19 @@ def _remaining_request_seconds(window):
 def _count_payload(row,window):
     require(row is not None, 'GITHUB_SESSION_WINDOW_MISSING')
     count=plain(row.payload)
-    require(set(count)==set(window) and all(count[k]==window[k] for k in
-            ('operation_id','schema','boot_digest','start_ms'))
+    counters = {'used', 'repository_posts', 'token_mints'}
+    fields = {'operation_id', 'schema', 'boot_digest', 'start_ms'} | counters
+    if 'report_receipt_sha256' in window:
+        fields.update(('report_receipt_sha256', 'report_blob_posts'))
+        require(type(window['report_receipt_sha256']) is str and re.fullmatch('[a-f0-9]{64}', window['report_receipt_sha256'])
+                and type(count.get('report_blob_posts')) is int and 0 <= count['report_blob_posts'] <= 1,
+                'GITHUB_SESSION_WINDOW_CHANGED')
+        counters.add('report_blob_posts')
+    require(set(count)==set(window)==fields and all(count[k]==window[k] for k in fields-counters)
             and all(type(count[k]) is int for k in ('used','repository_posts','token_mints'))
             and 0<=count['used']<=48 and 0<=count['repository_posts']<=4 and 0<=count['token_mints']<=1
-            and count['repository_posts']+count['token_mints']<=count['used'], 'GITHUB_SESSION_WINDOW_CHANGED')
+            and count['repository_posts']+count['token_mints']+count.get('report_blob_posts',0)<=count['used'],
+            'GITHUB_SESSION_WINDOW_CHANGED')
     return count
 
 
@@ -260,25 +340,34 @@ def _request_budget(host, data):
         return None
     window=data['request_window']
     require(window['schema']=='aioa.github-session-request-count.v1'
-            and window['operation_id']==data['operation_id'],'GITHUB_SESSION_WINDOW_CHANGED')
+            and window['operation_id']==data['operation_id']
+            and window.get('report_receipt_sha256')==data.get('report_receipt_sha256'),'GITHUB_SESSION_WINDOW_CHANGED')
     def remaining():
         return _remaining_request_seconds(window)
     def consume(method,path):
-        def reserve(tx):
-            row=tx.get(RecordKind.OPERATION,key)
-            require(row is not None and remaining()>0,'GITHUB_SESSION_DEADLINE')
-            count=_count_payload(row,window)
-            require(count['used']<48,'GITHUB_SESSION_REQUEST_LIMIT')
-            if method=='POST':
-                kind='token_mints' if path.startswith('/app/installations/') else 'repository_posts'
-                limit=1 if kind=='token_mints' else 4
-                require(count[kind]<limit,'GITHUB_SESSION_REQUEST_LIMIT')
-                count[kind]+=1
-            count['used']+=1
-            tx.replace(StoredRecord(RecordKind.OPERATION,key,host.missions.scope,row.revision+1,count),
-                       expected_revision=row.revision)
-        _run(host,Capability.COMMIT,reserve)
+        _consume_budget(host, key, window, method, path)
     return github_remote.GitHubRequestBudget(remaining=remaining,consume=consume)
+
+
+@native_producer
+def _consume_budget(host, key, window, method, path):
+    def reserve(tx):
+        row=tx.get(RecordKind.OPERATION,key)
+        require(row is not None and _remaining_request_seconds(window)>0,'GITHUB_SESSION_DEADLINE')
+        count=_count_payload(row,window)
+        require(count['used']<48,'GITHUB_SESSION_REQUEST_LIMIT')
+        if method=='POST':
+            kind='token_mints' if path.startswith('/app/installations/') else 'repository_posts'
+            if path == '/repos/' + REPOSITORY + '/git/blobs':
+                require('report_receipt_sha256' in window, 'GITHUB_REPORT_BINDING')
+                kind = 'report_blob_posts'
+            limit=4 if kind=='repository_posts' else 1
+            require(count[kind]<limit,'GITHUB_SESSION_REQUEST_LIMIT')
+            count[kind]+=1
+        count['used']+=1
+        tx.replace(StoredRecord(RecordKind.OPERATION,key,host.missions.scope,row.revision+1,count),
+                   expected_revision=row.revision)
+    _run(host,Capability.COMMIT,reserve)
 
 
 def _route(host,data,*,write):
@@ -288,15 +377,24 @@ def _route(host,data,*,write):
         journal=host.intent_journal
         require(journal is host.foundation.intent_journal and journal.ledger is host.ledger
                 and journal.governor is host.foundation.governor,'GITHUB_CANONICAL_JOURNAL_REQUIRED')
+    elif plan.openrouter_read_context_sha256 is not None:
+        journal=host.intent_journal
+        require(journal.ledger is host.ledger and journal.governor is host.missions._chat_governor,
+                'GITHUB_CANONICAL_JOURNAL_REQUIRED')
     else:journal=CoreIntentJournal(host.ledger,host.missions._chat_governor)
     budget=_request_budget(host,data)
     def factory(check,cancel):
         # Called only by ServiceGuard AFTER the exact first START ACK.
-        credential=_source(host).mint(cancel=cancel,check=check,request_budget=budget)
+        if plan.aioa_repository:
+            credential=_source(host,aioa_repository=True).mint(cancel=cancel,check=check,request_budget=budget,
+                                                               publication_plan=plan)
+        else:
+            credential=_source(host).mint(cancel=cancel,check=check,request_budget=budget)
         return github_remote.GitHubCreateOnly(plan,base,credential,mode='LIVE',request_budget=budget)
     return CoreRemoteGitRoute(journal,plan=plan,base=base,identity=host.identity,
         api_factory=factory,check=lambda:_check(host,data,write=write),
-        target_guard=lambda:host.missions._lock,mode='LIVE',request_budget=budget)
+        target_guard=lambda:host.missions._lock,mode='REVIEW_ONLY' if type(plan) is SelectedGitPlan else 'LIVE',
+        request_budget=budget)
 
 
 def _proposal_read_context(host,message):
@@ -320,29 +418,50 @@ def _proposal_read_context(host,message):
         from .chat_session import require_active
         require_active(host.missions,message['authorization'],request.task)
     context=json.loads(request.context_json).get('read_context')
-    require(type(context) is dict and context.get('operation')=='github.demo_context','GITHUB_DEMO_READ_REQUIRED')
+    require(type(context) is dict and context.get('operation') in ('github.demo_context','github.code_context'),
+            'GITHUB_DEMO_READ_REQUIRED')
     require(chat_read_context(host,context['request_id'])==context,'GITHUB_SOURCE_READ_CHANGED')
     return context
 
 
-def propose(host,value,message):
+def propose(host,value,message=None):
     """Owned synchronous preflight before any durable binding/network work."""
     host.missions._native_execution_gate()
     with host.missions._native_synchronous(value.get('request_id','invalid'),'GITHUB_PREFLIGHT') as owned:
         return _propose(host,value,message,cancel=owned.cancel if owned is not None else None)
 
 
+@native_producer
 def _propose(host,value,message,*,cancel=None):
     operation_id=value['request_id'];old=_get(host,operation_id)
+    coding = message is None
     if old is not None:
         require(old.payload.get('source_chat_request_id')==value['chat_request_id'],'GITHUB_REQUEST_CONFLICT')
+        require(('openrouter_proposal_input' in old.payload)==coding,'GITHUB_REQUEST_CONFLICT')
+        if coding:
+            require(old.payload['openrouter_proposal_input']==canonical_sha256(value),'GITHUB_REQUEST_CONFLICT')
         return view(host,operation_id)
     now=int(time.time())
-    window=_budget_template(operation_id)
+    report = report_packet = None
+    if coding:
+        handoff = getattr(host, 'openrouter_handoff', None)
+        require(handoff is not None, 'GITHUB_CODING_ARTIFACT_REQUIRED')
+        statement, files = handoff.resolve(value['chat_request_id'])
+        response_digest = statement['reply_sha256']
+        if value.get('include_spark_report') is True:
+            require(handoff.spark_report is not None, 'GITHUB_REPORT_BINDING')
+            report, report_packet = handoff.spark_report.resolve(statement)
+    else:
+        response_digest = message['receipt']['response_sha256']
+    window=_budget_template(operation_id, report.receipt_sha256 if report is not None else None)
     pending={'request_window':window,'state':'GITHUB_PROPOSAL_READING','operation_id':operation_id,
-        'source_chat_request_id':value['chat_request_id'],'source_reply_sha256':message['receipt']['response_sha256'],
+        'source_chat_request_id':value['chat_request_id'],'source_reply_sha256':response_digest,
         'source_sha':host.source[0],'capsule_digest':host.source[1],'core_instance_id':host.instance_id,
         'created_at':now,'expires_at':now+300,'stop_requested':False,'warrant':None}
+    if coding:
+        pending['openrouter_proposal_input']=canonical_sha256(value)
+    if report is not None:
+        pending['report_receipt_sha256'] = report.receipt_sha256
     def reserve(tx):
         host._require_qualified_operator()
         key='native-github-source-'+value['chat_request_id']
@@ -350,6 +469,10 @@ def _propose(host,value,message,*,cancel=None):
         if prior is not None:
             require(prior.payload['source_reply_sha256']==pending['source_reply_sha256'],
                     'GITHUB_MODEL_SOURCE_CONFLICT')
+            if coding:
+                row=tx.get(RecordKind.OPERATION,'native-github-'+prior.payload['operation_id'])
+                require(row is not None and row.payload.get('openrouter_proposal_input')
+                        == pending['openrouter_proposal_input'],'GITHUB_REQUEST_CONFLICT')
             return prior.payload['operation_id'],False
         host.mobile._record(tx,key,{'state':'GITHUB_SOURCE_BINDING','operation_id':operation_id,
             'source_reply_sha256':pending['source_reply_sha256'],'source_chat_request_id':value['chat_request_id']},at=now)
@@ -361,22 +484,66 @@ def _propose(host,value,message,*,cancel=None):
     if not first:return view(host,bound)
     try:
         with failure_boundary('OWNED_WORK_CALLBACK_FAILED'):
-            context=_proposal_read_context(host,message)
+            if coding:
+                from .native_tools import chat_read_context
+
+                context=chat_read_context(host,value['read_request_id'])
+                require(context['operation']=='github.code_context','GITHUB_DEMO_READ_REQUIRED')
+            else:
+                context=_proposal_read_context(host,message)
+            aioa_repository=context['operation']=='github.code_context'
+            if not coding:
+                target=REPOSITORY if aioa_repository else DEMO_REPOSITORY
+                model=wire.strict_json(message['reply'].encode(),limit=wire.RESPONSE_LIMIT)
+                require(model.get('target_repo')==target,'GITHUB_DEMO_READ_REQUIRED')
+            target_args={'aioa_repository':True} if aioa_repository else {}
             base_sha,base=github_remote.read_demo_base(check=host._require_qualified_operator,cancel=cancel or CancellationToken(),
-                                                      request_budget=_request_budget(host,pending))
+                                                      request_budget=_request_budget(host,pending),**target_args)
             require(base_sha==context['data']['commit_sha'] and base.sha==context['data']['tree_sha'],
                     'GITHUB_MODEL_READ_BASE_CHANGED')
-            plan=RemoteGitPlan.from_model(message['reply'].encode(),operation_id=operation_id,issued_at=now,
+            binding=dict(operation_id=operation_id,issued_at=now,
                 base_sha=base_sha,base_tree_sha=base.sha,source_sha=host.source[0],capsule_digest=host.source[1],
-                source_reply_sha256=message['receipt']['response_sha256'],source_receipt_sha256=canonical_sha256(message['receipt']))
+                source_reply_sha256=response_digest,**target_args)
+            if coding:
+                handoff.verify_preimage(statement,base_sha,base)
+                coding_binding = dict(title=value['title'], body=value['body'], source_receipt_sha256=canonical_sha256(statement),
+                    openrouter_read_context_sha256=canonical_sha256(context), **binding)
+                if 'selected_patch' in statement['evidence']:
+                    require(report is None and coding_binding.pop('aioa_repository', False) is True,
+                            'GITHUB_SELECTION_BINDING')
+                    checked = handoff.selected_preparation(statement, files, context)
+                    plan = SelectedGitPlan(patch=checked, recipe_digest=statement['evidence']['selected_recipe_sha256'],
+                        source_snapshot_digest=statement['evidence']['source_snapshot_sha256'], **coding_binding)
+                else:
+                    plan=RemoteGitPlan(files={path:text.encode() for path,text in files.items()}, report=report, **coding_binding)
+                plan.require_public_content()
+            else:
+                plan=RemoteGitPlan.from_model(message['reply'].encode(),
+                    source_receipt_sha256=canonical_sha256(message['receipt']),**binding)
             data={**pending,'plan':plan.payload(),'base_entries':{k:list(v) for k,v in base.entries.items()},
-                'source_read_context':context,'source_chat_authorization':message.get('authorization'),
+                'source_read_context':context,'source_chat_authorization':None if coding else message.get('authorization'),
                 'owner_auth_deadline':host._auth_deadline,'expires_at':min(pending['expires_at'],context['expires_at'])}
+            if coding:
+                if type(plan) is SelectedGitPlan:
+                    data['selection_proof'] = {'patchset': statement['evidence']['selected_patch'],
+                        'before': {path: None if raw is None else raw.decode() for path, raw in plan.patch.preimages}}
+                if report is not None:
+                    data.update(report_bytes=base64.b64encode(report.raw).decode('ascii'), report_receipt=report_packet)
+                capsule = statement['evidence']['signed_candidate']['receipt']['capsule']
+                data['expires_at'] = min(data['expires_at'], capsule['expires_at'])
+                if getattr(getattr(host, 'foundation', None), 'spec', None) is not None and host.foundation.spec.openrouter_coding:
+                    data['formal_cpl_sha256'] = canonical_sha256(statement['formal_cpl'])
+                    data['expires_at'] = min(data['expires_at'], host.managed_python.expires_at)
             state=host.missions._chat_governor.inspect(host.core.local_operator(Capability.READ))
             route=_route(host,data,write=True)
+            if coding:
+                github_remote.require_workflow_policy(plan,base,route.tree)
             operation=route.operation(host.instance_id,state['epoch'])
+            proposal_blockers = blockers(host, **target_args)
+            if type(plan) is SelectedGitPlan:
+                proposal_blockers.append('VERSIONED_MODIFY_ACTUATOR_QUALIFICATION')
             data.update(state='GITHUB_PROPOSED',operation=operation,review_digest=canonical_sha256(operation),
-                policy_decision={'decision':'PROPOSE_ONLY','reasons':blockers(host),'observed_at':int(time.time())})
+                policy_decision={'decision':'PROPOSE_ONLY','reasons':proposal_blockers,'observed_at':int(time.time())})
     except (ValueError, RepairBoundaryError) as error:
         # Only GET/validation has happened. Preserve the Muse-turn binding and
         # record a terminal refusal; neither replay nor status may retry it.
@@ -395,15 +562,17 @@ def view(host,operation_id):
     host._require_qualified_operator();row=_get(host,operation_id)
     if row is None:return {'status':'NOT_FOUND','operation_id':operation_id,'execution_authorized':False,'automatic_retry':False}
     data=plain(row.payload);data.pop('schema',None)
+    aioa_repository=data.get('plan',{}).get('repository')==REPOSITORY
+    target_args={'aioa_repository':True} if aioa_repository else {}
     result={'status':data['state'],'operation_id':operation_id,'execution_authorized':False,
         'approval_available':False,'readback_available':False,
-        'automatic_retry':False,'authorization':authorization(host),'blockers':blockers(host),
-        'proposal':{'operation':'code.commit_draft_pr','target_repo':DEMO_REPOSITORY,
+        'automatic_retry':False,'authorization':authorization(host,**target_args),'blockers':blockers(host,**target_args),
+        'proposal':{'operation':'code.commit_draft_pr','target_repo':REPOSITORY if aioa_repository else DEMO_REPOSITORY,
                     'source_chat_request_id':data['source_chat_request_id']}}
     if 'request_window' in data:
         count=_run(host,Capability.READ,lambda tx:_count_payload(tx.get(
             RecordKind.OPERATION,'github-request-count-'+operation_id),data['request_window']))
-        result['session_requests']={'charged_requests':count['used'],'repository_post_attempts':count['repository_posts'],
+        result['session_requests']={'charged_requests':count['used'],'repository_post_attempts':count['repository_posts']+count.get('report_blob_posts',0),
                                     'token_mint_attempts':count['token_mints'],'max_requests':48,'max_seconds':120}
     if 'plan' in data:
         plan,_=_decode(data);result.update(review={**plan.preview(),
@@ -411,6 +580,18 @@ def view(host,operation_id):
             'expected_tree_sha':data['operation']['payload']['tree_sha'],
             'policy_epoch':data['operation']['payload']['policy_epoch']},review_digest=data['review_digest'],
             expires_at=data['expires_at'],owner_approval=data.get('warrant') is not None)
+        if type(plan) is SelectedGitPlan:
+            from runtime.mission.mission_capabilities import selected_publication_qualification
+
+            qualification = selected_publication_qualification()
+            result['blockers'].append(qualification['reason'])
+            result['review']['actuator_qualification'] = qualification
+        if plan.openrouter_read_context_sha256 is not None:
+            result['review']['openrouter_artifact_sha256']=plan.source_receipt_sha256
+            if plan.report is not None:
+                result['review']['spark_report_receipt'] = data['report_receipt']
+            if 'formal_cpl_sha256' in data:
+                result['review']['formal_cpl_sha256'] = data['formal_cpl_sha256']
         context=data.get('source_read_context')
         if context is not None:
             result['review']['source_read']={'request_id':context['request_id'],
@@ -455,14 +636,22 @@ def view(host,operation_id):
 
 
 def _warrant(host,data,route):
+    require(type(route.plan) is not SelectedGitPlan, 'VERSIONED_MODIFY_ACTUATOR_QUALIFICATION')
     operation=data['operation'];now=host.ledger.clock()
     deadline=min(data['expires_at'],time.time()+min(240,host._auth_deadline-time.monotonic()))
     expiry=datetime.fromtimestamp(deadline,UTC)
     require((expiry-now).total_seconds()>=120,'GITHUB_OWNER_LEASE_TOO_SHORT')
-    task='github-'+data['operation_id']
+    return reviewed_remote_warrant(host.ledger,route,operation,now=now,expiry=expiry)
+
+
+def reviewed_remote_warrant(ledger,route,operation,*,now,expiry):
+    """Build the exact, USD0 remote-effect warrant for an owner-reviewed plan."""
+    require(route.journal.ledger is ledger and now<expiry<=now+timedelta(seconds=300),
+            'GITHUB_WARRANT_WINDOW_DENIED')
+    task='github-'+route.plan.operation_id
     scope=AuthorityScope(operation_classes=(operation['operation_class'],),target_scope=operation['target_fingerprint'],
         risk_ceiling=RiskLevel.MODERATE,monetary_ceiling=Money(Decimal(0),'USD'),not_before=now,expires_at=expiry,
-        owner_scope=canonical_sha256(host.missions.scope),task_scope=task)
+        owner_scope=canonical_sha256(ledger.scope),task_scope=task)
     warrant=EffectWarrant(warrant_id='warrant-'+task,task_id=task,owner_scope=scope.owner_scope,
         operation_class=operation['operation_class'],operation_hash='sha256:'+canonical_sha256(operation),
         target_fingerprint=operation['target_fingerprint'],expected_target_revision=operation['expected_target_revision'],
@@ -472,6 +661,7 @@ def _warrant(host,data,route):
     return replace(warrant,approval_digest=approval_digest(warrant))
 
 
+@native_producer
 def _worker(host,data,warrant,cancel,*,reconcile=False):
     operation_id=data['operation_id']
     try:
@@ -510,6 +700,7 @@ def _worker(host,data,warrant,cancel,*,reconcile=False):
             return  # Existing START/receipts stay durable and never grant retry.
 
 
+@native_producer
 def _owner_reconcile(host,owner,value):
     """Existing private Unix owner control; retained readback, never execution."""
     require(getattr(host,'foundation',None) is not None,'NATIVE_SETTLEMENT_PARENT_REQUIRED')
@@ -539,6 +730,7 @@ def dispatch(host,owner,value):
         return _dispatch(host,owner,value,owned=owned)
 
 
+@native_producer
 def _dispatch(host,owner,value,*,owned=None):
     host._require_qualified_operator();host.core.require(owner,Capability.OWNER_APPROVAL,scope=host.missions.scope)
     op=value['op']
@@ -572,7 +764,9 @@ def _dispatch(host,owner,value,*,owned=None):
             if data.get('state')!='GITHUB_PROPOSED' or value['review_digest']!=data.get('review_digest'):
                 raise wire.MobileError(409)
             _check(host,data,write=True)
-            reasons=blockers(host)
+            reasons=blockers(host,**({'aioa_repository':True} if data['plan']['repository']==REPOSITORY else {}))
+            if data['plan'].get('schema') == 'aioa.github-selected-patch.v1':
+                reasons = [*reasons, 'VERSIONED_MODIFY_ACTUATOR_QUALIFICATION']
             if reasons:
                 _save(host,identity,{**data,'policy_decision':{'decision':'DENY','reasons':reasons,
                     'review_digest':data['review_digest'],'observed_at':int(time.time())}},expected={'GITHUB_PROPOSED'})

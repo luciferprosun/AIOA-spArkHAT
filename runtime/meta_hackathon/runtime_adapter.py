@@ -26,6 +26,7 @@ from runtime.core_admission import (
     OwnerScope,
 )
 from runtime.failure_boundary import RepairBoundaryError, failure_boundary
+from runtime.memory_patch.persistence._guardian_native import native_producer
 from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.memory_patch.persistence.ports import TransactionRunner
 from runtime.mission.warrant import CoreWarrantLedger
@@ -131,6 +132,9 @@ SOURCE_FILES += ('runtime/meta_hackathon/advisory.py','runtime/tools/command_gra
 SOURCE_FILES += tuple('runtime/critical_loop/cpt/'+name for name in
         ('__init__.py','sanitizer.py','schema.py','templates.py','transformer.py','preview.py'))
 SOURCE_FILES += ('runtime/critical_loop/redaction.py','runtime/critical_loop/__init__.py')
+SOURCE_FILES += ('runtime/mission/coding_cpl.py', 'runtime/critical_loop/service.py',
+                 'runtime/critical_loop/review.py', 'runtime/critical_loop/evidence.py',
+                 'runtime/critical_loop/policy.py', 'runtime/critical_loop/comparison.py')
 
 
 # Runtime construction is part of the same host authority source fence.
@@ -138,7 +142,18 @@ SOURCE_FILES += ('runtime/main.py',)
 
 # Immutable job/config joins are part of the same existing broker authority.
 SOURCE_FILES += ('runtime/mission/sandbox_bindings.py',)
+SOURCE_FILES += ('runtime/browser_agent/agent_preview_worker.py', 'runtime/mission/modular_chat.py',
+                 'runtime/mission/modular_commander.py', 'runtime/mission/modular_web_agent.py',
+                 'runtime/mission/modular_github.py', 'runtime/mission/modular_local_git.py')
+SOURCE_FILES += ('runtime/browser_agent/public_navigation.py', 'runtime/tools/public_web.py',
+                 'runtime/mission/modular_connect.py', 'runtime/mission/question.py', 'web/app.js')
+SOURCE_FILES += ('runtime/memory_patch/persistence/_guardian_store.py',
+                 'runtime/memory_patch/persistence/_guardian_writes.py',
+                 'runtime/memory_patch/persistence/_guardian_native.py', 'runtime/mission/_guardian_sandbox.py')
 SOURCE_FILES += ('runtime/meta_hackathon/native_authority.py', 'runtime/mission/execution_capacity.py')
+SOURCE_FILES += ('runtime/meta_hackathon/native_lineage.py', 'runtime/mobile_gateway/protected_transport.py',
+                 'runtime/red_hat/native_stop_gate.py', 'runtime/mobile_gateway/owner_delegation.py',
+                 'runtime/mobile_gateway/synthetic_attestation.py')
 
 
 # Fixed reviewed physical Portable/Core closure; string pins never import the extra.
@@ -230,10 +245,21 @@ def sealed_source_path(relative, *, root=None):
     return path
 
 
-def current_source():
+def current_source(*, openrouter_coding=False, expected_files=None):
     sha = subprocess.run(['git', '--no-optional-locks', '-C', str(ROOT), 'rev-parse', 'HEAD'],
                          capture_output=True, text=True, timeout=3, check=False).stdout.strip()
-    capsule = canonical_sha256({p: hashlib.sha256(sealed_source_path(p).read_bytes()).hexdigest() for p in SOURCE_FILES})
+    files = SOURCE_FILES
+    if openrouter_coding:
+        files += ('runtime/mcp_bridge/github_app_read.py', 'runtime/mission/rapid_coding.py',
+                  'runtime/mission/modular_coding.py', 'runtime/mission/modular_coding_effects.py',
+                  'runtime/mission/openrouter_handoff.py', 'runtime/providers/modular_openrouter.py',
+                  'runtime/mission/openrouter_cpl.py', 'runtime/mission/modular_chat.py',
+                  'runtime/mission/modular_pdf.py', 'runtime/mission/spark_report_publication.py',
+                  'runtime/mission/modular_web_agent.py', 'runtime/mission/selected_publication.py', 'runtime/webapp.py')
+    digests = {p: hashlib.sha256(sealed_source_path(p).read_bytes()).hexdigest() for p in files}
+    if expected_files is not None and any(digests.get(path) != digest for path, digest in expected_files.items()):
+        raise ValueError('META_SOURCE_SEAL_DENIED')
+    capsule = canonical_sha256(digests)
     return sha if len(sha) == 40 else capsule[:40], capsule
 
 
@@ -362,14 +388,41 @@ class NativeMobileComposition:
     This is neither OfflineMetaComposition nor a promotion of its fixture data.
     """
     def __init__(self,root,*,origin,source_probe=current_source,chat=False,key_path=None,existing_profile=False,
-                 host_composition: "NativeHostCompositionConfig | None" = None, offline_candidates=None):
+                 host_composition: "NativeHostCompositionConfig | None" = None, offline_candidates=None,
+                 coding_cpl_service=None, openrouter_coding=False, managed_python=None,
+                 offline_read_transport=False):
         import time
 
         from runtime.mobile_gateway import wire
+        if type(openrouter_coding) is not bool:
+            raise AdmissionError()
+        self.openrouter_coding = openrouter_coding
+        self.openrouter_handoff = None
         if host_composition is not None:
             from .native_authority import NativeHostCompositionConfig
 
             if type(host_composition) is not NativeHostCompositionConfig or chat is not False:
+                raise AdmissionError()
+        from runtime.mission.rapid_coding import ManagedPythonEnrollment
+        combined = host_composition is not None and host_composition.openrouter_coding
+        if (combined != (type(managed_python) is ManagedPythonEnrollment)
+                or host_composition is not None and openrouter_coding != combined
+                or managed_python is not None and not combined
+                or combined and (existing_profile or offline_candidates is not None or coding_cpl_service is not None
+                                 or source_probe is not current_source)):
+            raise AdmissionError()
+        if combined:
+            managed_python.check_spec(host_composition)
+        if type(offline_read_transport) is not bool or offline_read_transport and not combined:
+            raise AdmissionError()
+        self._offline_read_transport = offline_read_transport
+        self._transport_gate = None
+        self.managed_python = managed_python
+        if coding_cpl_service is not None:
+            from critical_loop.service import CriticalPromptLoopService
+
+            if (host_composition is None or not host_composition.selected_coding
+                    or type(coding_cpl_service) is not CriticalPromptLoopService):
                 raise AdmissionError()
         if offline_candidates is not None:
             from runtime.mission.worker import CandidatePatch
@@ -405,6 +458,10 @@ class NativeMobileComposition:
         self._meta_key_path=Path(key_path) if key_path is not None else KEY_FILE
         if chat and not key_metadata(self._meta_key_path)['configured']:raise ValueError('META_KEY_NOT_CONFIGURED')
         self.profile='NATIVE_ADVISORY_CHAT_V1' if chat else 'NATIVE_STATUS_READ_ONLY_V1'
+        if self.openrouter_coding and source_probe is current_source:
+            from functools import partial
+
+            source_probe = partial(current_source, openrouter_coding=True)
         self.source_probe,self.source=source_probe,tuple(source_probe())
         self._auth_deadline=time.monotonic()+3600
         import threading
@@ -427,6 +484,7 @@ class NativeMobileComposition:
         self._native_close_lock=threading.Lock()
         self._native_close_owner=None
         self._native_close_steps={}
+        self._coding_cpl_service = coding_cpl_service
         self._native_close_uncertain=False
         self._native_initialization_stage='LEASE_ONLY'
         try:
@@ -458,8 +516,17 @@ class NativeMobileComposition:
         # caller-supplied approval flag or a synthetic fixture assignment.
         admitted=self.operator_authentication['uid']==os.getuid()
         capabilities={Capability.READ,Capability.COMMIT,Capability.OWNER_APPROVAL}
-        if self.chat_enabled or self._host_composition is not None:capabilities.add(Capability.MANAGE)
+        if self.chat_enabled or self._host_composition is not None or self.openrouter_coding:
+            capabilities.add(Capability.MANAGE)
         hats={'mobile-status'};models={MODEL if self.chat_enabled else 'NO_MODEL_PAIRING'}
+        if self.openrouter_coding:
+            from runtime.mission.job_contracts import MODEL as JOURNAL_ADVISORY_MODEL
+
+            capabilities.update({Capability.PROPOSE, Capability.VALIDATE})
+            hats.add('research')
+            models.update({JOURNAL_ADVISORY_MODEL, MODEL})
+            if self.managed_python is not None:
+                models.add(self.managed_python.model)
         if self._host_composition is not None:
             hats.add(self._host_composition.project_source.workspace_id)
             models.add('aioa/offline-host-worker-v1')
@@ -469,14 +536,30 @@ class NativeMobileComposition:
             if self._host_composition.coding_backend_registry is not None:
                 models.discard('NO_MODEL_PAIRING')
                 models.update(self._host_composition.coding_model_ids())
+            if self._coding_cpl_service is not None and self._coding_cpl_service.scope == 'TEST':
+                from runtime.mission.coding_cpl import FIXTURE_MODEL
+
+                models.add(FIXTURE_MODEL)
         self._native_initialization_stage='CORE_ACQUISITION_STARTED'
+        deployment = None
+        if self.managed_python is not None:
+            from runtime.core_admission import DeploymentStoreBinding, DeploymentStoreMode
+
+            directory = self.root / 'guardian'
+            directory.mkdir(mode=0o700, exist_ok=True)
+            info = directory.lstat()
+            deployment = DeploymentStoreBinding(scope, 'native-mobile-chat-v1',
+                self._host_composition.digest[:32], str(directory), (info.st_dev, info.st_ino),
+                DeploymentStoreMode.NEW_ONLY)
         self.core=CoreAdmission(LocalOwnerAssignment(scope,frozenset(capabilities),
-            frozenset(hats),frozenset(models),operator_approved=admitted))
+            frozenset(hats),frozenset(models),operator_approved=admitted, deployment_store=deployment))
         self.instance_id=self.core.local_operator(Capability.READ).actor_session_id
         if self._host_composition is None:
             self.runtime=create_runtime(inspection_only=True,borrowed_admission=self.core)
-        self.runner=TransactionRunner(self.core,LocalCoreRecordFactory(self.root/'core-records.sqlite3',self.core,
-            expected_file=self._existing_profile))
+        factory = (LocalCoreRecordFactory.for_deployment(self.core, self.core.local_operator(Capability.MANAGE))
+                   if deployment is not None else LocalCoreRecordFactory(self.root/'core-records.sqlite3',self.core,
+                       expected_file=self._existing_profile))
+        self.runner = TransactionRunner(self.core, factory)
         self.ledger=CoreWarrantLedger(self.core,self.runner,scope)
         self.manager=None
         if self.chat_enabled:
@@ -504,35 +587,57 @@ class NativeMobileComposition:
         self.identity=wire.Identity(key)
         self.tls_verified=False
         self.mobile=MobileGateway(self.missions,identity=self.identity,native_host=self)
-        if self.chat_enabled:
+        if self.chat_enabled or self.openrouter_coding:
             from runtime.mission.governor import (
                 CoreDualGovernor,
                 GovernorPolicy,
                 Limits,
             )
             limits=Limits(50000000,20)
-            self.chat_governor=CoreDualGovernor(self.core,self.runner,GovernorPolicy(scope,'native-mobile-chat-v1',limits,limits,limits,max_clock_step_seconds=3600))
-            self.chat_governor.start_epoch(self.core.local_operator(Capability.MANAGE))
+            self.chat_governor=CoreDualGovernor(self.core,self.runner,GovernorPolicy(scope,'native-mobile-chat-v1',limits,limits,limits,max_clock_step_seconds=120 if self.managed_python is not None else 3600))
+            if self._host_composition is None:
+                self.chat_governor.start_epoch(self.core.local_operator(Capability.MANAGE))
             from .native_tools import chat_read_context
             self.missions.bind_chat(self.chat_governor,self._chat_authority,
                 read_context_probe=lambda request_id:chat_read_context(self,request_id),
                 credit_balance_probe=self._chat_credit_authority)
-        now=int(datetime.now(UTC).timestamp())
-        self.mobile._run(Capability.COMMIT,lambda tx:self.mobile._record(tx,
-            'mobile-operator-'+self.instance_id,{'state':'MOBILE_OPERATOR_ADMISSION',
-                'authentication':self.operator_authentication,'source_sha':self.source[0],
-                'capsule_digest':self.source[1],'core_instance_id':self.instance_id},at=now))
+            if self.openrouter_coding and self._host_composition is None:
+                from runtime.mission.intent import CoreIntentJournal
+
+                self.intent_journal = CoreIntentJournal(self.ledger, self.chat_governor)
+        if deployment is None:
+            self._record_initial_admission()
         if self._host_composition is not None:
             from .native_authority import NativeAuthorityFoundation
             foundation = NativeAuthorityFoundation.bind_owner(self,self._host_composition)
-            if self._offline_candidates is not None or self._host_composition.selected_coding:
+            if (self._offline_candidates is not None or self._host_composition.selected_coding
+                    or self._host_composition.openrouter_coding):
                 from .native_coding import bind_native_coding
-                bind_native_coding(self, self._offline_candidates)
+                bind_native_coding(self, self._offline_candidates, cpl_service=self._coding_cpl_service)
+            if deployment is not None:
+                self._record_initial_admission()
             self.runtime=create_runtime(inspection_only=True, coding_tasks=getattr(self, 'coding_tasks', None),
                                         borrowed_admission=self.core)
             foundation.finish_owner(self.runtime)
-            if self._offline_candidates is not None or self._host_composition.selected_coding:
+            if deployment is None and (self._offline_candidates is not None or self._host_composition.selected_coding):
                 self.runner._factory.bind_native_history(foundation.access)
+        if self._offline_read_transport:
+            from runtime.red_hat.native_stop_gate import NativeStopCasGate, bind_transaction_runner
+
+            self._transport_gate = NativeStopCasGate(str(self.root))
+            bind_transaction_runner(self.runner, self._transport_gate)
+
+    @native_producer
+    def _record_initial_admission(self):
+        now = int(datetime.now(UTC).timestamp())
+
+        def record(tx):
+            self.mobile._record(tx, 'mobile-operator-' + self.instance_id,
+                {'state': 'MOBILE_OPERATOR_ADMISSION', 'authentication': self.operator_authentication,
+                 'source_sha': self.source[0], 'capsule_digest': self.source[1],
+                 'core_instance_id': self.instance_id}, at=now)
+
+        self.mobile._run(Capability.COMMIT, record)
 
     def readiness(self, reader_capture):
         from .native_coding import startup_observation
@@ -747,6 +852,7 @@ class NativeMobileComposition:
             finally:self.missions._lock.release()
         finally:self._operator_renew_lock.release()
 
+    @native_producer
     def _renew_foundation(self,value,invalidate_console):
         import time
 
@@ -831,6 +937,7 @@ class NativeMobileComposition:
                     return self._operator_request(peer_uid,value,invalidate_console=invalidate_console)
         return self._operator_request(peer_uid,value,invalidate_console=invalidate_console)
 
+    @native_producer
     def _operator_request(self,peer_uid,value,*,invalidate_console=None):
         """Called only by the private socket after kernel SO_PEERCRED lookup."""
         from runtime.memory_patch.persistence.ports import RecordKind
@@ -866,7 +973,13 @@ class NativeMobileComposition:
             from runtime.mobile_gateway.operator_chat import dispatch
             return dispatch(self,owner,value)
         from runtime.mobile_gateway.pairing import OWNER_FIELDS, Pairing
-        if op in OWNER_FIELDS:return Pairing(self.mobile).owner(owner,value)
+        if op in OWNER_FIELDS:
+            if self._offline_read_transport and op != 'pairing_list':
+                from .native_authority import NativeAccessUse
+
+                with self.foundation.access.capture(Capability.OWNER_APPROVAL, use=NativeAccessUse.CONTROL) as capture:
+                    return Pairing(self.mobile).owner(capture.principal, value, capture=capture)
+            return Pairing(self.mobile).owner(owner,value)
         fields={'settings':{'op'},'status':{'op'},'enroll':{'op','request_id','device_spki'},'revoke':{'op','device_spki'}}
         if op not in fields or set(value)!=fields[op]:raise wire.MobileError(400)
         if op=='settings':return self.public_settings()
@@ -915,7 +1028,10 @@ class NativeMobileComposition:
         try:
             if not lease_only and (foundation is None or not foundation.lifecycle.drain()):
                 return {'status':'QUARANTINED','closed':False}
-            stages=('LEASE',) if lease_only else ('CODING','BROKER','MISSIONS','RUNTIME','RUNNER','CORE','LEASE')
+            stages = () if lease_only else ('CODING', 'BROKER', 'MISSIONS', 'RUNTIME', 'RUNNER', 'CORE')
+            if self._transport_gate is not None:
+                stages += ('TRANSPORT_GATE',)
+            stages += ('LEASE',)
             for stage in stages:
                 with self._native_close_lock:
                     if self._native_close_steps.get(stage)=='CLOSED':continue
@@ -937,6 +1053,7 @@ class NativeMobileComposition:
                     elif stage=='RUNTIME':self.runtime.close()
                     elif stage=='RUNNER':self.runner.close()
                     elif stage=='CORE':self.core.close()
+                    elif stage=='TRANSPORT_GATE':self._transport_gate.close()
                     else:os.close(self._lease)
                 except BaseException:
                     with self._native_close_lock:

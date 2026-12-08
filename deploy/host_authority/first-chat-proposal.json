@@ -1,0 +1,51 @@
+{
+  "schema": "aioa.direct-chat.first-proposal.v1",
+  "status": "PROPOSAL_DATA_ONLY",
+  "authority": "NONE",
+  "effect": "ADVISORY_ONLY",
+  "message": "Odpowiedz jednym zdaniem po polsku: czym różni się fakt od opinii?",
+  "context": {
+    "scope": "SESSION_ADVISORY_ONLY",
+    "memory_hat": false,
+    "knowledge_profile": "general",
+    "prior_exchanges": []
+  },
+  "route": {
+    "provider_connection_id": "openrouter",
+    "model": "qwen/qwen4-35b-a3b",
+    "upstream_candidate": "alibaba",
+    "data_region_candidate": "global",
+    "method": "POST",
+    "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+    "allow_fallbacks": false,
+    "require_parameters": true,
+    "stream": false,
+    "choices": 1,
+    "temperature": 0,
+    "generation_requests": 1,
+    "retries": 0,
+    "tools": []
+  },
+  "limits": {
+    "current_message_utf8_bytes": 4096,
+    "input_admission_units": 16384,
+    "output_tokens_including_qualified_reasoning": 512,
+    "post_timeout_seconds": 20,
+    "post_response_bytes": 65536,
+    "turn_seconds": 30,
+    "original_generation_readback_timeout_seconds": 8,
+    "original_generation_readback_bytes": 16384
+  },
+  "billing": {
+    "currency": "USD",
+    "quote_status": "UNVERIFIED",
+    "approved_limit_nano_usd": null,
+    "all_in_reservation_nano_usd": null,
+    "active_workspace_identity": null,
+    "complete_billed_cost_evidence": null
+  },
+  "base_head": "7e8e0879bdf50c149f4966add77cdc6b5b810de0",
+  "base_tree": "55ba33ca5c936f85aa3a1cb0952775686d0dddc1",
+  "materialized_plan_sha256": null,
+  "protected_owner_go": null
+}

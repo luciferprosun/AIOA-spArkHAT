@@ -4,16 +4,19 @@ The one-use OS-delivered bootstrap exists only on stdin and the anonymous pipe.
 No debug TCP port, HTML credential, query parameter, shell interpolation of a
 secret, browser extension or alternate frontend is involved. TLS stays enabled.
 """
+import errno
 import json
 import os
 import re
 import select
+import shutil
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -54,6 +57,45 @@ def cleanup_owned(process,*,group=False,timeout=5):
         if group and os.getpgid(process.pid)==process.pid:os.killpg(process.pid,signal.SIGKILL)
         else:process.kill()
         process.wait(timeout=timeout)
+
+
+@contextmanager
+def owned_chrome_profile(directory, *, prefix):
+    """Dispose only this session’s new profile without masking the original failure."""
+    profile = Path(tempfile.mkdtemp(prefix=prefix, dir=directory))
+    original = profile.lstat()
+
+    def remove():
+        for delay in (0.02, 0.1, 0.3, None):
+            try:
+                current = profile.lstat()
+                if (not stat.S_ISDIR(current.st_mode) or current.st_uid != os.getuid()
+                        or (current.st_dev, current.st_ino) != (original.st_dev, original.st_ino)):
+                    raise OSError("CHROME_PROFILE_OWNERSHIP_CHANGED")
+                if not shutil.rmtree.avoids_symlink_attacks:
+                    raise OSError("CHROME_PROFILE_REMOVAL_UNAVAILABLE")
+                shutil.rmtree(profile)
+                return
+            except FileNotFoundError:
+                if not profile.exists() and not profile.is_symlink():
+                    return
+                raise
+            except OSError as error:
+                if error.errno != errno.ENOTEMPTY or delay is None:
+                    raise
+                time.sleep(delay)
+
+    try:
+        yield str(profile)
+    except BaseException as error:
+        try:
+            remove()
+        except OSError:
+            error.add_note("CHROME_PROFILE_CLEANUP_FAILED")
+        raise
+    else:
+        remove()
+
 
 class Pipe:
     def __init__(self, write_fd, read_fd, *, on_event=None):
@@ -137,7 +179,7 @@ def run(data):
     state.mkdir(parents=True,mode=0o700,exist_ok=True);info=state.lstat()
     if not stat.S_ISDIR(info.st_mode) or state.is_symlink() or info.st_uid!=os.getuid() or info.st_mode&0o077:
         raise ValueError('PRIVATE_CHROME_PROFILE_REQUIRED')
-    with tempfile.TemporaryDirectory(prefix='chrome-',dir=state) as profile:
+    with owned_chrome_profile(state, prefix='chrome-') as profile:
         browser_read,parent_write=os.pipe();parent_read,browser_write=os.pipe()
         args=[str(executable),'--user-data-dir='+profile,'--remote-debugging-pipe','--no-first-run',
             '--no-default-browser-check','--disable-background-networking',

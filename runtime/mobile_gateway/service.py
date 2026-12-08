@@ -16,6 +16,7 @@ from runtime.memory_patch.audit import append_domain_event
 from runtime.memory_patch.persistence.idempotency import OperationBinding
 from runtime.memory_patch.errors import ErrorCode, MemoryPatchError
 from runtime.memory_patch.persistence.ports import RecordKind, StoredRecord, TransactionContext
+from runtime.memory_patch.persistence._guardian_native import native_producer
 from runtime.meta_hackathon.mission_service import MissionError, MissionService, MissionRequest
 from . import wire
 
@@ -88,7 +89,21 @@ class MobileGateway:
                 raise exc.__cause__ from None
             raise
 
+    @property
+    def protected_transport(self):
+        return self.native_host is not None and self.native_host._offline_read_transport
+
+    def _transport_run(self, action, request, callback, *, capture=None, principal=None):
+        if self.protected_transport:
+            from .protected_transport import run
+            return run(self, action, request, callback, capture)
+        return self._run(Capability.OWNER_APPROVAL if principal else Capability.COMMIT, callback, principal)
+
     def _record(self, tx, key, data, prior=None, *, at):
+        if self.protected_transport:
+            from .protected_transport import TransportWrites
+            if type(tx) is TransportWrites:
+                return tx.record(key, data, prior, at)
         row = StoredRecord(RecordKind.OPERATION, key, self.scope, prior.revision+1 if prior else 1,
                            dict(schema=SCHEMA, **data))
         if prior is None:
@@ -183,10 +198,10 @@ class MobileGateway:
         return self._observe(request,{'token':token,'session_id':session_id,'device_id':device_id,
                                     'expires_at':session['expires_at'],'owner_authority':'NOT_BOUND'})
 
-    def _revoke_device_sessions(self,tx,device_id,now):
+    def _revoke_device_sessions(self,tx,device_id,now,*,skip=None):
         count=0
         for old in tx.scan(RecordKind.OPERATION,limit=128,states=('MOBILE_SESSION',)):
-            if old.payload['device_id']==device_id and not old.payload['revoked']:
+            if old.record_id != skip and old.payload['device_id']==device_id and not old.payload['revoked']:
                 prior=plain(old.payload);prior.pop('schema');prior['revoked']=True
                 self._record(tx,old.record_id,prior,old,at=now);count+=1
         return count
@@ -197,13 +212,20 @@ class MobileGateway:
         old=tx.get(RecordKind.OPERATION,session_key) if session_key else None
         if old is None:require(len(tx.scan(RecordKind.OPERATION,limit=128,states=('MOBILE_SESSION',)))<128,429)
         device_id=wire.digest(wire.unbase64(device_spki))
-        self._revoke_device_sessions(tx,device_id,now)
+        self._revoke_device_sessions(tx,device_id,now,skip=session_key if self.protected_transport else None)
         token=token or secrets.token_urlsafe(32);session_id=session_id or secrets.token_hex(16)
         session={'state':'MOBILE_SESSION','device_spki':device_spki,
             'device_id':device_id,'session_id':session_id,'source_sha':self.source[0],
             'capsule_digest':self.source[1],'owner_scope_digest':self.owner_scope_digest,
             'expires_at':now+600,'revoked':False,'nonce_count':0,'audience':self.identity.audience}
         if self.native_host is not None:session['core_instance_id']=self.native_host.instance_id
+        if self.protected_transport:
+            device = tx.get(RecordKind.OPERATION, 'mobile-device-' + device_id)
+            require(binding_id == device_id and device is not None, 403)
+            tx.require_current(device)
+            session.update(approval_request_digest=device.payload['approval_request_digest'],
+                           origin=self.origin)
+            session['expires_at'] = min(session['expires_at'], tx.deadline)
         token_hash=wire.digest(token.encode('ascii'))
         if binding_id is not None:
             session.update(binding_id=binding_id,token_hash=token_hash)
@@ -221,6 +243,7 @@ class MobileGateway:
             return direct or (found[0] if found else None)
         return self._run(Capability.READ,lookup)
 
+    @native_producer
     def _authenticate(self, method, path, headers, body):
         auth=headers.get('Authorization','')
         require(auth.startswith('Bearer ') and len(auth) == 50)
@@ -253,14 +276,21 @@ class MobileGateway:
             require(current is not None and current.revision == row.revision)
             data=plain(current.payload);self._binding(data)
             require(not data['revoked'] and now < data['expires_at'])
+            if self.protected_transport:
+                tx.require_session(current)
+                self._clock(issued)
             require(tx.get(RecordKind.OPERATION,nonce_key) is None,409)
             require(data['nonce_count']<512,429)
-            self._record(tx,nonce_key,{'state':'MOBILE_NONCE','proof_sha256':wire.digest(wire.canonical(proof))},at=now)
+            nonce_record = {'state': 'MOBILE_NONCE', 'proof_sha256': wire.digest(wire.canonical(proof))}
+            if self.protected_transport:
+                nonce_record.update(session_id=data['session_id'], nonce=nonce, method=method, path=path)
+            self._record(tx, nonce_key, nonce_record, at=now)
             data.pop('schema');data['nonce_count']+=1
             self._record(tx,key,data,current,at=now)
-        self._run(Capability.COMMIT,consume)
+        self._transport_run('authenticate', dict(proof, signature=headers.get('X-AIOA-Signature','')), consume)
         return Session(token_hash,session,nonce,method,path)
 
+    @native_producer
     def _observe(self, session, data):
         self._ready()
         now=int(self.clock())
@@ -274,7 +304,11 @@ class MobileGateway:
             record={'state':'MOBILE_OBSERVATION','device_id':session.data['device_id'],
                 'session_id':session.data['session_id'],'proof':proof,'signature':response['signature'],
                 'core_instance_id':self.native_host.instance_id}
-            self._run(Capability.COMMIT,lambda tx:self._record(tx,key,record,at=now))
+            def observe(tx):
+                if self.protected_transport:
+                    tx.require_observation(session)
+                self._record(tx,key,record,at=now)
+            self._transport_run('observe', proof, observe)
         return response
 
     def _host_proof(self, headers):
@@ -355,6 +389,7 @@ class MobileGateway:
         self._run(Capability.COMMIT,link)
         return self._project(record)
 
+    @native_producer
     def _dispatch(self, action, identity, session, value):
         if action.startswith('chat_'):
             from .chat_views import dispatch
@@ -369,9 +404,14 @@ class MobileGateway:
             key=row.record_id
             revoked_at=int(self.clock())
             def revoke(tx):
-                row=tx.get(RecordKind.OPERATION,key);data=plain(row.payload);data.pop('schema');data['revoked']=True
+                row=tx.get(RecordKind.OPERATION,key)
+                if self.protected_transport:
+                    tx.require_session(row)
+                    require(row.payload['session_id']==session.data['session_id'],403)
+                data=plain(row.payload);data.pop('schema');data['revoked']=True
                 self._record(tx,key,data,row,at=revoked_at)
-            self._run(Capability.COMMIT,revoke)
+            self._transport_run('session_revoke', {'nonce':session.nonce,
+                'session_id':session.data['session_id']}, revoke)
             return {'revoked':True,'owner_authority':'NOT_BOUND'}
         if action in ('status','status_page'):
             rows=self._run(Capability.READ,lambda tx:tx.scan(RecordKind.OPERATION,limit=128,states=('MOBILE_TASK',)))
@@ -410,6 +450,7 @@ class MobileGateway:
             record=self.missions.stop(identity,self.core.local_operator(Capability.READ))
         return self._project(record)
 
+    @native_producer
     def handle(self, method, path, headers, body):
         """Bounded response only; never leaks exceptions, tokens, code or task text."""
         with self._lock:
@@ -417,6 +458,9 @@ class MobileGateway:
                 require(type(body) is bytes and len(body)<=wire.BODY_LIMIT,413)
                 action,identity=wire.route(method,path)
                 self._ready(allow_pending_tls=action=='capabilities')
+                if self.protected_transport:
+                    require(action in {'capabilities','status','status_page','revoke','pairing_begin',
+                        'pairing_status','pairing_complete','session_challenge','session_reconnect'},501)
                 if self.native_host is not None:require(action in {'capabilities','redeem','status','status_page','revoke','pairing_begin','pairing_status','pairing_complete','session_challenge','session_reconnect'} or self.native_host.chat_enabled and action.startswith('chat_'),501)
                 if method=='GET':require(not body,400)
                 value=wire.strict_json(body) if method=='POST' else {}

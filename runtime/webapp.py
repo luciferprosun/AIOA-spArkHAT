@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import re
 import argparse
 import hmac
 import json
+from contextlib import contextmanager
 import os
 import secrets
 import sys
+import time
 import traceback
 from functools import partial
 from http import HTTPStatus
@@ -26,6 +29,7 @@ from main import (
     load_prompt_template,
 )
 from providers.exact import ExactCallError, _unique_object
+from providers.openrouter_catalog import CATALOG_PATH, REFRESH_INTENT, REFRESH_PATH
 
 from runtime.bounded_core import (
     LOOPBACK as BOUNDED_LOOPBACK,
@@ -55,10 +59,34 @@ LOOPBACK_HOSTS = {"127.0.0.1", "localhost"}
 PERSONAL_AI_OPERATOR_INTENT = "personal-ai-prepare-v1"
 PERSONAL_AI_APPROVAL_INTENT = "personal-ai-approve-exact-v1"
 PERSONAL_AI_RESUME_INTENT = "personal-ai-resume-v1"
+CODING_MISSION_CHAT_INTENT = "coding-coding_mission_intake-v1"
 MOBILE_CONSOLE_ASSETS = frozenset(('/devices','/styles.css','/app.js','/meta_mission.js',
     '/agent_mission.js','/mobile_devices.js','/mobile_devices_dom.js','/mobile_chat.js','/qr.js',
     '/cosmic_tokens.css','/cosmic_space_grotesk.ttf','/cosmic_manrope.ttf',
     '/cosmic_ibm_plex_mono.ttf','/cosmic_fonts_ofl.txt'))
+_ALPHA_ASSETS = (MOBILE_CONSOLE_ASSETS - {'/devices'}) | {'/white-hole.svg'}
+_ALPHA_COOKIE = 'aioa-alpha'
+NATIVE_SESSION_PATH = '/api/native-operator/session'
+NATIVE_READINESS_PATH = '/api/native-operator/readiness'
+NATIVE_READBACK_DENIALS = frozenset({
+    'READ_ACCESS_UNBOUND', 'READ_TLS', 'READ_HOST', 'READ_ORIGIN', 'READ_FETCH_SITE',
+    'READ_OPERATOR_UID', 'READ_COOKIE', 'READ_CSRF', 'READ_PROXY_HEADERS', 'READ_BODY',
+    'READ_OPERATOR_QUALIFICATION', 'READ_CAPTURE', 'READ_OBSERVATION', 'READ_PHASE',
+    'READ_HOST_CLOSED', 'READ_PURPOSE', 'READ_CAPTURE_LIMIT', 'READ_HOST_OBSERVATION',
+    'READ_FOUNDATION', 'READ_ASSIGNMENT', 'READ_ADMISSION_ROW', 'READ_LIFECYCLE_CHANGED',
+    'READ_CAPTURE_IDENTITY', 'READ_ADMISSION_GENERATION', 'READ_COMPOSITION_GENERATION',
+    'READ_FENCE', 'READ_SOURCE', 'READ_LEASE',
+})
+
+
+def _coding_mission_purpose(action):
+    if type(action) is str and action.startswith('coding_mission_'):
+        from runtime.mission.coding_mission import MISSION_ACTION_CAPABILITIES
+
+        purpose = MISSION_ACTION_CAPABILITIES.get(action)
+        if purpose is not None:
+            return purpose.name
+    return None
 
 
 class WebRuntimeService:
@@ -68,7 +96,25 @@ class WebRuntimeService:
                  personal_ai=None, personal_ai_catalog=None,
                  personal_ai_cost_quote=None, native_console=None,
                  meta_missions=None, meta_owner=None, mobile_gateway=None,
-                 coding_principals=None, native_access=None, bounded_profile=None) -> None:
+                 coding_principals=None, native_access=None, bounded_profile=None,
+                 question=None) -> None:
+        self.question = question
+        if question is not None:
+            from runtime.mission.question import QuestionMission
+
+            if (type(question) is not QuestionMission or cpl_fixture is not False
+                    or any(value is not None for value in (runtime, cpl_cost_policy, personal_ai,
+                        personal_ai_catalog, personal_ai_cost_quote, native_console,
+                        coding_principals, native_access, bounded_profile))):
+                raise ValueError('QUESTION_COMPOSITION_REQUIRED')
+            host = question.modular_native_host
+            if any(value is not None for value in (meta_owner, meta_missions, mobile_gateway)):
+                raise ValueError('QUESTION_COMPOSITION_REQUIRED')
+            if host is not None:
+                meta_owner, meta_missions, mobile_gateway = host, host.missions, host.mobile
+                if host.foundation is not None:
+                    native_access = host.foundation.access
+            runtime = question.runtime
         self._bounded_profile = bounded_profile
         if bounded_profile is not None or type(meta_owner) is BoundedInspection:
             if (bounded_profile is not BoundedCoreProfile.V1
@@ -128,7 +174,10 @@ class WebRuntimeService:
             if tasks is not None and (tasks is not getattr(meta_owner, 'coding_tasks', None)
                     or tasks.native_access is not native_access or tasks.journal is not native_access.foundation.intent_journal):
                 raise ValueError('CODING_NATIVE_WEB_BINDING')
-        self.native_coding = native_access is not None and getattr(self.runtime, '_coding_tasks', None) is not None
+        # Managed questions use their own enrolled coding routes. Both UIs read
+        # the same signed native observation, only the native UI serves /coding.
+        self.native_coding = (question is None and native_access is not None
+                              and getattr(self.runtime, '_coding_tasks', None) is not None)
         self.unified_profile = meta_missions is not None and hasattr(meta_missions, 'agent_route')
         self.core_mcp = None
         if self.unified_profile:
@@ -186,6 +235,9 @@ class WebRuntimeService:
                 type(value) is not dict or type(value.get('op')) is not str or
                 value['op'] not in {*OWNER_FIELDS, 'status','tool_read','tool_readback','tool_proposal',*READ_OPS,*GITHUB_OPS,*ADVISORY_OPS}):
             raise wire.MobileError(403)
+        if (self.mobile_gateway.protected_transport and value['op'] in OWNER_FIELDS
+                and value['op'] != 'pairing_list'):
+            raise wire.MobileError(403)
         # Recheck actual authority, source, expiry and exact operation in Core.
         return self.meta_owner.operator_request(self._mobile_console_uid, value)
 
@@ -198,6 +250,13 @@ class WebRuntimeService:
         return value
 
     def close(self):
+        if self.question is not None:
+            try:
+                self.question.close()
+            finally:
+                if self.question.modular_native_host is not None:
+                    self.question.modular_native_host.close()
+            return
         if self.meta_owner is not None:
             self.meta_owner.close()
         else:
@@ -271,7 +330,14 @@ class WebRuntimeService:
         return payload
 
     def coding_request(self,action,payload,*,intent=None):
-        purpose={'read_status':'READ','get_receipts':'READ','review_effect':'READ','runtime_status':'READ',
+        mission_purpose = _coding_mission_purpose(action) if self._coding_principals is not None else None
+        if mission_purpose is not None and self.mobile_only:
+            raise ValueError('CODING_WEB_BINDING_REQUIRED')
+        purpose=mission_purpose or {
+            'read_status':'READ','get_receipts':'READ','review_effect':'READ','runtime_status':'READ',
+            'get_cpl':'READ','plan_cpl':'MANAGE','approve_cpl':'OWNER_APPROVAL',
+            'get_github_ci':'READ','observe_github_ci':'MANAGE',
+            'github_mission_status':'READ','read_github_collaboration':'READ','get_github_collaboration':'READ',
             'create_task':'MANAGE','bind_backend':'MANAGE','review_model':'READ','approve_model':'OWNER_APPROVAL','reconcile_model':'COMMIT','start':'MANAGE','cancel':'MANAGE','stop':'MANAGE','recover':'MANAGE',
             'approve':'OWNER_APPROVAL','deny':'OWNER_APPROVAL','apply':'COMMIT','reconcile':'COMMIT'}.get(action)
         if (self._coding_principals is None and not self.native_coding) or purpose is None:
@@ -299,6 +365,16 @@ class WebRuntimeService:
             return value
         finally:
             capture.close()
+
+    def propose_coding_mission(self, payload, *, intent):
+        mission = payload.get('mission')
+        if (set(payload) != {'mode', 'prompt', 'mission'} or type(mission) is not dict
+                or 'prompt' in mission or type(payload['prompt']) is not str
+                or payload['mode'] != 'coding-mission'):
+            raise ValueError('CODING_MISSION_CHAT_FIELDS')
+        proposal = self.coding_request('coding_mission_intake',
+                                       {**mission, 'prompt': payload['prompt']}, intent=intent)
+        return {'ok': True, 'mode': 'coding-mission', 'provider_call': False, 'mission': proposal}
 
     def agent_request(self, action, payload=None, *, intent=None):
         from runtime.meta_hackathon.web_agent import request
@@ -431,7 +507,10 @@ def _native_coding_route(method, path):
         return (path in ('/coding', '/api/agent/coding/runtime')
                 or re.fullmatch(r'/api/agent/coding/(?:tasks|receipts|review|model-review)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}', path) is not None)
     return method == 'POST' and path in frozenset('/api/agent/coding/' + action for action in (
-        'create_task','bind_backend','approve_model','reconcile_model','start','cancel','stop','recover','approve','deny','apply','reconcile'))
+        'create_task','bind_backend','approve_model','reconcile_model','plan_cpl','approve_cpl','get_cpl',
+        'get_github_ci','observe_github_ci',
+        'github_mission_status','read_github_collaboration','get_github_collaboration',
+        'start','cancel','stop','recover','approve','deny','apply','reconcile'))
 
 
 class AOIAWebHandler(SimpleHTTPRequestHandler):
@@ -452,18 +531,32 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
         return self.runtime_service if self.runtime_service is not None else get_service()
 
     def handle(self):
-        if self._bounded_profile is not None:
-            self.connection.settimeout(8)
-        elif getattr(self.runtime_service,'mobile_only',False):
+        if getattr(self.runtime_service,'mobile_only',False):
             import ssl
             self.connection.settimeout(8)
             try:self.connection.do_handshake()
             except (OSError,ssl.SSLError):
                 self.close_connection=True;return
+        elif self._bounded_profile is not None or getattr(self.runtime_service, 'question', None) is not None:
+            self.connection.settimeout(8)
         super().handle()
+
+    def _question_route(self):
+        if getattr(self.runtime_service, 'question', None) is None:
+            return False
+        if not self.runtime_service.mobile_only:
+            return True
+        from runtime.mission.modular_chat import READS, WRITES
+
+        pages = {'/', '/index.html', '/white-hole.svg', '/api/session'}
+        routes = READS | pages if self.command == 'GET' else WRITES
+        return self.path in routes
 
     def parse_request(self):
         if not super().parse_request():return False
+        if getattr(self.runtime_service, 'question', None) is not None and self.command not in {'GET', 'POST'}:
+            self.send_error(HTTPStatus.METHOD_NOT_ALLOWED)
+            return False
         if self._bounded_profile is not None:
             # BaseHTTPRequestHandler can normalize the request target.
             raw_target = self.requestline.split()[1]
@@ -474,16 +567,19 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
             return True
         if getattr(self.runtime_service,'mobile_only',False):
             native_access = getattr(self.runtime_service, 'native_access', None)
-            readiness_route = self.command == 'GET' and self.path == '/api/native-operator/readiness'
+            readiness_route = self.command == 'GET' and self.path == NATIVE_READINESS_PATH
             route=(self.path.startswith(('/api/mobile/v1/','/api/mobile/v2/')) or
-                (self.command=='GET' and self.path=='/api/native-operator/session') or
+                (self.command=='GET' and self.path==NATIVE_SESSION_PATH) or
                 (native_access is not None and readiness_route) or
                 (getattr(self.runtime_service,'native_coding',False) and _native_coding_route(self.command,self.path)) or
                 (self.command=='POST' and self.path in {'/api/native-operator','/devices'}) or
+                self._question_route() or
                 (self.command=='GET' and self.path in MOBILE_CONSOLE_ASSETS))
             if (self.command not in {'GET','POST'} or len(self.path)>2048 or
                     not route or any(c in self.path for c in ('?','#','%','\\'))):
-                if native_access is None and not readiness_route:
+                if readiness_route and native_access is None:
+                    return self._native_denied('READ_ACCESS_UNBOUND', error='NATIVE_ROUTE_DENIED')
+                if native_access is None:
                     self.send_error(HTTPStatus.NOT_FOUND)
                 else:
                     self._write_json(HTTPStatus.FORBIDDEN, {
@@ -518,6 +614,9 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
     def do_GET(self) -> None:
         if not self._check_local_request():
             return
+        if self._question_route():
+            self._handle_question()
+            return
         if self._bounded_profile is not None:
             try:
                 service = self.runtime_service
@@ -531,32 +630,40 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                 self._write_json(HTTPStatus.OK, view)
             return
         parsed = urlparse(self.path)
-        if parsed.path=='/api/native-operator/readiness' and self._service().native_access is not None:
+        if parsed.path==NATIVE_READINESS_PATH and self._service().native_access is not None:
             if not self._check_native_coding_auth('GET'):return
             from runtime.core_admission import Capability
-            from runtime.meta_hackathon.native_authority import NativeAccessUse
+            from runtime.meta_hackathon.native_authority import NativeAccessUse, NativeCaptureDenied
             capture = None
             try:
-                capture = self._service().native_access.capture(Capability.READ, use=NativeAccessUse.READ)
-                self._write_json(200,self._service().meta_owner.readiness(capture))
+                with failure_boundary('NATIVE_READBACK_FAILED', preserve=(NativeCaptureDenied,)):
+                    capture = self._service().native_access.capture(Capability.READ, use=NativeAccessUse.READ)
+                    packet = self._service().meta_owner.readiness(capture)
+            except NativeCaptureDenied as exc:
+                self._native_denied(exc.predicate)
             except (ValueError, RepairBoundaryError):
-                self._write_json(403,{'ok':False,'error':'LOCAL_OPERATOR_REQUIRED','automatic_retry':False})
+                self._native_denied('READ_CAPTURE' if capture is None else 'READ_OBSERVATION')
+            else:
+                self._write_json(200, packet)
             finally:
                 if capture is not None:capture.close()
             return
-        if parsed.path=='/api/native-operator/session' and self._service().mobile_only:
+        if parsed.path==NATIVE_SESSION_PATH and self._service().mobile_only:
             service = self._service()
+            predicate = 'READ_COOKIE'
             try:
                 with failure_boundary('HTTP_CALLBACK_FAILED'):
                     with service.lock:
                         self._require_console_cookie(service._mobile_console_cookie)
+                        predicate = 'READ_OPERATOR_QUALIFICATION'
                         service.meta_owner._require_qualified_operator()
+                        predicate = 'READ_OPERATOR_UID'
                         if service._mobile_console_uid != service.meta_owner.uid:
                             raise ValueError('LOCAL_OPERATOR_REQUIRED')
                         session = {'ok': True, 'csrf_token': service.csrf_token,
                                    'profile': service.meta_owner.profile, 'coding_profile': service.native_coding}
             except (ValueError, RepairBoundaryError):
-                self._write_json(403, {'ok': False, 'error': 'LOCAL_OPERATOR_REQUIRED', 'automatic_retry': False})
+                self._native_denied(predicate)
             else:
                 self._write_json(200, session)
             return
@@ -705,6 +812,9 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
         parsed = urlparse(self.path)
         if not self._check_local_request():
             return
+        if self._question_route():
+            self._handle_question()
+            return
         if parsed.path=='/devices' and getattr(self.runtime_service,'mobile_only',False):
             self._handle_mobile_console_delivery()
             return
@@ -725,6 +835,10 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                 action=parsed.path.removeprefix('/api/agent/coding/')
                 if action in ('create_task','bind_backend','approve_model','reconcile_model','start','cancel','stop','recover','approve','deny','apply','reconcile'):
                     intents[parsed.path]='coding-'+action+'-v1'
+                mission_purpose = (_coding_mission_purpose(action)
+                                   if self._service()._coding_principals is not None else None)
+                if mission_purpose is not None and mission_purpose != 'READ':
+                    intents[parsed.path] = 'coding-' + action + '-v1'
             expected=intents.get(parsed.path)
             if expected is None or self.headers.get_all('X-AIOA-Intent',[]) != [expected]:
                 self._write_json(HTTPStatus.FORBIDDEN,{'ok':False,'error':'AGENT_EXACT_INTENT_REQUIRED','automatic_retry':False})
@@ -744,7 +858,11 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
             payload = self._read_json_body()
             if payload is not None: self._handle_meta('POST', parsed, payload)
             return
-        if getattr(self.runtime_service, 'meta_missions', None) is not None:
+        mission_chat = (parsed.path == '/api/chat'
+                        and self.headers.get_all('X-AIOA-Intent', []) == [CODING_MISSION_CHAT_INTENT])
+        if getattr(self.runtime_service, 'meta_missions', None) is not None and not (
+                mission_chat and self._service()._coding_principals is not None
+                and not self._service().mobile_only):
             self._write_json(HTTPStatus.FORBIDDEN, {'ok': False, 'error': 'META_PROFILE_ONLY'})
             return
         if parsed.path.startswith("/api/memory-patch"):
@@ -797,6 +915,9 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path.startswith('/api/nonzero/'):
             self._handle_nonzero('POST', parsed, payload)
+            return
+        if parsed.path == '/api/chat' and (mission_chat or payload.get('mode') == 'coding-mission'):
+            self._handle_mission_chat(parsed, payload, has_intent=mission_chat)
             return
 
         try:
@@ -863,6 +984,166 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                 HTTPStatus.INTERNAL_SERVER_ERROR,
                 {"ok": False, "error": "internal_error"},
             )
+
+    def _handle_question(self):
+        from runtime.core_admission import AdmissionError
+        from runtime.mission.question import QUESTION_KNOWLEDGE_PATH, QUESTION_RUN_PATH
+        from runtime.mission.read_agent import MISSION_ROUTE, MISSIONS_PATH
+
+        question = self._service().question
+        if question.alpha is not None and (self.path.startswith('/api/alpha/')
+                or self.command == 'GET' and self.path in _ALPHA_ASSETS | {'/alpha', '/healthz', '/readyz'}):
+            self._handle_alpha(question)
+            return
+        if (self.client_address[0] != '127.0.0.1' or any(self.headers.get_all(name) for name in (
+                'Forwarded', 'X-Forwarded-Host', 'X-Forwarded-For', 'X-Forwarded-Proto'))):
+            self._write_json(403, {'ok': False, 'error': 'QUESTION_LOOPBACK_REQUIRED'})
+            return
+        if not question.authenticates(self.headers.get_all('Authorization', [])):
+            self._write_json(401, {'ok': False, 'error': 'QUESTION_OPERATOR_REQUIRED'},
+                             challenge='Basic realm="AIOA private question", charset="UTF-8"')
+            return
+        path = self.path
+        if self.command == 'GET' and path != '/devices' and (
+                path in {'/', '/index.html', '/white-hole.svg'} or path in MOBILE_CONSOLE_ASSETS):
+            super().do_GET()
+            return
+        if question.private_chat_readiness and self.command != 'GET':
+            self._write_json(403, {'ok': False, 'error': 'PRIVATE_CHAT_READINESS_ONLY'})
+            return
+        try:
+            if self.command == 'GET' and path == '/api/session':
+                self._write_json(200, question.create_session())
+                return
+            if getattr(question, 'modular', None) is not None:
+                from runtime.mission.modular_chat import READS, WRITES
+
+                reads = self.command == 'GET' and path in READS
+                writes = self.command == 'POST' and path in WRITES
+                origin = (question.modular_native_host.origin if question.modular_native_host is not None
+                          else 'http://' + self.headers['Host'])
+                if writes and (self.headers.get_all('Origin') != [origin]
+                               or self.headers.get_all('Content-Type') != ['application/json']):
+                    self._write_json(403, {'error': 'MOD_ORIGIN_REQUIRED'})
+                    return
+            elif question.agent is None:
+                reads = self.command == 'GET' and (path in {'/api/status', '/api/cpl/status'}
+                                                   or QUESTION_RUN_PATH.fullmatch(path)
+                                                   or question.owner_model_control and path == QUESTION_KNOWLEDGE_PATH
+                                                   or question.openrouter_catalog_enabled and path in (CATALOG_PATH, REFRESH_PATH))
+                writes = self.command == 'POST' and path in {'/api/chat', '/api/cpl/start', '/api/cpl/cancel'}
+            else:
+                match = MISSION_ROUTE.fullmatch(path)
+                action = match[2] if match else None
+                reads = self.command == 'GET' and (
+                    path == '/api/status' or match and action in {None, 'events', 'artifact'})
+                writes = self.command == 'POST' and (path == MISSIONS_PATH or action in {'start', 'stop'})
+            if not (reads or writes):
+                self._write_json(403, {'ok': False, 'error': 'QUESTION_ADVISORY_ONLY'})
+                return
+            if path == REFRESH_PATH and self.headers.get_all('X-AIOA-Intent', []) != [REFRESH_INTENT]:
+                self._write_json(403, {'ok': False, 'error': 'OPENROUTER_CATALOG_INTENT_REQUIRED'})
+                return
+            tokens = self.headers.get_all('X-AIOA-Session-Token', [])
+            if len(tokens) != 1:
+                raise ExactCallError('QUESTION_SESSION_REQUIRED')
+            payload = self._read_json_body() if writes else None
+            if not writes or payload is not None:
+                with failure_boundary('QUESTION_REQUEST_FAILED', preserve=(ExactCallError,)):
+                    status, result = question.request(tokens[0], self.command, path, payload)
+                self._write_json(status, result)
+        except AdmissionError:
+            self._write_json(403, {'ok': False, 'error': 'CORE_ADMISSION_DENIED'})
+        except ExactCallError as error:
+            if error.code == 'QUESTION_SESSION_REQUIRED':
+                self._write_json(403, {'ok': False, 'error': error.code})
+            elif (getattr(question, 'modular', None) is not None
+                  and re.fullmatch(r'(?:PROVIDER|CATALOG)_HTTP_[45][0-9]{2}', error.code)):
+                self._write_json(int(error.code[-3:]), {'ok': False, 'error': error.code})
+            else:
+                self._write_cpl_error(error)
+        except (ValueError, RepairBoundaryError):
+            self._write_json(503, {'ok': False, 'error': 'QUESTION_REQUEST_FAILED', 'automatic_retry': False})
+
+    def _handle_alpha(self, question):
+        from http.cookies import CookieError, SimpleCookie
+        from runtime.core_admission import AdmissionError
+
+        parsed = urlparse(self.path)
+        host = f'127.0.0.1:{self.server.server_port}'
+        origin = 'http://' + host
+        writing = self.command == 'POST'
+        if (self.client_address[0] != '127.0.0.1' or self.headers.get_all('Host') != [host]
+                or self.headers.get_all('Origin', []) not in ([], [origin])
+                or any(self.headers.get_all(name) for name in (
+                    'Forwarded', 'X-Forwarded-Host', 'X-Forwarded-For', 'X-Forwarded-Proto', 'Expect'))
+                or parsed.params or parsed.fragment
+                or writing and (self.headers.get_all('Origin') != [origin]
+                                or self.headers.get_all('Content-Type') != ['application/json'])):
+            self._write_json(403, {'error': 'ALPHA_LOCAL_ORIGIN_REQUIRED'})
+            return
+        if not writing and (self.path == '/alpha' or self.path in _ALPHA_ASSETS):
+            if self.path == '/alpha':
+                self.path = '/index.html'
+            super().do_GET()
+            return
+        if not writing and self.path in {'/healthz', '/readyz'}:
+            try:
+                question._require_running()
+                if self.path == '/readyz':
+                    question.require_alpha_ready()
+            except ExactCallError:
+                self._write_json(503, {'status': 'unavailable'})
+            else:
+                self._write_json(200, {'status': 'ready' if self.path == '/readyz' else 'ok'})
+            return
+        try:
+            with failure_boundary('ALPHA_REQUEST_FAILED', preserve=(ExactCallError, AdmissionError)):
+                if writing:
+                    payload = self._read_json_body()
+                    if payload is None:
+                        return
+                else:
+                    payload = None
+                if writing and self.path == '/api/alpha/session':
+                    if set(payload) != {'claim_code'}:
+                        raise ExactCallError('ALPHA_CLAIM_DENIED')
+                    token = question.alpha.open(payload['claim_code'])
+                    session, _ = question.alpha.admit(token, 'read')
+                    self._write_json(201, {'mode': 'TEST', 'model': question.model,
+                                           'expires_in': max(0, int(session.expires - time.monotonic()))},
+                                     cookie=f'{_ALPHA_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/api/alpha')
+                    return
+                raw_cookies = self.headers.get_all('Cookie', [])
+                if len(raw_cookies) != 1 or len(raw_cookies[0]) > 4096:
+                    raise ExactCallError('ALPHA_SESSION_REQUIRED')
+                cookie = SimpleCookie()
+                tokens = [part.strip() for part in raw_cookies[0].split(';')
+                          if part.partition('=')[0].strip() == _ALPHA_COOKIE]
+                if len(tokens) != 1:
+                    raise ExactCallError('ALPHA_SESSION_REQUIRED')
+                try:
+                    cookie.load(tokens[0])
+                except CookieError:
+                    raise ExactCallError('ALPHA_SESSION_REQUIRED') from None
+                if _ALPHA_COOKIE not in cookie:
+                    raise ExactCallError('ALPHA_SESSION_REQUIRED')
+                status, result = question.alpha_request(cookie[_ALPHA_COOKIE].value, self.command,
+                                                        parsed.path, parsed.query, payload)
+                self._write_json(status, result, attachment=parsed.query == 'download=1')
+        except AdmissionError:
+            self._write_json(403, {'error': 'CORE_ADMISSION_DENIED'})
+        except ExactCallError as error:
+            status = {'ALPHA_SESSION_REQUIRED': 401, 'ALPHA_CLAIM_DENIED': 403,
+                      'ALPHA_RATE_LIMIT': 429, 'ALPHA_SESSION_LIMIT': 429,
+                      'ALPHA_BUDGET_EXHAUSTED': 429, 'ALPHA_BUDGET_HELD': 503,
+                      'ALPHA_RESERVATION_DUPLICATE': 409, 'ALPHA_PREPARATION_REQUIRED': 409,
+                      'RUN_NOT_FOUND': 404, 'ALPHA_ARTIFACT_UNAVAILABLE': 404,
+                      'MISSION_ARTIFACT_UNAVAILABLE': 404, 'AGENT_BUSY': 409,
+                      'MISSION_APPROVAL_INVALID': 409}.get(error.code, 400)
+            self._write_json(status, {'error': error.code, 'automatic_retry': False})
+        except (ValueError, RepairBoundaryError):
+            self._write_json(503, {'error': 'ALPHA_REQUEST_FAILED', 'automatic_retry': False})
 
     def _handle_nonzero(self, method, parsed, payload):
         from nonzero_cloudops import NonZeroError
@@ -952,9 +1233,37 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
             status, result = error_response(operation, error)
         self._write_json(status, result)
 
-    def _handle_agent(self, method, parsed, payload):
+    def _handle_mission_chat(self, parsed, payload, *, has_intent):
+        from runtime.memory_patch.errors import CommitOutcomeUnknown
+
+        service = self._service()
+        if not has_intent or service._coding_principals is None or service.mobile_only:
+            self._write_json(HTTPStatus.FORBIDDEN, {'ok': False, 'error': 'CODING_MISSION_INTENT_REQUIRED'})
+            return
+        try:
+            with failure_boundary('HTTP_CALLBACK_FAILED', preserve=(CommitOutcomeUnknown,)):
+                if parsed.query or parsed.params or parsed.fragment:
+                    raise ValueError('CODING_MISSION_QUERY_DENIED')
+                proposal = service.propose_coding_mission(payload, intent=CODING_MISSION_CHAT_INTENT)
+        except CommitOutcomeUnknown:
+            self._write_json(HTTPStatus.SERVICE_UNAVAILABLE, {
+                'ok': False, 'error': 'AGENT_ACK_UNKNOWN_READBACK_REQUIRED', 'automatic_retry': False,
+            })
+        except (ValueError, RepairBoundaryError) as error:
+            self._write_agent_denial(error)
+        else:
+            self._write_json(HTTPStatus.CREATED, proposal)
+
+    def _write_agent_denial(self, error):
         import re
 
+        code = str(boundary_cause(error))
+        if not re.fullmatch(r'(?:AGENT|MCP|LOCAL|CORE|CODING)_[A-Z0-9_]{1,72}',code):
+            code = 'AGENT_REQUEST_DENIED'
+        status = HTTPStatus.FORBIDDEN if self._service().mobile_only else HTTPStatus.BAD_REQUEST
+        self._write_json(status, {'ok': False, 'error': code, 'automatic_retry': False})
+
+    def _handle_agent(self, method, parsed, payload):
         from runtime.memory_patch.errors import CommitOutcomeUnknown
         try:
             with failure_boundary('HTTP_CALLBACK_FAILED', preserve=(CommitOutcomeUnknown,)):
@@ -964,6 +1273,10 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                     if method=='GET':
                         if route == 'runtime':
                             action, payload = 'runtime_status', {}
+                        elif route == 'mission-capabilities':
+                            action, payload = 'coding_mission_capabilities', {}
+                        elif route.startswith('missions/'):
+                            action, payload = 'coding_mission_status', {'mission_id': route.removeprefix('missions/')}
                         else:
                             prefix,separator,task_id=route.partition('/')
                             action={'tasks':'read_status','receipts':'get_receipts','review':'review_effect','model-review':'review_model'}.get(prefix)
@@ -1002,10 +1315,7 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
         except CommitOutcomeUnknown:
             self._write_json(HTTPStatus.SERVICE_UNAVAILABLE,{'ok':False,'error':'AGENT_ACK_UNKNOWN_READBACK_REQUIRED','automatic_retry':False})
         except (ValueError, RepairBoundaryError) as error:
-            error = boundary_cause(error)
-            code=str(error)
-            if not re.fullmatch(r'(?:AGENT|MCP|LOCAL|CORE|CODING)_[A-Z0-9_]{1,72}',code):code='AGENT_REQUEST_DENIED'
-            self._write_json(HTTPStatus.FORBIDDEN if self._service().mobile_only else HTTPStatus.BAD_REQUEST,{'ok':False,'error':code,'automatic_retry':False})
+            self._write_agent_denial(error)
 
     def _handle_meta(self, method, parsed, payload):
         from runtime.meta_hackathon.mission_service import MissionError
@@ -1158,7 +1468,7 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
             owner=self.runtime_service.mobile_gateway.native_host
             allowed_hosts={urlparse(owner.origin).netloc}
             if not isinstance(self.connection,ssl.SSLSocket) or self.connection.version()!='TLSv1.3':
-                self._write_json(403,{'ok':False,'error':'TLS_REQUIRED'});return False
+                return self._native_denied('READ_TLS', error='TLS_REQUIRED')
         hosts = self.headers.get_all('Host', [])
         origins = self.headers.get_all('Origin', [])
         valid_origin = not origins or (len(origins) == 1 and origins[0] in {('https://' if mobile_only else 'http://') + host for host in allowed_hosts})
@@ -1180,40 +1490,53 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
         console_navigation = (self.command == 'GET' and self.path in ('/devices','/coding')
             and self.headers.get_all('Sec-Fetch-Mode', []) == ['navigate']
             and self.headers.get_all('Sec-Fetch-Dest', []) == ['document'])
-        if (len(hosts) != 1 or hosts[0].lower() not in allowed_hosts or not valid_origin
-                or (mobile_only and self.command=='POST' and self.path=='/devices' and not console_delivery)
-                or (self.headers.get('Sec-Fetch-Site') == 'cross-site' and not (console_navigation or console_delivery))):
-            self._write_json(HTTPStatus.FORBIDDEN, {'ok': False, 'error': 'local_origin_required'})
-            return False
+        if len(hosts) != 1 or hosts[0].lower() not in allowed_hosts:
+            return self._native_denied('READ_HOST', error='local_origin_required')
+        if not valid_origin or (mobile_only and self.command=='POST' and self.path=='/devices' and not console_delivery):
+            return self._native_denied('READ_ORIGIN', error='local_origin_required')
+        if self.headers.get('Sec-Fetch-Site') == 'cross-site' and not (console_navigation or console_delivery):
+            return self._native_denied('READ_FETCH_SITE', error='local_origin_required')
         return True
+
+    def _native_denied(self, predicate, *, error='LOCAL_OPERATOR_REQUIRED'):
+        body = {'ok': False, 'error': error}
+        if getattr(self, 'path', None) in (NATIVE_SESSION_PATH, NATIVE_READINESS_PATH):
+            body['diagnostic'] = predicate if predicate in NATIVE_READBACK_DENIALS else 'READ_OBSERVATION'
+            body['automatic_retry'] = False
+        elif error == 'LOCAL_OPERATOR_REQUIRED':
+            body['automatic_retry'] = False
+        self._write_json(HTTPStatus.FORBIDDEN, body)
+        return False
 
     def _check_native_coding_auth(self, method):
         service = self._service()
         try:
-            if (not service.mobile_only or service.native_access is None
-                    or service._mobile_console_uid != service.meta_owner.uid):
-                raise ValueError('LOCAL_OPERATOR_REQUIRED')
+            if not service.mobile_only or service.native_access is None:
+                return self._native_denied('READ_ACCESS_UNBOUND')
+            if service._mobile_console_uid != service.meta_owner.uid:
+                return self._native_denied('READ_OPERATOR_UID')
             if not self._check_console_cookie() or not self._check_token():return False
             if self.headers.get_all('Sec-Fetch-Site',[]) not in ([], ['same-origin']):
-                raise ValueError('LOCAL_OPERATOR_REQUIRED')
+                return self._native_denied('READ_FETCH_SITE')
             origins = self.headers.get_all('Origin',[])
-            if origins not in ([], [service.meta_owner.origin]):raise ValueError('LOCAL_OPERATOR_REQUIRED')
+            if origins not in ([], [service.meta_owner.origin]):
+                return self._native_denied('READ_ORIGIN')
             if any(self.headers.get_all(name,[]) for name in ('Transfer-Encoding','Forwarded','X-Forwarded-For',
                     'X-Forwarded-Host','X-Forwarded-Proto','Expect')):
-                raise ValueError('LOCAL_OPERATOR_REQUIRED')
+                return self._native_denied('READ_PROXY_HEADERS')
             if method == 'POST':
                 lengths = self.headers.get_all('Content-Length',[])
                 if (origins != [service.meta_owner.origin] or self.headers.get_all('Content-Type',[]) != ['application/json']
                         or len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal()
                         or not 0 < int(lengths[0]) <= MAX_REQUEST_BYTES):
-                    raise ValueError('LOCAL_OPERATOR_REQUIRED')
+                    return self._native_denied('READ_BODY')
             elif self.headers.get_all('Content-Length',[]) not in ([], ['0']):
-                raise ValueError('LOCAL_OPERATOR_REQUIRED')
-            service.meta_owner._require_qualified_operator()
+                return self._native_denied('READ_BODY')
+            with failure_boundary('NATIVE_OPERATOR_QUALIFICATION_FAILED'):
+                service.meta_owner._require_qualified_operator()
             return True
         except (ValueError, RepairBoundaryError):
-            self._write_json(403,{'ok':False,'error':'LOCAL_OPERATOR_REQUIRED','automatic_retry':False})
-            return False
+            return self._native_denied('READ_OPERATOR_QUALIFICATION')
 
     def _require_console_cookie(self, expected):
         from http.cookies import SimpleCookie
@@ -1232,13 +1555,12 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                 self._require_console_cookie(self._service()._mobile_console_cookie)
                 return True
         except (ValueError, RepairBoundaryError):
-            self._write_json(403,{'ok':False,'error':'LOCAL_OPERATOR_REQUIRED','automatic_retry':False});return False
+            return self._native_denied('READ_COOKIE')
 
     def _check_token(self):
         values = self.headers.get_all('X-AIOA-Session-Token', [])
         if len(values) != 1 or not hmac.compare_digest(values[0].encode('utf-8'), self._service().csrf_token.encode('ascii')):
-            self._write_json(HTTPStatus.FORBIDDEN, {'ok': False, 'error': 'session_token_required'})
-            return False
+            return self._native_denied('READ_CSRF', error='session_token_required')
         return True
 
     def _write_cpl_error(self, error):
@@ -1299,7 +1621,8 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
             return None
         return payload
 
-    def _write_json(self, status: HTTPStatus, payload: object) -> None:
+    def _write_json(self, status: HTTPStatus, payload: object, *, challenge=None, cookie=None,
+                    attachment=False) -> None:
         if self._bounded_profile is None and urlparse(self.path).path.startswith("/api/memory-patch") and (
             not isinstance(payload, dict)
             or set(payload) != {"ok", "module", "operation", "result", "error"}
@@ -1319,9 +1642,31 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        if challenge is not None:
+            self.send_header("WWW-Authenticate", challenge)
+        if cookie is not None:
+            self.send_header("Set-Cookie", cookie)
+        if attachment:
+            self.send_header('Content-Disposition', 'attachment; filename="mission-evidence.json"')
         self.end_headers()
         if self._bounded_profile is None or self.command != "HEAD":
             self.wfile.write(body)
+
+
+@contextmanager
+def _operator_socket_address(path):
+    """Use a pinned directory FD for filesystem paths beyond Linux sun_path."""
+    if len(os.fsencode(path)) < 108:
+        yield str(path)
+        return
+    directory = os.open(path.parent, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(directory)
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError('NATIVE_OPERATOR_SOCKET_DENIED')
+        yield f'/proc/self/fd/{directory}/{path.name}'
+    finally:
+        os.close(directory)
 
 
 def make_mobile_operator_server(owner, *, service=None):
@@ -1379,7 +1724,9 @@ def make_mobile_operator_server(owner, *, service=None):
             except (ValueError, RepairBoundaryError):result={'ok':False,'error':'NATIVE_OPERATOR_DENIED_OR_UNKNOWN','automatic_retry':False}
             self.wfile.write(wire.canonical(result)+b'\n')
     class Server(socketserver.ThreadingUnixStreamServer):daemon_threads=True
-    server=Server(str(path),Handler);os.chmod(path,0o600)
+    with _operator_socket_address(path) as address:
+        server = Server(address, Handler)
+    os.chmod(path, 0o600)
     return server
 
 
@@ -1399,7 +1746,8 @@ def mobile_operator_client(root,value):
             peer.settimeout(60)
         else:
             peer.settimeout(140 if op=='operator_renew' else 30 if op=='tool_read' else 10)
-        peer.connect(str(path))
+        with _operator_socket_address(path) as address:
+            peer.connect(address)
         _,uid,_=struct.unpack('3i',peer.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
         if uid!=os.getuid():raise ValueError('NATIVE_OPERATOR_PEER_DENIED')
         peer.sendall(wire.canonical(value)+b'\n')
@@ -1428,6 +1776,10 @@ def make_server(
             raise ValueError("BOUNDED_BINDING_DENIED")
     if host not in LOOPBACK_HOSTS:
         raise ValueError("AOIA-Core web UI may bind only to a loopback interface")
+    if getattr(service, 'question', None) is not None and (host != '127.0.0.1' or (
+            not service.mobile_only and any(setting is not None for setting in
+                                           (tls_certificate, tls_key, reserved_server)))):
+        raise ValueError('QUESTION_LOOPBACK_REQUIRED')
     handler = partial(AOIAWebHandler, service=service, bounded_profile=bounded_profile)
     if reserved_server is not None:
         if (type(reserved_server) is not ThreadingHTTPServer or not getattr(service,'mobile_only',False)
@@ -1474,6 +1826,12 @@ def _open_mobile_console(data):
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run the local AIOA spArkHAT web interface (formerly AOIA-Core).")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--modular-question', choices=('TEST', 'READY', 'FREE', 'LIVE'),
+                      help='Private Direct Chat with explicit synthetic TEST or account-backed OpenRouter LIVE')
+    parser.add_argument('--modular-web-agent', action='store_true',
+                        help='Enable scoped public HTTPS reads in the private Modular LIVE profile')
+    parser.add_argument('--modular-host-github-app', action='store_true',
+                        help='Use the existing host GitHub App for owner-enrolled repository reads')
     mode.add_argument('--cpl-fixture', action='store_true', help='Explicit local synthetic HTTP transport; no model API')
     mode.add_argument('--cpl-live-policy', help='Operator-authored price/budget policy JSON; still requires per-plan approval')
     mode.add_argument('--meta-offline', action='store_true', help='One existing UI, isolated Meta fixture, zero spend')
@@ -1484,7 +1842,20 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument('--mobile-native',action='store_true',help='System-authenticated private mobile status only; no model, task execution or fixture')
     mode.add_argument('--mobile-operator',choices=('settings','enroll','status','pairing-status','revoke','console','desktop','auth-status','renew','budget-review','budget-approve','chat-review','chat-approve','chat-session-start','chat-session-status','chat-session-stop'),help='Private native operator socket; code stays local')
     mode.add_argument('--meta-live-one-shot', action='store_true', help='Inspect the explicit one-shot LIVE gate; never implies owner GO')
+    parser.add_argument('--functional-question', action='store_true',
+                        help='Private owner-only question profile with scoped HAT and exact CPL')
+    parser.add_argument('--agent-read-policy', help='Host-owned JSON enrollment of exact public READ inputs')
+    parser.add_argument('--alpha-test-policy', help='Host-owned JSON enrollment for the loopback Alpha TEST profile')
+    parser.add_argument('--agent-openrouter-free', action='store_true',
+                        help='Explicit private READ profile with a zero-price exact OpenRouter route')
+    parser.add_argument('--openrouter-catalog', action='store_true',
+                        help='Allow a private Question TEST operator to refresh read-only OpenRouter metadata')
+    parser.add_argument('--private-chat-readiness', action='store_true',
+                        help='Show private chat readiness with all execution routes held (TEST only)')
+    parser.add_argument('--owner-model-control', action='store_true',
+                        help='Allow a private owner to bind an enrolled catalog model to a local CPL fixture')
     parser.add_argument('--state-dir', help='Private state directory for the explicit Meta offline profile')
+    parser.add_argument('--coding-workspace', help='Owner-selected private sibling directory for Modular Coding saves')
     parser.add_argument('--mobile-origin')
     parser.add_argument('--mobile-chat',action='store_true',help='Explicit advisory Meta chat with separate exact local financial approval')
     parser.add_argument('--mobile-chat-direct',action='store_true',help='Owner preference: Send runs paid text chat without per-message approval or a local money cap; existing native login still applies')
@@ -1492,7 +1863,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument('--chat-request-id',help='Public exact chat request ID for local financial review')
     parser.add_argument('--budget-usd',default='148',help='Proposed total local allocation; configuration never approves paid calls')
     parser.add_argument('--observed-credit-usd',help='Fresh credit value personally read by the operator in the Meta dashboard; never inferred from model output')
-    parser.add_argument('--native-host-composition',help='Explicit private closed Native host data; capacity administration only')
+    parser.add_argument('--native-host-composition',help='Explicit private closed Native host data')
+    parser.add_argument('--native-managed-python', type=Path, help='Private task enrollment for the Native OpenRouter profile')
     parser.add_argument('--mobile-tls-certificate')
     parser.add_argument('--mobile-tls-key')
     parser.add_argument('--device-spki',help='Exact public phone SPKI for native enrollment/revocation')
@@ -1533,9 +1905,123 @@ def _launch_bounded(args, argv):
         raise SystemExit(str(error)) from None
 
 
+def _launch_question(args, argv):
+    from critical_loop.policy import load_cost_policy
+    from runtime.mission.question import QuestionMission
+    from runtime.mission.read_agent import load_read_workspace
+
+    flags = {'--functional-question', '--cpl-fixture', '--cpl-live-policy', '--agent-read-policy',
+             '--agent-openrouter-free', '--alpha-test-policy', '--openrouter-catalog',
+             '--private-chat-readiness', '--owner-model-control', '--state-dir', '--host', '--port'}
+    if (args.host != '127.0.0.1' or not args.state_dir
+            or sum(map(bool, (args.cpl_live_policy, args.cpl_fixture, args.agent_openrouter_free))) != 1
+            or any(arg.split('=', 1)[0] not in flags for arg in argv if arg.startswith('--'))):
+        raise SystemExit('QUESTION_NEEDS_PRIVATE_STATE_AND_EXACT_CPL_MODE')
+    os.umask(0o077)
+    policy = load_cost_policy(args.cpl_live_policy) if args.cpl_live_policy else None
+    workspace = load_read_workspace(args.agent_read_policy) if args.agent_read_policy else None
+    question = QuestionMission(Path(args.state_dir), cost_policy=policy, fixture=args.cpl_fixture,
+                               read_workspace=workspace, free_openrouter=args.agent_openrouter_free,
+                               alpha_policy=args.alpha_test_policy, openrouter_catalog=args.openrouter_catalog,
+                               private_chat_readiness=args.private_chat_readiness,
+                               owner_model_control=args.owner_model_control)
+    try:
+        with make_server(args.host, args.port, WebRuntimeService(question=question)) as server:
+            host, port = server.server_address
+            print(f'AIOA private question ({question.loop.scope}) at http://{host}:{port}', flush=True)
+            server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        question.close()
+
+
+def _serve_protected_question(governor):
+    """The qualified supervisor's existing Governor selects the private Question graph."""
+    from runtime.host_authority_platform import open_protected_endpoint
+    from runtime.host_authority_platform.supervisor import _CoreHostBinding
+    from runtime.mission.question import QuestionMission
+
+    endpoint = open_protected_endpoint('core')
+    try:
+        binding = _CoreHostBinding(endpoint, governor)
+        web = endpoint._launch['question']
+        if type(web['port']) is not int or not 1 <= web['port'] <= 65535:
+            raise ExactCallError('DIRECT_CHAT_PROTECTED_LISTENER_REQUIRED')
+        question = QuestionMission(Path(web['state_root']), protected_direct=binding)
+        try:
+            # The listener presents proposals. Only the inherited peer opens the handoff.
+            with make_server('127.0.0.1', web['port'], WebRuntimeService(question=question)) as server:
+                import threading
+
+                def serve_handoff():
+                    try:
+                        binding._serve_once()
+                    except (OSError, ValueError, ExactCallError):
+                        endpoint.close()
+
+                worker = threading.Thread(target=serve_handoff, name='protected-direct-chat', daemon=True)
+                worker.start()
+                server.serve_forever()
+        finally:
+            question.close()
+    finally:
+        endpoint.close()
+
+
 def main() -> None:
     argv = sys.argv[1:]
     args = _parser().parse_args(argv)
+    if args.native_managed_python and (not args.mobile_native or not args.native_host_composition
+            or args.mobile_chat or args.modular_question or args.coding_workspace):
+        raise SystemExit('NATIVE_MANAGED_PYTHON_PROFILE_REQUIRED')
+    if args.modular_web_agent and args.modular_question != 'LIVE':
+        raise SystemExit('MOD_AGENT_LIVE_REQUIRED')
+    if args.modular_host_github_app and not args.modular_web_agent:
+        raise SystemExit('MOD_AGENT_LIVE_REQUIRED')
+    if args.coding_workspace and not args.modular_web_agent:
+        raise SystemExit('CODING_PRIVATE_DESTINATION_REQUIRED')
+    if args.modular_question:
+        from runtime.mission.question import QuestionMission
+
+        flags = {'--modular-question', '--modular-web-agent', '--host', '--port', '--state-dir',
+                 '--coding-workspace', '--modular-host-github-app'}
+        if (args.host != '127.0.0.1' or not args.state_dir
+                or any(arg.split('=', 1)[0] not in flags for arg in argv if arg.startswith('--'))):
+            raise SystemExit('MOD_PRIVATE_LOOPBACK_REQUIRED')
+        os.umask(0o077)
+        try:
+            question = QuestionMission(Path(args.state_dir), modular=args.modular_question,
+                                       modular_web_agent=args.modular_web_agent,
+                                       modular_host_github_app=args.modular_host_github_app,
+                                       modular_coding_workspace=args.coding_workspace)
+            try:
+                with make_server(args.host, args.port, WebRuntimeService(question=question)) as server:
+                    print(f'MOD-01 {args.modular_question} http://127.0.0.1:{server.server_port}/', flush=True)
+                    server.serve_forever()
+            finally:
+                question.close()
+        except KeyboardInterrupt:
+            pass
+        except ExactCallError as error:
+            raise SystemExit(error.code) from None
+        return
+    if args.owner_model_control and (not (args.functional_question and args.cpl_fixture and args.openrouter_catalog)
+            or args.agent_read_policy is not None or args.alpha_test_policy is not None or args.private_chat_readiness):
+        raise SystemExit('OWNER_MODEL_CONTROL_TEST_REQUIRED')
+    if args.private_chat_readiness and (not (args.functional_question and args.cpl_fixture)
+            or args.agent_read_policy is not None or args.alpha_test_policy is not None or args.openrouter_catalog):
+        raise SystemExit('PRIVATE_CHAT_READINESS_TEST_REQUIRED')
+    if args.openrouter_catalog and not (args.functional_question and args.cpl_fixture):
+        raise SystemExit('OPENROUTER_CATALOG_PRIVATE_TEST_REQUIRED')
+    if (args.agent_read_policy or args.agent_openrouter_free or args.alpha_test_policy) and not args.functional_question:
+        raise SystemExit('READ_POLICY_REQUIRES_FUNCTIONAL_PROFILE')
+    if args.functional_question:
+        try:
+            _launch_question(args, argv)
+        except ExactCallError as error:
+            raise SystemExit(error.code) from None
+        return
     if args.bounded_core_offline is not None:
         _launch_bounded(args, argv)
         return
@@ -1608,7 +2094,7 @@ def main() -> None:
         from runtime.meta_hackathon.runtime_adapter import NativeMobileComposition
         if not all((args.state_dir,args.mobile_origin,args.mobile_tls_certificate,args.mobile_tls_key)):
             raise SystemExit('NATIVE_STATE_OR_TLS_CONFIG_REQUIRED')
-        owner=server=control=None;http_started=control_started=False
+        owner=server=control=question=None;http_started=control_started=False
         try:
             if args.host not in LOOPBACK_HOSTS:raise ValueError('NATIVE_LOOPBACK_REQUIRED')
             # Reserve the exact listener before PolicyKit/Core admission. An
@@ -1618,18 +2104,46 @@ def main() -> None:
                 NativeHostCompositionConfig,
             )
             host_spec=NativeHostCompositionConfig.load(args.native_host_composition) if args.native_host_composition else None
-            owner=NativeMobileComposition(args.state_dir,origin=args.mobile_origin,chat=args.mobile_chat,existing_profile=args.mobile_existing_profile,
-                                          host_composition=host_spec)
-            service=WebRuntimeService(runtime=owner.runtime,meta_missions=owner.missions,meta_owner=owner,mobile_gateway=owner.mobile,
-                native_access=owner.foundation.access if host_spec is not None else None)
+            enrollment = None
+            if args.native_managed_python:
+                from runtime.mission.rapid_coding import ManagedPythonEnrollment
+                from urllib.parse import urlsplit
+
+                if args.host != '127.0.0.1' or urlsplit(args.mobile_origin).port != args.port:
+                    raise ValueError('NATIVE_OPENROUTER_ORIGIN_PORT_MISMATCH')
+                enrollment = ManagedPythonEnrollment.load(args.native_managed_python)
+            owner=NativeMobileComposition(args.state_dir,origin=args.mobile_origin,chat=args.mobile_chat,
+                                          existing_profile=args.mobile_existing_profile, host_composition=host_spec,
+                                          openrouter_coding=enrollment is not None, managed_python=enrollment)
+            if enrollment is not None:
+                from runtime.browser_agent.public_navigation import PublicNavigationBroker
+                from runtime.mission.question import QuestionMission
+
+                question = QuestionMission(owner.root, modular='LIVE', modular_web_agent=True,
+                                           modular_host_github_app=True, live_coding=enrollment,
+                                           modular_native_host=owner, modular_browser_broker=PublicNavigationBroker())
+                service = WebRuntimeService(question=question)
+            else:
+                service=WebRuntimeService(runtime=owner.runtime,meta_missions=owner.missions,meta_owner=owner,mobile_gateway=owner.mobile,
+                    native_access=owner.foundation.access if host_spec is not None else None)
             server=make_server(args.host,args.port,service,tls_certificate=Path(args.mobile_tls_certificate),tls_key=Path(args.mobile_tls_key),reserved_server=server)
             worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start();http_started=True
             owner.qualify_tls(server.server_address[1])
             control=make_mobile_operator_server(owner,service=service)
             threading.Thread(target=control.serve_forever,daemon=True).start()
             control_started=True
-            print(json.dumps({'status':'NATIVE_MOBILE_HOST_READY','profile':owner.profile,
-                'source_sha':owner.source[0],'capsule_digest':owner.source[1]}),flush=True)
+            ready = {'status':'NATIVE_MOBILE_HOST_READY','profile':owner.profile,
+                     'source_sha':owner.source[0],'capsule_digest':owner.source[1]}
+            if enrollment is not None:
+                ready['composition'] = host_spec.digest
+                ready['enrollment'] = enrollment.digest
+                try:
+                    enrollment.require_graph(owner)
+                except ExactCallError as error:
+                    ready['coding_gate'] = error.code
+                else:
+                    ready['coding_gate'] = 'NATIVE_CAPACITY_REVIEW_REQUIRED'
+            print(json.dumps(ready),flush=True)
             threading.Event().wait()
         except KeyboardInterrupt:pass
         finally:
@@ -1639,7 +2153,12 @@ def main() -> None:
             if server is not None:
                 if http_started:server.shutdown()
                 server.server_close()
-            if owner is not None:owner.close()
+            try:
+                if question is not None:
+                    question.close()
+            finally:
+                if owner is not None:
+                    owner.close()
         return
     if args.meta_live_one_shot:
         from runtime.providers.meta_model_api import MetaModelProvider

@@ -1,0 +1,77 @@
+{
+  "schema": "aioa.host-authority.deployment-contract.v1",
+  "status": "BLOCKED_AUTH",
+  "activatable": false,
+  "entry_point": "runtime.host_authority.open_protected_endpoint",
+  "identities": {
+    "broker": null,
+    "core": null,
+    "enrolled_owner": null,
+    "enrollment_revision": null,
+    "owner_scope": null,
+    "protected_account_generation": null,
+    "seat": null,
+    "trusted_boot_and_runtime_manifest": null
+  },
+  "supervisor": {
+    "auto_start": false,
+    "separate_nonroot_identities": ["broker", "core", "console"],
+    "launches_per_enrollment": 1,
+    "required_qualification": [
+      "pinned process instance, executable and dependency manifests",
+      "confined console and authentication agent on a physically exclusive seat",
+      "kernel-enforced process, descriptor, seat and input isolation",
+      "protected enrollment, read-only snapshot and exact store metadata",
+      "suspend-aware time, continuous liveness and terminal fence delivery"
+    ]
+  },
+  "channel": {
+    "status": "UNIMPLEMENTED",
+    "candidate_version": 1,
+    "max_frame_bytes": 16384,
+    "transport_target": "supervisor-created unnamed AF_UNIX SOCK_SEQPACKET pairs",
+    "public_listener": false,
+    "roles": {
+      "core_broker": {
+        "core_to_broker": ["core-readback", "STOP", "close"],
+        "broker_to_core": ["read-request", "handoff", "revocation"]
+      },
+      "broker_console": {
+        "console_to_broker": ["decision", "cancel", "close"],
+        "broker_to_console": ["offer", "revocation"]
+      },
+      "supervisor_control": ["enrollment", "snapshot", "fence"]
+    },
+    "receiver_checks": [
+      "per-message kernel PID, UID and GID",
+      "retained pidfd, process start time and pinned launch identity",
+      "pinned executable and dependency manifest, trusted peer label and namespaces",
+      "fixed peer role, declared frame version, packet bounds and truncation checks",
+      "clean launch descriptor inventory and close-on-exec",
+      "no passed descriptors, unexpected ancillary records, extra peers or transfer"
+    ]
+  },
+  "policykit": {
+    "action": "org.aioa.sparkhat.owner-mission-go",
+    "default": "no",
+    "conditional_result_after_qualification": "auth_self",
+    "enable_conditional_result": false,
+    "retain_authorization": false,
+    "allow_admin_fallback": false,
+    "required_subject_checks": [
+      "non-root enrolled UID, exact stable account identity and provisioning generation",
+      "exact deployment, OwnerScope, enrollment revision and policy generation",
+      "qualified protected console PID, process start time, UID and launch identity",
+      "active non-remote logind session at the enrolled physical seat",
+      "trusted pinned per-seat agent and authentication stack",
+      "one pending visible challenge and explicit local GO before fresh authentication"
+    ],
+    "other_actions": "NOT_HANDLED"
+  },
+  "observation_sources": {
+    "source": "pinned read-only snapshot and reviewed Git and runtime image",
+    "materials": "protected enrollment, policy, prompt, catalog, quote and separately authorized readiness",
+    "physical_store": "metadata-only pinned directory, database and provisioning-marker identities",
+    "guardian_state": "authenticated same-Core fixed READ over existing verified store transaction"
+  }
+}

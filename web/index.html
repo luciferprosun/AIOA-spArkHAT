@@ -13,40 +13,70 @@
     <link rel="stylesheet" href="/cosmic_tokens.css" />
   </head>
   <body>
+    <header id="mission-environment" class="mission-environment" hidden>
+      <a class="mission-skip" href="#view-title">Skip to Mission Control</a>
+      <p class="mission-kicker mission-desktop-brand">AIOA / LOCAL WORKSPACE</p>
+      <div class="mission-mobile-brand">
+        <img data-mission-brand alt="" width="32" height="32" />
+        <div><strong>AIOA spArkHAT</strong><small>Mission Control</small></div>
+      </div>
+      <div class="mission-environment-status">
+        <span id="mission-environment-mode" class="mission-tag" data-tone="neutral">Connecting</span>
+        <span id="mission-live-status" class="mission-tag" data-tone="held">LIVE HELD</span>
+        <span id="mission-environment-run" class="mission-run-status" role="status">Waiting for Core</span>
+      </div>
+      <button id="mission-menu" class="button button-ghost mission-menu" type="button"
+        aria-expanded="false" aria-controls="mission-sidebar">Modules</button>
+    </header>
     <div class="shell">
-      <aside class="sidebar">
+      <aside id="mission-sidebar" class="sidebar">
         <div class="brand">
-          <p class="eyebrow">Adaptive Oceanic Intelligence Architecture</p>
-          <h1>AIOA spArkHAT</h1>
-          <p class="subtitle">One Core Mission Control · Formerly AOIA-Core. LIVE operations require separate approval.</p>
+          <img class="mission-brand-mark" data-mission-brand alt="" width="40" height="40" hidden />
+          <div>
+            <p class="eyebrow mission-old-brand">Adaptive Oceanic Intelligence Architecture</p>
+            <h1>AIOA spArkHAT</h1>
+            <p class="subtitle mission-old-brand">One Core Mission Control · Formerly AOIA-Core. LIVE operations require separate approval.</p>
+            <p class="mission-kicker mission-brand-caption" hidden>WHITE HOLE</p>
+          </div>
         </div>
 
-        <nav class="view-nav" aria-label="AIOA spArkHAT modules" role="tablist">
-          <button class="view-tab" type="button" role="tab" aria-selected="false"
-            aria-controls="meta-view" data-view="meta">METAGuardiansSPARK</button>
+        <nav class="view-nav" aria-label="AIOA spArkHAT modules">
+          <p class="mission-nav-label" hidden>WORKSPACE</p>
           <button
             class="view-tab view-tab-active"
             type="button"
-            role="tab"
-            aria-selected="true"
+            aria-current="page"
             aria-controls="assistant-view"
             data-view="assistant"
           >
-            Assistant
+            Mission Control
           </button>
+          <button class="mission-nav-button" type="button" data-mission-page="knowledge" hidden>Knowledge Chats</button>
+          <button class="mission-nav-button" type="button" data-mission-page="memory" hidden>Memory HAT</button>
+          <button class="mission-nav-button" type="button" data-mission-page="critical" hidden>Critical Prompt Loop</button>
+          <button class="mission-nav-button" type="button" data-mission-page="swarm" hidden>Swarm / Model roles</button>
+          <button class="view-tab" type="button" aria-controls="meta-view" data-view="meta">AgentRuntime</button>
+          <button class="mission-nav-button" type="button" data-mission-page="tools" hidden>Coding &amp; Tools</button>
           <button
             class="view-tab"
             type="button"
-            role="tab"
-            aria-selected="false"
             aria-controls="review-view"
             data-view="review"
           >
-            Evidence review
+            Evidence &amp; Receipts
           </button>
+          <button class="mission-nav-button" type="button" data-mission-page="memory-review" hidden>Review &amp; Memory Update</button>
+          <p class="mission-nav-label" hidden>SYSTEM</p>
+          <button class="mission-nav-button" type="button" data-mission-page="mcp" hidden>MCP Commander</button>
+          <button class="mission-nav-button" type="button" data-mission-page="providers" hidden>Providers &amp; Models</button>
+          <button class="mission-nav-button" type="button" data-mission-page="approvals" hidden>Approvals</button>
+          <button class="mission-nav-button" type="button" data-mission-page="guardian" hidden>Guardian / Red HAT</button>
+          <button class="mission-nav-button" type="button" data-mission-page="nonzero" hidden>NonZero</button>
+          <button class="mission-nav-button" type="button" data-mission-page="android" hidden>Android Link</button>
+          <button class="mission-nav-button" type="button" data-mission-page="settings" hidden>Settings</button>
         </nav>
 
-        <section class="panel">
+        <section id="mission-legacy-model" class="panel">
           <div class="panel-head">
             <h2>Model</h2>
             <span id="current-model-badge" class="badge">loading</span>
@@ -60,7 +90,7 @@
           <div id="model-picker" class="model-picker" aria-label="Model shortcuts"></div>
         </section>
 
-        <section class="panel">
+        <section id="mission-legacy-commands" class="panel">
           <div class="panel-head">
             <h2>Quick commands</h2>
           </div>
@@ -72,7 +102,7 @@
           </div>
         </section>
 
-        <section class="panel">
+        <section id="mission-legacy-runtime" class="panel">
           <div class="panel-head">
             <h2>Runtime</h2>
           </div>
@@ -95,6 +125,10 @@
             </div>
           </dl>
         </section>
+        <footer class="mission-rail-footer" hidden>
+          <p class="mission-kicker">NZ — Safety Never Zero</p>
+          <p>One Core · all modules</p>
+        </footer>
       </aside>
 
       <main class="workspace">
@@ -243,7 +277,7 @@
                 </article>
                 <article class="panel"><h3>Local preview receipt</h3><pre id="cosmic-advisory-result">No preview recorded.</pre></article>
                 <article class="panel"><h3>Muse proposal · exact owner review</h3>
-                  <p>Validate a completed Muse JSON response. Code proposals create new files on a new branch and a draft PR in luciferprosun/AIOA-spArkHAT-Meta-Hackathon-2026. Review every file and the target below before approving.</p>
+                  <p>Validate a completed Muse JSON response against its verified repository context. Code proposals add files under agent-demo/ on a new branch and open a draft PR. Review the exact files, repository and branch before approving.</p>
                   <label for="cosmic-proposal-chat">Verified chat request ID</label>
                   <input id="cosmic-proposal-chat" maxlength="32" autocomplete="off" spellcheck="false">
                   <button id="cosmic-proposal-parse" class="button button-ghost" disabled>Validate proposal from Core</button>
@@ -300,12 +334,96 @@
         <header class="topbar">
           <div>
             <p class="eyebrow product-name">AIOA spArkHAT · METAGuardiansSPARK</p>
-            <h2 id="view-title">Assistant runtime</h2>
+            <h2 id="view-title" tabindex="-1">Mission Control</h2>
+            <p id="mission-view-subtitle" class="mission-view-subtitle" hidden>A single conversation. A coordinated swarm.</p>
           </div>
-          <button id="refresh-status" class="button button-ghost" type="button">Refresh status</button>
+          <div class="mission-top-actions">
+            <button id="refresh-status" class="button button-ghost" type="button">Refresh status</button>
+            <button id="mission-stop" class="button button-stop" type="button" disabled hidden>STOP</button>
+            <button id="mission-compose-jump" class="button button-ghost mission-compose-jump" type="button" hidden>Write</button>
+          </div>
         </header>
 
-        <section id="meta-view" class="workspace-view meta-mission" role="tabpanel" hidden>
+        <section id="mission-session" class="mission-card mission-session" aria-labelledby="mission-session-title" hidden>
+          <div class="mission-session-line">
+            <span class="mission-kicker" id="mission-session-id">MISSION / LOCAL WORKSPACE</span>
+            <h3 id="mission-session-title">One conversation</h3>
+          </div>
+          <p id="mission-session-context">Waiting for Core status.</p>
+          <span id="mission-mobile-live" class="mission-tag mission-mobile-live" data-tone="held">LIVE HELD</span>
+        </section>
+
+        <aside id="mission-composition" class="mission-card mission-composition" aria-labelledby="mission-composition-title" hidden>
+          <h3 id="mission-composition-title">Mission composition</h3>
+          <p class="mission-muted">Choose what to request. Core reviews execution and knowledge writes separately.</p>
+          <div id="mission-preferences" class="mission-preferences">
+            <details class="mission-option" id="mission-knowledge-option">
+              <summary><strong>Knowledge Chats</strong><span id="mission-knowledge-state">General workspace</span></summary>
+              <label for="mission-knowledge">Knowledge profile</label>
+              <select id="mission-knowledge" class="select">
+                <option value="general">General</option>
+                <option value="german-law">German Law · dated wage registry</option>
+              </select>
+              <p>References are limited to the bundled dated employment-law scenario when the active TEST profile accepts explicit context.</p>
+            </details>
+            <label class="mission-option mission-checkbox">
+              <input id="mission-memory" type="checkbox" />
+              <span><strong>Memory HAT</strong><small id="mission-memory-state">Optional context request</small></span>
+            </label>
+            <details class="mission-option" id="mission-critical-option">
+              <summary><strong>Critical Prompt Loop</strong><span id="mission-critical-state">1 draft · 3 critics · 1 revision</span></summary>
+              <div id="mission-mode-slot"></div>
+            </details>
+            <details class="mission-option" id="mission-swarm-option">
+              <summary><strong>Swarm / model roles</strong><span id="mission-swarm-state">Core defaults</span></summary>
+              <div id="mission-role-bindings" class="mission-role-bindings">
+                <label for="mission-primary-model">Main model</label>
+                <select id="mission-primary-model" class="select" data-cpl-model="0"></select>
+                <label for="mission-critic-1">Critic 01 · Logic &amp; Claims</label>
+                <select id="mission-critic-1" class="select" data-cpl-model="1"></select>
+                <label for="mission-critic-2">Critic 02 · Safety &amp; Authority</label>
+                <select id="mission-critic-2" class="select" data-cpl-model="2"></select>
+                <label for="mission-critic-3">Critic 03 · Evidence &amp; Consistency</label>
+                <select id="mission-critic-3" class="select" data-cpl-model="3"></select>
+              </div>
+              <p id="mission-role-note">Core defines the critic roles and checks the requested model bindings.</p>
+              <p id="mission-paid-role-status" role="status" hidden></p>
+              <button id="mission-browse-catalog" class="button button-ghost" type="button" data-mission-jump="providers" hidden>Browse OpenRouter models</button>
+            </details>
+            <details class="mission-option mission-option-held" id="mission-tools-option">
+              <summary><strong>Execution tools</strong><span id="mission-tools-state">Separate admission</span></summary>
+              <fieldset id="mission-tool-choices">
+                <legend>Requested capabilities</legend>
+                <label><input type="checkbox" value="read" /> Workspace read</label>
+                <label><input type="checkbox" value="browser" /> Browser inspection</label>
+                <label><input type="checkbox" value="python" /> Python / tests</label>
+                <label><input type="checkbox" value="mcp" /> MCP Commander</label>
+              </fieldset>
+              <p>Tool requests are reviewed in their governed mission profile.</p>
+              <button class="button button-ghost" type="button" data-mission-jump="tools">Open Coding &amp; Tools</button>
+            </details>
+            <div class="mission-boundary-block">
+              <p class="mission-kicker">KNOWLEDGE UPDATE</p>
+              <label class="mission-checkbox mission-update-choice">
+                <input id="mission-memory-update" type="checkbox" />
+                <span>Prepare a knowledge proposal</span>
+              </label>
+              <p id="mission-update-state" class="mission-muted">Owner review required before saving.</p>
+              <button class="button button-ghost" type="button" data-mission-jump="memory-review">Review memory patch</button>
+            </div>
+          </div>
+          <div class="mission-boundary-block">
+            <p class="mission-kicker">GUARDIAN / AUTHORITY</p>
+            <span class="mission-tag" data-tone="held">HOST AUTHORITY HELD</span>
+            <p class="mission-muted">Execution requires a Core approval and a receipt.</p>
+          </div>
+        </aside>
+
+        <section id="meta-view" class="workspace-view meta-mission" hidden>
+          <section id="mission-agent-availability" class="mission-card" hidden>
+            <h3>AgentRuntime</h3>
+            <p id="mission-agent-availability-text" class="mission-muted">Waiting for Core status.</p>
+          </section>
           <section id="coding-panel" class="review-card" hidden>
             <h2>Bounded Python coding tasks</h2>
             <p>Use the operator-configured repository and test recipe. A passing patch requires human review before a local Git commit.</p>
@@ -423,7 +541,7 @@
           </section>
         </section>
 
-        <section id="assistant-view" class="workspace-view" role="tabpanel">
+        <section id="assistant-view" class="workspace-view">
           <div class="assistant-mode-bar">
             <label class="label" for="assistant-mode">Assistant mode</label>
             <select id="assistant-mode" class="select">
@@ -432,7 +550,7 @@
             </select>
           </div>
           <p id="assistant-mode-note" class="legal-boundary" role="status">CPL is the default. Sending a question only previews a plan; generation requires separate approval.</p>
-          <section class="hero">
+          <section id="mission-runtime-metrics" class="hero">
             <div class="hero-card">
               <p class="eyebrow">Session</p>
               <h3 id="session-model">loading</h3>
@@ -557,11 +675,46 @@
             <p id="competition-recovery-status" class="note">Recovery evidence not loaded.</p>
           </section>
 
+          <section id="alpha-enrollment" class="review-card" hidden aria-labelledby="alpha-enrollment-title">
+            <h3 id="alpha-enrollment-title">Open an Alpha session</h3>
+            <p class="note">Enter the one-use code issued for your workspace.</p>
+            <form id="alpha-claim-form">
+              <label class="label" for="alpha-claim-code">Session code</label>
+              <input id="alpha-claim-code" class="select" type="password" autocomplete="off"
+                required minlength="64" maxlength="64" pattern="[a-f0-9]{64}" />
+              <button id="alpha-claim-submit" class="button button-primary" type="submit">Open session</button>
+            </form>
+          </section>
+          <p id="alpha-connection" class="note" role="status" hidden></p>
+          <details id="mission-owner-catalog" class="mission-card mission-owner-catalog" open hidden>
+            <summary>OpenRouter models</summary>
+          </details>
+          <div id="mission-conversation" class="mission-card mission-conversation" hidden>
+            <p class="mission-kicker">CONVERSATION</p>
+            <p id="mission-empty-conversation">Ask a question to prepare a plan for review.</p>
+            <div id="mission-context-sources" class="mission-context-sources" aria-label="Context requested"></div>
+          </div>
           <section id="chat-log" class="chat-log" aria-live="polite" aria-label="Assistant answers"></section>
           <form id="composer" class="composer">
-            <label class="label" for="prompt-input">Your question</label>
+            <div id="mission-direct-controls" hidden>
+              <label id="mission-direct-scope-label" class="label" for="mission-direct-scope">Execution</label>
+              <select id="mission-direct-scope" class="select">
+                <option value="TEST">TEST · local fixture</option>
+                <option value="LIVE">LIVE · held</option>
+              </select>
+            </div>
+            <div id="operator-mission-options" hidden>
+              <label class="label" for="operator-mission-profile">Mission profile</label>
+              <select id="operator-mission-profile" class="select">
+                <option value="READ">Read workspace</option>
+                <option value="PYTHON_TEST">Python coding · TEST</option>
+                <option value="PYTHON_LIVE" hidden disabled>Python coding · LIVE model</option>
+              </select>
+            </div>
+            <label class="label" for="prompt-input">Continue in the same mission</label>
             <textarea id="prompt-input" rows="4" maxlength="12000" required
               placeholder="Ask any question. Preview the CPL plan, then approve its exact scope and budget."></textarea>
+            <p id="mission-submit-status" class="mission-submit-status" role="status" hidden></p>
             <div class="composer-actions">
               <span class="hint">Enter previews. Shift+Enter adds a newline. Slash commands remain explicit Core commands.</span>
               <button id="assistant-submit" type="submit" class="button button-primary">Preview CPL plan</button>
@@ -570,9 +723,31 @@
 
           <section id="cpl-panel" class="review-card cpl-panel">
             <div class="review-result-head">
-              <div><p class="eyebrow">Integrated Critical Prompt Loop</p><h3>Draft → 3 sequential critics → one final revision</h3></div>
+              <div><p class="eyebrow">1 + 3 + 1</p><h3 id="cpl-panel-title" tabindex="-1">Critical Prompt Loop</h3></div>
               <span id="cpl-mode" class="badge">Loading configuration</span>
             </div>
+            <div id="mission-cpl-overview" hidden>
+              <p class="mission-muted">Sequential critics review the same draft. Findings inform revision and require human review.</p>
+              <ol class="mission-stages" aria-label="Critical Prompt Loop progress">
+                <li><span>01</span><strong>Draft</strong><small data-mission-stage="draft">Not run</small></li>
+                <li><span>02</span><strong>Critic 01</strong><small data-mission-stage="critic-1">Not run</small></li>
+                <li><span>03</span><strong>Critic 02</strong><small data-mission-stage="critic-2">Not run</small></li>
+                <li><span>04</span><strong>Critic 03</strong><small data-mission-stage="critic-3">Not run</small></li>
+                <li><span>05</span><strong>Revision</strong><small data-mission-stage="final">Not run</small></li>
+              </ol>
+              <div class="mission-review-shortcuts">
+                <h4>Draft and revision</h4>
+                <div class="mission-shortcut-list">
+                  <button type="button" class="mission-tag" data-mission-jump="memory-review" data-review-focus="mission-review-draft">Draft</button>
+                  <button type="button" class="mission-tag" data-mission-jump="memory-review" data-review-focus="mission-review-critics">Critics</button>
+                  <button type="button" class="mission-tag" data-mission-jump="memory-review" data-review-focus="mission-review-final">Revision</button>
+                  <button type="button" class="mission-tag" data-mission-jump="memory-review" data-review-focus="mission-review-diff">Diff</button>
+                  <button type="button" class="mission-tag" data-mission-jump="review">Receipts</button>
+                </div>
+              </div>
+            </div>
+            <details id="mission-plan-controls" open>
+              <summary>Core plan, authorization and evidence</summary>
             <p class="legal-boundary">Advisory only. Critics are sequentially informed, not independent consensus. No tools, automatic knowledge promotion or model training. Completion and hashes do not prove truth.</p>
             <p id="cpl-transport-note" class="note"></p>
             <div class="review-actions">
@@ -596,11 +771,17 @@
               </div>
             </form>
             <p id="cpl-request-status" class="note" aria-live="polite">Not run</p>
-            <pre id="cpl-plan-preview" class="cpl-data">Create a plan to inspect models, limits, budget and authorization scope.</pre>
+            <details id="mission-exact-plan" open>
+              <summary>Exact plan and authorization scope</summary>
+              <dl id="mission-paid-plan" class="mission-facts" hidden></dl>
+              <pre id="cpl-plan-preview" class="cpl-data">Create a plan to inspect models, limits, budget and authorization scope.</pre>
+            </details>
             <div class="review-actions">
               <button id="cpl-start" type="button" class="button button-primary" disabled>Authorize displayed plan and start</button>
               <button id="cpl-cancel" type="button" class="button button-ghost" disabled>Cancel run</button>
               <button id="cpl-verify" type="button" class="button button-ghost" disabled>Verify Evidence Chain</button>
+              <a id="alpha-download" class="button button-ghost" hidden download>Download evidence</a>
+              <a id="private-candidate-download" class="button button-ghost" hidden download="candidate.patch">Download candidate</a>
             </div>
             <p id="cpl-state" class="badge">NOT_STARTED</p>
             <p id="cpl-run-id" class="note"></p>
@@ -611,10 +792,133 @@
             <section class="cpl-stage"><h4>Final revision — human review required</h4><pre id="cpl-final" class="cpl-data">Not delivered</pre></section>
             <details><summary>Evidence Chain and transport identities</summary><pre id="cpl-trace" class="cpl-data">Not available</pre></details>
             </details>
+            <details id="alpha-artifact-preview" hidden>
+              <summary>Verified evidence file</summary>
+              <p id="alpha-artifact-meta" class="note"></p>
+              <pre id="alpha-artifact-content" class="cpl-data"></pre>
+            </details>
+            <details id="private-candidate-preview" hidden>
+              <summary>Verified candidate for review</summary>
+              <p id="private-candidate-sha" class="note"></p>
+              <pre id="private-candidate-content" class="cpl-data"></pre>
+            </details>
+            </details>
           </section>
         </section>
 
-        <section id="review-view" class="workspace-view" role="tabpanel" hidden>
+        <section id="mission-review-view" class="workspace-view mission-review-view" hidden>
+          <div class="mission-answer-grid">
+            <article class="mission-card">
+              <p class="mission-kicker">01 / ORIGINAL DRAFT</p>
+              <h3 id="mission-review-draft" tabindex="-1">Original answer</h3>
+              <p id="mission-draft-status" class="mission-tag">Not run</p>
+              <pre id="mission-draft-text" class="mission-readable">The draft appears after Core runs the first stage.</pre>
+            </article>
+            <article class="mission-card">
+              <p class="mission-kicker">02 / FINAL REVISION</p>
+              <h3 id="mission-review-final" tabindex="-1">Revised answer</h3>
+              <p id="mission-revision-status" class="mission-tag">Not run</p>
+              <pre id="mission-revision-text" class="mission-readable">The revision appears after the three critiques.</pre>
+            </article>
+          </div>
+          <section class="mission-card">
+            <p class="mission-kicker">03 / CRITICAL PROMPT LOOP</p>
+            <h3 id="mission-review-diff" tabindex="-1">CPL changes</h3>
+            <p id="mission-comparison-summary" class="mission-muted">Text changes appear after a completed revision.</p>
+            <pre id="mission-comparison-text" class="mission-readable" hidden></pre>
+            <h4 id="mission-review-critics" tabindex="-1">Critic reports</h4>
+            <div id="mission-critics"></div>
+            <p id="mission-review-chain" class="mission-kicker">Draft → Critic 01 → Critic 02 → Critic 03 → Revision</p>
+          </section>
+          <section class="mission-card">
+            <p class="mission-kicker">04 / KNOWLEDGE UPDATE</p>
+            <h3>Memory HAT proposal</h3>
+            <p id="mission-proposal-summary" class="mission-muted">Request a proposal in Mission Composition to review its context here.</p>
+            <details id="mission-proposal-details" hidden>
+              <summary>Source, revision and uncertainty</summary>
+              <dl id="mission-proposal-sources" class="mission-facts"></dl>
+            </details>
+            <div class="mission-shortcut-list">
+              <span class="mission-tag" data-tone="held">Approval required</span>
+              <span class="mission-tag">No auto promotion</span>
+            </div>
+            <div class="mission-shortcut-list mission-proposal-actions">
+              <button type="button" id="mission-save-patch" class="button button-ghost" disabled>Save patch · HELD</button>
+              <button type="button" id="mission-discard-proposal" class="button button-ghost" disabled>Discard local request</button>
+            </div>
+          </section>
+        </section>
+
+        <section id="mission-module-view" class="workspace-view" hidden>
+          <section id="mission-module-overview" class="mission-card">
+            <h3 id="mission-module-title"></h3>
+            <p id="mission-module-status" class="mission-tag" data-tone="held"></p>
+            <p id="mission-module-description"></p>
+            <button id="mission-module-action" class="button button-ghost" type="button" hidden></button>
+            <p id="mission-module-observation" class="mission-muted" role="status" hidden></p>
+            <a id="mission-android-link" class="button button-ghost" href="/devices" target="_blank" rel="noopener" hidden>Open device console</a>
+          </section>
+          <div id="mission-module-panels">
+            <section id="mission-chat-readiness" class="mission-card mission-chat-readiness" aria-labelledby="mission-chat-readiness-title" hidden>
+              <div class="panel-head">
+                <h3 id="mission-chat-readiness-title">Private chat readiness</h3>
+                <span id="mission-chat-readiness-state" class="mission-tag" data-tone="held">HELD</span>
+              </div>
+              <p id="mission-chat-readiness-reason" role="status">Waiting for Core readiness.</p>
+              <dl id="mission-chat-readiness-gates" class="mission-facts"></dl>
+              <details>
+                <summary>Planned question and limits</summary>
+                <p>Draft, three critics and revision on the pinned model. The owner chooses the question after readiness review.</p>
+                <dl id="mission-chat-readiness-limits" class="mission-facts"></dl>
+              </details>
+              <button id="mission-chat-readiness-start" class="button button-primary" type="button" disabled>Start private chat</button>
+            </section>
+            <section id="mission-openrouter-catalog" class="panel mission-catalog" aria-labelledby="mission-catalog-title" data-mission-visible="false">
+              <div class="panel-head">
+                <h3 id="mission-catalog-title">OpenRouter catalog</h3>
+                <button id="mission-catalog-refresh" class="button button-ghost" type="button" disabled>Refresh catalog</button>
+              </div>
+              <div class="mission-catalog-states" aria-live="polite">
+                <span id="mission-catalog-state" class="mission-tag" data-tone="held">CATALOG_HELD</span>
+                <span id="mission-catalog-auth" class="mission-tag" data-tone="neutral">NOT_VERIFIED</span>
+                <span id="mission-catalog-execution" class="mission-tag" data-tone="held">EXECUTION_HELD</span>
+                <span class="mission-tag" data-tone="held">LIVE_NOT_AUTHORIZED</span>
+              </div>
+              <p id="mission-catalog-note" class="mission-muted">Catalog refresh is available in the private Question TEST profile when enabled by the operator.</p>
+              <p id="mission-catalog-provenance" class="mission-muted" hidden></p>
+              <div id="mission-catalog-controls" hidden>
+                <div class="mission-catalog-filters">
+                  <label>Search models<input id="mission-catalog-search" class="select" type="search" maxlength="180" placeholder="Name or exact ID" autocomplete="off" /></label>
+                  <label>Catalog price<select id="mission-catalog-price" class="select"><option value="">All prices</option><option value="FREE">Free</option><option value="PAID">Paid</option><option value="UNKNOWN">Unknown</option></select></label>
+                  <label>Supported parameter<select id="mission-catalog-parameter" class="select"><option value="">Any parameter</option></select></label>
+                </div>
+                <div class="mission-catalog-actions">
+                  <label>Assign model to<select id="mission-catalog-role" class="select"><option value="0">Main · draft &amp; revision</option><option value="1">Critic 01</option><option value="2">Critic 02</option><option value="3">Critic 03</option></select></label>
+                  <button class="button button-ghost" type="button" id="mission-catalog-review-roles">Review proposed roles</button>
+                </div>
+                <p id="mission-catalog-match-count" class="mission-muted" role="status"></p>
+                <ul id="mission-catalog-models" class="mission-catalog-models"></ul>
+                <div class="mission-catalog-actions">
+                  <button id="mission-catalog-prev" class="button button-ghost" type="button" disabled>Previous</button>
+                  <button id="mission-catalog-next" class="button button-ghost" type="button" disabled>Next</button>
+                </div>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <section id="review-view" class="workspace-view" hidden>
+          <section id="mission-evidence-current" class="mission-card" hidden>
+            <h3>Current mission evidence</h3>
+            <p id="mission-evidence-summary" class="mission-muted" role="status">No Core receipt available.</p>
+            <dl id="mission-evidence-fields" class="mission-facts"></dl>
+            <button id="mission-evidence-verify" class="button button-ghost" type="button" disabled>Verify Evidence Chain</button>
+            <details id="mission-evidence-detail" hidden>
+              <summary>Technical evidence</summary>
+              <pre id="mission-evidence-body" class="mission-readable"></pre>
+            </details>
+          </section>
+          <div id="mission-dated-review" class="workspace-view" role="region" aria-label="Evidence review">
           <section class="review-intro hero-card">
             <div>
               <p class="eyebrow">Dated evidence review</p>
@@ -680,9 +984,14 @@
               approve the answer, or replace current official sources or qualified advice.
             </p>
           </section>
+          </div>
         </section>
       </main>
     </div>
+    <footer id="mission-footer" class="mission-footer" hidden>
+      <span class="mission-kicker">ONE SYSTEM · ALL MODULES</span>
+      <span>Core evidence and owner approval remain in scope.</span>
+    </footer>
 
     <template id="message-template">
       <article class="message">

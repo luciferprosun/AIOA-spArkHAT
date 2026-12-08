@@ -107,6 +107,8 @@ def normalize_utc_timestamp(value: datetime) -> str:
 
 def reject_machine_specific_path(value: str) -> None:
     """Reject common user-specific absolute paths from canonical records."""
+    if type(value) is str and "/" not in value and "\\" not in value:
+        return
     if any((pattern.search(value) for pattern in _MACHINE_PATH_PATTERNS)):
         raise ContractValidationError(
             "canonical contract data must not contain a machine-specific absolute path"

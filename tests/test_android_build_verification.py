@@ -35,6 +35,20 @@ class AndroidBuildVerificationTests(unittest.TestCase):
             with self.subTest(delta=delta),self.assertRaises(self.verify.lib.Blocked):
                 self.verify.assert_source_identity({**metadata,**delta},source)
 
+    def test_biometric_permission_is_scoped_to_reviewed_debug_identity(self):
+        raw = ("package: name='eu.sparkhat.aioa.companion' versionCode='4' versionName='0.3.1-cosmic'\n"
+               "sdkVersion:'26'\ntargetSdkVersion:'36'\nuses-permission: name='android.permission.INTERNET'\n")
+        biometric = "uses-permission: name='android.permission.USE_BIOMETRIC'\n"
+        self.assertIn('android.permission.USE_BIOMETRIC', self.verify.parse_badging(raw + biometric)['permissions'])
+        legacy = raw.replace("versionCode='4'", "versionCode='3'").replace('0.3.1-cosmic', '0.3.0-cosmic')
+        cosmic4 = self.verify.cosmic4
+        other = raw.replace('eu.sparkhat.aioa.companion', cosmic4.PACKAGE).replace(
+            "versionCode='4'", f"versionCode='{cosmic4.VERSION_CODE}'").replace('0.3.1-cosmic', cosmic4.VERSION_NAME)
+        for bad, channel in ((legacy + biometric, None), (other + biometric, cosmic4.CHANNEL),
+                             (raw + biometric + "uses-permission: name='android.permission.USE_FINGERPRINT'\n", None)):
+            with self.subTest(channel=channel, bad=bad), self.assertRaises(self.verify.lib.Blocked):
+                self.verify.parse_badging(bad, channel=channel)
+
     def test_recovery_delivery_requires_existing_apk_signer_not_a_fresh_ci_key(self):
         source={'package':'eu.sparkhat.aioa.companion','version_code':4,'version_name':'0.3.1-cosmic',
                 'update_signing_certificate_sha256':'a'*64}

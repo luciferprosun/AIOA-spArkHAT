@@ -190,6 +190,7 @@ class AgentRuntime:
                 raise ValueError('INVALID_AGENT_BINDINGS')
             agent_bindings.validate()
         self._agent_bindings = agent_bindings
+        self._read_agent = None
         self._agent_closed = False
         self._inspection_only = inspection_only
         self._mission_context = mission_context
@@ -258,7 +259,20 @@ class AgentRuntime:
             return {'status':'POLICY_BLOCKED','reason':'AGENT_BINDINGS_REQUIRED'}
         return self._agent_bindings.step(value)
 
-    def agent_run(self):
+    def bind_read_agent(self, binding):
+        from runtime.mission.read_agent import CoreReadAgent
+
+        if (self._agent_closed or self._read_agent is not None or not self._inspection_only
+                or type(binding) is not CoreReadAgent or binding.core is not self._memory_patch_admission
+                or binding.loop is not self._cpl_service or self.executor is not None):
+            raise ValueError('EXISTING_CORE_READ_AGENT_BINDING_REQUIRED')
+        self._read_agent = binding
+
+    def agent_run(self, *, session=None, principal=None, run_id=None, approval=None, session_expires=None,
+                  guest=False):
+        if not self._agent_closed and self._read_agent is not None:
+            return self._read_agent.start(session, principal, run_id, approval, session_expires=session_expires,
+                                          guest=guest)
         if self._agent_closed or self._agent_bindings is None:
             return {'status':'PROVIDER_UNAVAILABLE'}
         return self._agent_bindings.run()
@@ -383,6 +397,8 @@ class AgentRuntime:
 
     def close(self):
         self._agent_closed = True
+        if self._read_agent is not None:
+            self._read_agent.close()
         if self._coding_tasks is not None and self._owns_coding_tasks:
             self._coding_tasks.close()
         if self._lite_scheduler is not None:

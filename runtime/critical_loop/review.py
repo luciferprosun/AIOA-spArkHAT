@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Callable, Protocol, Sequence
 
+from providers.exact import _unique_object
 from providers.messages import ChatMessage, ChatResult
 from .redaction import redact_secret_text
 
@@ -26,6 +27,24 @@ SUPPORTED_ROLES = (
     "Safety & Authority",
     "Evidence & Consistency",
 )
+CODING_ROLES = (
+    "Security & Authorization",
+    "Architecture & Integration",
+    "Correctness & Test Quality",
+)
+CODING_VERDICT_SCHEMA = {
+    "name": "aioa_coding_verdict",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "properties": {
+            "candidate_digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+            "verdict": {"type": "string", "enum": ["ACCEPT", "REJECT", "REVISE"]},
+        },
+        "required": ["candidate_digest", "verdict"],
+        "additionalProperties": False,
+    },
+}
 MAX_OBSERVERS = 3
 MAX_OBSERVER_OUTPUT_TOKENS = 512
 MAX_EVIDENCE_CHARS = 10_000
@@ -383,7 +402,7 @@ class CriticalReviewRunner:
             raise ReviewValidationError("sequential review requires exactly three observer configurations")
         if tuple(config.slot_id for config in configs) != SUPPORTED_SLOT_IDS:
             raise ReviewValidationError("sequential review requires exactly three ordered observer slots")
-        if tuple(config.role_id for config in configs) != SUPPORTED_ROLES:
+        if tuple(config.role_id for config in configs) not in (SUPPORTED_ROLES, CODING_ROLES):
             raise ReviewValidationError("sequential review requires three distinct canonical roles in order")
         if any(not config.enabled for config in configs):
             raise ReviewValidationError("sequential review requires all three observers to be enabled")
@@ -486,7 +505,7 @@ class CriticalReviewRunner:
 
     @staticmethod
     def _invalid_configuration_category(config: ObserverConfig) -> str | None:
-        if config.role_id not in SUPPORTED_ROLES:
+        if config.role_id not in (*SUPPORTED_ROLES, *CODING_ROLES):
             return "unsupported_role"
         if not config.provider_connection_id:
             return "missing_provider_connection"
@@ -656,7 +675,7 @@ def parse_observer_response(
     fenced_match = _SINGLE_JSON_FENCE_PATTERN.fullmatch(safe_raw)
     structured_candidate = fenced_match.group("payload").strip() if fenced_match else safe_raw
     try:
-        payload = json.loads(structured_candidate)
+        payload = json.loads(structured_candidate, object_pairs_hook=_unique_object)
         summary, findings, uncertainty, conflicts = _validate_structured_payload(payload)
     except (json.JSONDecodeError, TypeError, ValueError):
         return ObserverReviewResult(
@@ -689,6 +708,28 @@ def parse_observer_response(
         observer_configuration_hash=config.configuration_hash,
         error_category=None,
     )
+
+
+def coding_verdict(content, candidate_digest, reviews):
+    """Classify the arbiter's advisory output against the original review."""
+    try:
+        value = json.loads(content, object_pairs_hook=_unique_object)
+        if (type(value) is not dict or set(value) != {"candidate_digest", "verdict"}
+                or type(value["candidate_digest"]) is not str
+                or not re.fullmatch(r"[a-f0-9]{64}", value["candidate_digest"])
+                or value["verdict"] not in ("ACCEPT", "REJECT", "REVISE")):
+            raise ValueError()
+    except (TypeError, ValueError, RecursionError):
+        raise ReviewValidationError("INVALID_CODING_VERDICT") from None
+    if value["candidate_digest"] != candidate_digest or value["verdict"] == "REVISE":
+        return "REVALIDATION_REQUIRED"
+    if value["verdict"] == "REJECT" or any(
+        review["uncertainty"] or review["evidence_conflicts"]
+        or any(finding["severity"] == "critical" for finding in review["findings"])
+        for review in reviews
+    ):
+        return "REJECTED"
+    return "ACCEPTED"
 
 
 def _validate_structured_payload(

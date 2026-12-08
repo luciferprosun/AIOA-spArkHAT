@@ -14,6 +14,7 @@ from runtime.memory_patch.contracts.serialization import (
     canonical_sha256,
     freeze_json,
 )
+from runtime.memory_patch.persistence._guardian_writes import guardian_producer
 from runtime.memory_patch.persistence.idempotency import OperationBinding, execute_once
 from runtime.memory_patch.persistence.ports import (
     RecordKind,
@@ -127,6 +128,8 @@ def write_job(gov,tx,before,job,now):
     envelope=JobEnvelope.parse(job['envelope'])
     outcome={'job':job,'prior_digest':canonical_sha256(before)}
     operation=OperationBinding.bind(key(gov,envelope.task_id,job['version']),KIND,outcome)
+    if type(tx) is TransactionView:
+        tx._guardian_expect_bundle(KIND, operation.idempotency_key)
     def append():
         append_domain_event(tx,operation,event_id='job-'+operation.idempotency_key,
             proof_id='job-outbox-'+operation.idempotency_key,resource_id=operation.idempotency_key,
@@ -149,6 +152,25 @@ def public(job):
     return result
 
 
+def _finish_offline_host_in_transaction(gov, tx, state, job, now):
+    from runtime.mission.completion import require_task_completion
+
+    envelope = JobEnvelope.parse(job['envelope'])
+    claim = JobClaim(**job['claim'])
+    gov._epoch(state, claim.governor_epoch)
+    _deny(envelope.offline_host and job['state'] == 'STARTED' and not state['kill']
+          and job['last_now'] <= now < min(claim.lease_until, envelope.deadline_at),
+          'INVALID_RESERVATION_REQUEST')
+    proof = require_task_completion(gov, tx, job)
+    digest = canonical_sha256({'schema': 'aioa.offline-host-completion.v1',
+        'envelope_digest': envelope.envelope_digest, 'completion_proof': proof,
+        'worker_certification': 'NOT_CERTIFIED'})
+    _, changed = gov._settle_state(state, job['reservation_id'], claim.governor_epoch, digest)
+    job.update(state='DONE', result_digest=digest, completion_proof=proof)
+    return changed
+
+
+@guardian_producer
 def change_job(gov,principal,action,*,task_id=None,envelope=None,worker_id=None,epoch=None,lease_seconds=None,claim=None,response=None,completion=None,sandbox_binding_digest=None):
     purpose=Capability.READ if action=='inspect' else Capability.MANAGE if action in ('submit','takeover') else Capability.COMMIT
     gov._require(principal,purpose);now=None if action=='inspect' else gov._now()
@@ -257,14 +279,7 @@ def change_job(gov,principal,action,*,task_id=None,envelope=None,worker_id=None,
                     _deny(marker['dispatch_now'],'DISPATCH_MARKER_REQUIRED')
                     job['state']='STARTED';changed=True
                 elif action == 'finish_offline_host':
-                    from runtime.mission.completion import require_task_completion
-                    _deny(job['state'] == 'STARTED' and not state['kill'], 'INVALID_RESERVATION_REQUEST')
-                    proof = require_task_completion(gov, tx, job)
-                    digest = canonical_sha256({'schema': 'aioa.offline-host-completion.v1',
-                        'envelope_digest': env.envelope_digest, 'completion_proof': proof,
-                        'worker_certification': 'NOT_CERTIFIED'})
-                    _, gov_changed = gov._settle_state(state, job['reservation_id'], epoch, digest)
-                    job.update(state='DONE', result_digest=digest, completion_proof=proof)
+                    gov_changed = _finish_offline_host_in_transaction(gov, tx, state, job, now)
                     changed = True
                 elif action=='finish':
                     _deny(job['state']=='STARTED' and response.model_id==env.model_id and response.request_id==env.request_id,'INVALID_RESERVATION_REQUEST')

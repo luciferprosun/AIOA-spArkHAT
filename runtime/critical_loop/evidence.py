@@ -15,13 +15,15 @@ import uuid
 
 from tools.provenance import AppendOnlyProvenanceStore, verify_provenance_chain
 from providers.exact import ExactCallError
-from .policy import BASE_IMPLEMENTATION_COMMIT, CONTRACT_VERSION, PROMPT_VERSION
+from .policy import (BASE_IMPLEMENTATION_COMMIT, CONTRACT_VERSION, DIRECT_CHAT_CONTRACT,
+                     DIRECT_CHAT_PROMPT, PROMPT_VERSION)
 from .redaction import redact_secret_data
 
 MAX_TRACE_BYTES = 2 * 1024 * 1024
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
 MAX_RUNS = 64
 MAX_EVENTS = 24
+CODING_MISSION_MAX_EVENTS = 48
 SCHEMA_VERSION = 'cpl-trace-v1'
 REDACTION_VERSION = 'cpl-redaction-v1'
 CANONICALIZATION = 'runtime-provenance-json-sort-keys-utf8-v1'
@@ -33,8 +35,19 @@ def valid_run_id(run_id):
     return run_id
 
 
+def _sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 class CPLTraceStore:
-    def __init__(self, root: Path, known_secrets=()):
+    def __init__(self, root: Path, known_secrets=(), *, coding_missions=False):
+        if type(coding_missions) is not bool:
+            raise ExactCallError('INVALID_TRACE_PROFILE')
+        self._event_limit = CODING_MISSION_MAX_EVENTS if coding_missions else MAX_EVENTS
         self.root = Path(root)
         if any(path.is_symlink() for path in [self.root, *self.root.parents]):
             raise ExactCallError('UNSAFE_TRACE_ROOT')
@@ -58,6 +71,10 @@ class CPLTraceStore:
             fcntl.flock(self._owner_fd, fcntl.LOCK_UN)
             os.close(self._owner_fd)
             self._owner_fd = None
+
+    @property
+    def owned(self):
+        return self._owner_fd is not None
 
     def _dir(self, run_id):
         path = self.root / valid_run_id(run_id)
@@ -83,6 +100,7 @@ class CPLTraceStore:
         if total + MAX_TRACE_BYTES > MAX_TOTAL_BYTES:
             raise ExactCallError('TRACE_QUOTA_EXCEEDED')
         self._dir(run_id).mkdir(mode=0o700)
+        _sync_directory(self.root)
 
     def _store(self, run_id):
         directory = self._dir(run_id)
@@ -96,13 +114,16 @@ class CPLTraceStore:
     def append(self, run_id, phase, view):
         store = self._store(run_id)
         entries = store.read_all()
-        if len(entries) >= MAX_EVENTS:
+        if len(entries) >= self._event_limit:
             raise ExactCallError('TRACE_EVENT_LIMIT')
         safe_view = redact_secret_data(view, known_secrets=self.known_secrets)
+        plan = view.get('plan')
+        direct = isinstance(plan, dict) and plan.get('contract_version') == DIRECT_CHAT_CONTRACT
         payload = {'schema_version': SCHEMA_VERSION, 'run_id': run_id, 'trace_id': run_id,
                    'event_id': f'{run_id}:{len(entries) + 1}', 'sequence': len(entries) + 1,
                    'phase': phase, 'time_source': 'LOCAL_SYSTEM_CLOCK_UTC_UNATTESTED',
-                   'contract_version': CONTRACT_VERSION, 'prompt_version': PROMPT_VERSION,
+                   'contract_version': DIRECT_CHAT_CONTRACT if direct else CONTRACT_VERSION,
+                   'prompt_version': DIRECT_CHAT_PROMPT if direct else PROMPT_VERSION,
                    'base_implementation_commit': BASE_IMPLEMENTATION_COMMIT,
                    'canonicalization': CANONICALIZATION, 'redaction_version': REDACTION_VERSION,
                    'view': safe_view}
@@ -115,6 +136,7 @@ class CPLTraceStore:
         os.chmod(store.log_path, 0o600)
         with store.log_path.open('rb') as durable_log:
             os.fsync(durable_log.fileno())
+        _sync_directory(store.log_path.parent)
         manifest = {'schema_version': SCHEMA_VERSION, 'run_id': run_id,
                     'event_count': len(entries) + 1, 'terminal_hash': entry['entry_hash'],
                     'canonicalization': CANONICALIZATION, 'redaction_version': REDACTION_VERSION}
@@ -126,9 +148,14 @@ class CPLTraceStore:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, directory / 'manifest.json')
+        _sync_directory(directory)
         return manifest
 
     def verify(self, run_id, reference_manifest=None):
+        verification, _ = self._verified_snapshot(run_id, reference_manifest)
+        return verification
+
+    def _verified_snapshot(self, run_id, reference_manifest):
         if not (self._dir(run_id) / 'provenance/provenance_log.jsonl').is_file():
             raise ExactCallError('TRACE_LOG_MISSING')
         store = self._store(run_id)
@@ -138,7 +165,7 @@ class CPLTraceStore:
         try:
             manifest = json.loads(path.read_text())
             entries = store.read_all()
-            if len(entries) > MAX_EVENTS:
+            if len(entries) > self._event_limit:
                 raise ValueError()
             verification = verify_provenance_chain(entries)
             issues = list(verification.issues)
@@ -162,15 +189,14 @@ class CPLTraceStore:
             return {'ok': not issues, 'run_id': run_id, 'event_count': len(entries),
                     'terminal_hash': verification.terminal_hash, 'issues': issues,
                     'manifest': manifest, 'authority': 'INTEGRITY_ONLY_NOT_TRUTH',
-                    'external_reference_checked': reference_manifest is not None}
+                    'external_reference_checked': reference_manifest is not None}, entries
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             raise ExactCallError('INVALID_TRACE_DATA') from None
 
-    def reopen(self, run_id):
-        verification = self.verify(run_id)
+    def reopen(self, run_id, reference_manifest=None):
+        verification, entries = self._verified_snapshot(run_id, reference_manifest)
         if not verification['ok']:
             raise ExactCallError('TRACE_INTEGRITY_FAILED')
-        entries = self._store(run_id).read_all()
-        view = entries[-1]['payload']['view']
+        view = dict(entries[-1]['payload']['view'])
         view['evidence_chain'] = verification
         return view

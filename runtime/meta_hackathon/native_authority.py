@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from runtime.core_admission import AdmissionError, Capability, CoreActor, CoreAdmission
+from runtime.memory_patch.persistence._guardian_native import native_producer
 from runtime.memory_patch.contracts.serialization import (
     canonical_json_bytes,
     canonical_sha256,
@@ -59,6 +60,8 @@ CONFIG_FIELDS = {'schema', 'profile', 'host_source', 'bootstrap_policy_digest', 
     'accounting', 'operations', 'portable', 'limits_plan'}
 CAPACITY_FIELDS = {
     'native_access_status': {'op'},
+    'sandbox_target_review': {'op', 'request_id'},
+    'sandbox_target_approve': {'op', 'request_id', 'review_digest'},
     'governor_initialize': {'op', 'request_id', 'expected_version', 'expected_epoch',
         'bootstrap_policy_digest', 'composition_digest', 'source_sha', 'capsule_digest'},
     'execution_capacity_review': {'op', 'request_id', 'proposed'},
@@ -68,8 +71,18 @@ CAPACITY_FIELDS = {
     'execution_capacity_abort': {'op', 'request_id'}}
 
 
-def deny(condition):
+class NativeCaptureDenied(AdmissionError):
+    """Keep the Core denial contract and carry a fixed readback predicate."""
+
+    def __init__(self, predicate):
+        super().__init__()
+        self.predicate = predicate
+
+
+def deny(condition, predicate=None):
     if not condition:
+        if predicate is not None:
+            raise NativeCaptureDenied(predicate)
         raise AdmissionError()
 
 
@@ -174,7 +187,7 @@ class NativeHostCompositionConfig:
     project_source: SourceIdentity
     source_snapshot: object
     recipe: object
-    portable: NativePortableBindingConfig
+    portable: NativePortableBindingConfig | None
     _descriptor_path: Path | None = None
     _descriptor_bytes: bytes | None = None
     coding_backend_registry: CodingBackendRegistry | None = None
@@ -182,17 +195,15 @@ class NativeHostCompositionConfig:
     @classmethod
     def from_dict(cls, value):
         from runtime.mission.git_publish import GitSourceSnapshot
-        from runtime.mission.project_recipe import (
-            PythonFunctionCase,
-            PythonRepositoryRecipe,
-        )
-        from runtime.mission.sandbox_contracts import PYTHON_ARGV
+        from runtime.mission.project_recipe import PythonRepositoryRecipe
         v2 = type(value) is dict and value.get('schema') == 'aioa.native-host-composition.v2'
         codec.exact(value, CONFIG_FIELDS | {'coding_profiles'} if v2 else CONFIG_FIELDS)
         deny(value['schema'] in ('aioa.native-host-composition.v1', 'aioa.native-host-composition.v2')
              and (value['profile'] == 'OWNED_OFFLINE_PROOF_V1'
                   or v2 and value['profile'] == 'OWNED_LOCAL_CODING_V1'
-                  or not v2 and value['profile'] in ('OWNED_OFFICIAL_READ_A_V1', 'OWNED_WORKER_MODEL_B_V1')))
+                  or not v2 and value['profile'] in ('OWNED_OFFICIAL_READ_A_V1', 'OWNED_WORKER_MODEL_B_V1',
+                                                         'OWNED_OPENROUTER_CODING_V1')))
+        openrouter = value['profile'] == 'OWNED_OPENROUTER_CODING_V1'
         codec.exact(value['host_source'], {'source_sha', 'capsule_digest'})
         codec.hexdigest(value['host_source']['source_sha'], 40); codec.hexdigest(value['host_source']['capsule_digest'])
         registry = None
@@ -210,7 +221,13 @@ class NativeHostCompositionConfig:
         codec.hexdigest(value['bootstrap_policy_digest'])
         codec.exact(value['project_source'], set(SourceIdentity.__dataclass_fields__))
         project = SourceIdentity(**value['project_source'])
-        snap = codec.exact(value['source_snapshot'], set(GitSourceSnapshot.__dataclass_fields__))
+        fields = set(GitSourceSnapshot.__dataclass_fields__)
+        raw_snapshot = value['source_snapshot']
+        if type(raw_snapshot) is dict and 'selected_paths' not in raw_snapshot:
+            fields.remove('selected_paths')
+        if not openrouter and type(raw_snapshot) is dict and 'publication_projection' not in raw_snapshot:
+            fields.remove('publication_projection')
+        snap = codec.exact(raw_snapshot, fields)
         deny(type(snap['files']) is list and 1 <= len(snap['files']) <= 256)
         files = []
         for row in snap['files']:
@@ -219,53 +236,55 @@ class NativeHostCompositionConfig:
             except (ValueError, UnicodeError) as error: raise AdmissionError() from error
             deny(base64.b64encode(data).decode('ascii') == row[1])
             files.append((row[0], data))
+        if 'selected_paths' in snap:
+            deny(type(snap['selected_paths']) in (list, tuple) and (not snap['selected_paths'] or openrouter))
+            snap = {**snap, 'selected_paths': tuple(snap['selected_paths'])}
         snapshot = GitSourceSnapshot(**{**snap, 'files': tuple(files)})
         deny(snapshot.repository_id == project.repository_id and snapshot.workspace_id == project.workspace_id
              and snapshot.source_base_sha == project.source_base_sha
              and snapshot.export_tree_sha256 == project.base_tree_sha256)
-        r = codec.exact(value['recipe'], {'schema', 'repository_id', 'source_base_sha', 'allowed_paths',
-                                          'import_roots', 'command', 'stages'})
-        deny(r['schema'] == 'aioa.python-repository-recipe.v2'
-             and r['command'] == list(PYTHON_ARGV) and type(r['command']) is list
-             and type(r['allowed_paths']) is list and type(r['import_roots']) is list and type(r['stages']) is list)
-        stages = []
-        for stage in r['stages']:
-            codec.exact(stage, {'stage', 'cases'}); deny(type(stage['cases']) is list)
-            cases = []
-            for case in stage['cases']:
-                codec.exact(case, {'case_id', 'module', 'function', 'arguments', 'expected'})
-                cases.append(PythonFunctionCase(case['case_id'], case['module'], case['function'],
-                                                canonical_json_bytes(case['arguments']), canonical_json_bytes(case['expected'])))
-            stages.append((stage['stage'], tuple(cases)))
-        recipe = PythonRepositoryRecipe(r['repository_id'], r['source_base_sha'], tuple(r['allowed_paths']),
-                                         tuple(r['import_roots']), tuple(stages), tuple(r['command']))
+        r = value['recipe']
+        deny(type(r) is dict and r.get('schema') == (
+            'aioa.python-repository-recipe.v3' if openrouter else 'aioa.python-repository-recipe.v2'))
+        recipe = PythonRepositoryRecipe.from_manifest(canonical_json_bytes(r))
         deny(json.loads(recipe.manifest_bytes()) == r and recipe.repository_id == project.repository_id
              and recipe.source_base_sha == project.source_base_sha)
-        roots = [_path(value[name]) for name in ('base_root', 'candidate_root', 'source_repository',
-                                                'git_target_repository', 'sandbox_cache_root')]
-        deny(all(type(value[name]) is str for name in ('base_root', 'candidate_root', 'source_repository',
-                                                      'git_target_repository', 'sandbox_cache_root')))
+        if snapshot.selected_paths:
+            deny(snapshot.selected_paths == recipe.allowed_paths)
+        names = ('base_root', 'candidate_root', 'source_repository', 'sandbox_cache_root')
+        if openrouter:
+            deny(value['git_target_repository'] is None)
+        else:
+            names = (*names[:-1], 'git_target_repository', names[-1])
+        roots = [_path(value[name]) for name in names]
         for index, root in enumerate(roots):
             deny(all(not root.is_relative_to(other) and not other.is_relative_to(root) for other in roots[:index]))
         codec.exact(value['sandbox_seed'], {'descriptor_path', 'descriptor_sha256'})
         codec.hexdigest(value['sandbox_seed']['descriptor_sha256'])
-        deny(_path(value['sandbox_seed']['descriptor_path']) == roots[-1] / 'host-config.json')
+        deny(_path(value['sandbox_seed']['descriptor_path']) == Path(value['sandbox_cache_root']) / 'host-config.json')
         ids = value['retained_sandbox_task_ids']
         deny(type(ids) is list and len(ids) <= 64 and all(type(item) is str and 0 < len(item) <= 180 for item in ids)
              and ids == sorted(set(ids)))
         deny(value['accounting'] == {'job_model_id': 'aioa/offline-host-worker-v1', 'job_provider_id': 'offline-host',
                                      'effect_model_binding_id': 'aioa/offline-host-worker-v1'})
+        operations = (['SANDBOX_EXEC'] if openrouter else
+                      ['GIT_COMMIT', 'PORTABLE_REARM_DEMO_V1', 'PORTABLE_RELEASE_ELASTIC_IP', 'SANDBOX_EXEC'])
         deny(type(value['accounting']) is dict and type(value['operations']) is list
-             and value['operations'] == ['GIT_COMMIT', 'PORTABLE_REARM_DEMO_V1', 'PORTABLE_RELEASE_ELASTIC_IP', 'SANDBOX_EXEC'])
+             and value['operations'] == operations)
         plan = codec.exact(value['limits_plan'], {'sandbox_effects', 'local_git_effects', 'portable_effects',
                                                  'max_duration_seconds', 'proposed_capacity'})
         for name, upper in (('sandbox_effects', 64), ('local_git_effects', 2), ('portable_effects', 2)):
             codec.integer(plan[name], 0, upper)
         codec.integer(plan['max_duration_seconds'], 1, 3600); codec.proposal(plan['proposed_capacity'])
-        portable = NativePortableBindingConfig.from_dict(value['portable'])
-        deny(portable.binding.workspace == project.workspace_id)
-        deny(all(not portable.inventory_path.is_relative_to(root) and not root.is_relative_to(portable.inventory_path.parent)
-                 for root in roots))
+        portable = None
+        if openrouter:
+            deny(value['portable'] is None and plan['local_git_effects'] == plan['portable_effects'] == 0
+                 and plan['sandbox_effects'] >= 4)
+        else:
+            portable = NativePortableBindingConfig.from_dict(value['portable'])
+            deny(portable.binding.workspace == project.workspace_id)
+            deny(all(not portable.inventory_path.is_relative_to(root)
+                     and not root.is_relative_to(portable.inventory_path.parent) for root in roots))
         raw = _host_bytes(value); deny(len(raw) <= 2097152)
         return cls(raw, project, snapshot, recipe, portable, coding_backend_registry=registry)
 
@@ -302,23 +321,33 @@ class NativeHostCompositionConfig:
     def selected_coding(self):
         return self.to_dict()['profile'] == 'OWNED_LOCAL_CODING_V1'
 
+    @property
+    def openrouter_coding(self):
+        return self.to_dict()['profile'] == 'OWNED_OPENROUTER_CODING_V1'
+
     def observe(self, owner):
         """Host-owned source/config/root observations, never called in SQL."""
         value = self.to_dict()
         deny((value['host_source']['source_sha'],value['host_source']['capsule_digest']) == owner.source)
         if self._descriptor_path is not None:
             deny(_private_bytes(self._descriptor_path) == self._descriptor_bytes)
-        roots = [Path(value[name]) for name in ('base_root', 'candidate_root', 'source_repository',
-                                               'git_target_repository', 'sandbox_cache_root')]
+        names = ('base_root', 'candidate_root', 'source_repository', 'sandbox_cache_root')
+        if not self.openrouter_coding:
+            names = (*names[:-1], 'git_target_repository', names[-1])
         source_root = Path(__file__).absolute().parents[2]
-        deny(all(not owner.root.is_relative_to(root) and not root.is_relative_to(owner.root)
-                 and not root.is_relative_to(source_root) and not source_root.is_relative_to(root) for root in roots))
-        deny(not self.portable.inventory_path.is_relative_to(owner.root))
-        observed_roots = (*roots, self.portable.inventory_path.parent)
-        if getattr(owner, '_offline_candidates', None) is not None or self.selected_coding:
-            observed_roots += (roots[-1].parent,)
+        roots = {name: Path(value[name]) for name in names}
+        for name, root in roots.items():
+            deny(not owner.root.is_relative_to(root) and not root.is_relative_to(owner.root))
+            if not (self.openrouter_coding and name == 'source_repository' and root == source_root):
+                deny(not root.is_relative_to(source_root) and not source_root.is_relative_to(root))
+        observed_roots = tuple(roots.values())
+        if self.portable is not None:
+            deny(not self.portable.inventory_path.is_relative_to(owner.root))
+            observed_roots += (self.portable.inventory_path.parent,)
+        if getattr(owner, '_offline_candidates', None) is not None or self.selected_coding or self.openrouter_coding:
+            observed_roots += (roots['sandbox_cache_root'].parent,)
         identities = tuple((str(root), _directory_identity(root)) for root in observed_roots)
-        self.source_snapshot.verify_export(roots[0])
+        self.source_snapshot.verify_export(roots['base_root'])
         return identities
 
 
@@ -397,6 +426,12 @@ class NativeAuthorityCapture(_Original):
         'use',
         'work_handle',
     )
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
 
     def close(self) -> None:
         super().close()
@@ -526,10 +561,21 @@ class NativeCapacityCoreView:
         flights = []
         if target_rows:
             projection = foundation.target_projection
-            _, target = projection.load(tx)
+            if foundation.spec.openrouter_coding:
+                # The combined profile can only have its protected sandbox target.
+                route = foundation.owner.sandbox_route
+                deny(route._guardian_managed and type(route.target_settlement) is CoreTargetProjection)
+                projection = route.target_settlement
+            if (foundation.spec.openrouter_coding and
+                    all(row.record_id == projection.registration_key for row in target_rows)):
+                deny(target_rows[0].payload['state'] == 'PREPARED')
+                flights.append(projection.target_id)
+                target = None
+            else:
+                _, target = projection.load(tx)
             allowed = {projection.head_key, projection.genesis_key, projection.registration_key}
             deny(all(row.record_id in allowed or row.payload.get('target_key') == projection.head_key for row in target_rows))
-            if target['in_flight'] is not None: flights.append(projection.target_id)
+            if target is not None and target['in_flight'] is not None: flights.append(projection.target_id)
         deny(not any(c['state'] == 'HALF_OPEN' or c['probe'] is not None for c in state['circuits'].values()))
         legacy = foundation.owner.missions.retained_in_transaction(tx)
         live_jobs.extend(row.record_id for row in legacy if row.payload['state'] in ('RUNNING', 'UNKNOWN'))
@@ -601,12 +647,13 @@ class NativeLifecycle:
     def _expected_roles(self):
         owner = self.foundation.owner
         roles = {'LEGACY_MISSION': owner.missions, 'NATIVE_GITHUB': owner}
-        if getattr(owner, '_offline_candidates', None) is not None or self.foundation.spec.selected_coding:
+        if getattr(owner, '_offline_candidates', None) is not None or self.foundation.spec.selected_coding or self.foundation.spec.openrouter_coding:
             from .native_coding import require_native_graph
             require_native_graph(owner)
-            roles.update(CODING_WORKER=owner.coding_tasks, CODING_HTTP_EFFECT=owner.coding_tasks,
-                         SANDBOX_BROKER=owner.broker, LOCAL_GIT_EFFECT=owner._native_coding,
-                         PORTABLE_EFFECT=owner._native_coding)
+            roles.update(CODING_HTTP_EFFECT=owner.coding_tasks, SANDBOX_BROKER=owner.broker)
+            if not self.foundation.spec.openrouter_coding:
+                roles.update(CODING_WORKER=owner.coding_tasks, LOCAL_GIT_EFFECT=owner._native_coding,
+                             PORTABLE_EFFECT=owner._native_coding)
         return roles
 
     def bind_producers(self):
@@ -627,7 +674,7 @@ class NativeLifecycle:
         deny(set(self._roles) == set(expected) and all(self._roles[key] is value for key, value in expected.items())
              and owner.missions._native_foundation is self.foundation
              and self._phase in (NativePhase.CAPACITY_ADMIN, NativePhase.ACTIVE))
-        if 'CODING_WORKER' in self._roles:
+        if 'SANDBOX_BROKER' in self._roles:
             tasks = owner.coding_tasks
             deny(not tasks._active and not tasks._effects and not tasks._effect_ownership
                  and owner.broker._active_cancel is None and not owner.broker._quarantined
@@ -659,6 +706,17 @@ class NativeLifecycle:
 
     def require_ingress(self, operation, *, request=None):
         with self.lock:
+            if self.foundation.spec.openrouter_coding and operation in (
+                    'tool_read', 'tool_readback', 'tool_proposal', 'github_auth_status',
+                    'github_write_list', 'github_write_status', 'github_write_approve', 'github_write_stop'):
+                deny(type(request) is dict
+                     and (operation != 'tool_read' or request.get('operation') == 'github.code_context')
+                     and (operation != 'tool_proposal' or set(request) ==
+                          {'op', 'request_id', 'chat_request_id', 'read_request_id', 'title', 'body'}
+                          or request.get('include_spark_report') is True and set(request) ==
+                          {'op', 'request_id', 'chat_request_id', 'read_request_id', 'title', 'body', 'include_spark_report'}))
+                self.require_execution()
+                return
             if type(request) is dict and operation in (
                     'tool_read_prepare', 'tool_read_approve', 'tool_read', 'tool_readback'):
                 from runtime.mcp_bridge.official_read import OPERATION, REQUEST_ID
@@ -684,6 +742,10 @@ class NativeLifecycle:
             if operation=='worker_model_readback':
                 deny(self._phase in (NativePhase.CAPACITY_ADMIN, NativePhase.ACTIVE, NativePhase.QUARANTINED)
                      and self._fence is None)
+                return
+            if self.foundation.owner._offline_read_transport and operation in (
+                    'pairing_invite', 'pairing_approve', 'pairing_revoke', 'pairing_list'):
+                self.require_execution()
                 return
             if operation=='github_write_reconcile':
                 deny(self._phase in (NativePhase.CAPACITY_ADMIN,NativePhase.ACTIVE) and self._fence is None)
@@ -756,6 +818,24 @@ class NativeLifecycle:
                 threading.Event(),started=True,synchronous=True,parent=parent)
             self._handles[identity]=handle;self.work_generation+=1
             return handle
+
+    @contextmanager
+    def openrouter_work(self, handoff, identity, cancel):
+        from runtime.mission.openrouter_handoff import OpenRouterHandoff
+
+        owner = self.foundation.owner
+        deny(self.foundation.spec.openrouter_coding and type(handoff) is OpenRouterHandoff
+             and owner.openrouter_handoff is handoff and handoff.host is owner
+             and getattr(self._boundary, 'work_handle', None) is None)
+        handle = self.begin_synchronous(owner.coding_tasks, 'CODING_HTTP_EFFECT',
+                                        'openrouter-' + identity, cancel)
+        handle.kind = 'OPENROUTER_CODING'
+        self._boundary.work_handle = handle
+        try:
+            yield
+        finally:
+            del self._boundary.work_handle
+            self.complete_synchronous(handle)
 
     def complete_synchronous(self,handle):
         # Positive completion is the return of this exact same source-owned
@@ -832,7 +912,7 @@ class NativeLifecycle:
                 self._invalidate_admission_locked()
 
     def _invalidate_admission_locked(self):
-        if getattr(getattr(self.foundation, 'spec', None), 'selected_coding', False):
+        if self.foundation.spec.selected_coding or self.foundation.spec.openrouter_coding:
             self._cancel_coding_locked()
         self.admission_generation += 1
         self.fence_sequence += 1
@@ -844,7 +924,7 @@ class NativeLifecycle:
 
     def _cancel_coding_locked(self):
         for handle in self._handles.values():
-            if handle.role == 'CODING_WORKER':
+            if handle.role == 'CODING_WORKER' or handle.kind == 'OPENROUTER_CODING':
                 handle.cancel.cancel()
 
     def stop_selected_console_work(self):
@@ -857,7 +937,7 @@ class NativeLifecycle:
 
         codec.hexdigest(request_id, 32)
         self.foundation.owner.missions._retire_native_workers()
-        if 'CODING_WORKER' in self._roles:
+        if 'SANDBOX_BROKER' in self._roles:
             self.foundation.owner.coding_tasks._retire_finished()
         gate = getattr(self.foundation.runner, "execution_gate", None)
         with gate.hold() if gate is not None else nullcontext():
@@ -951,7 +1031,7 @@ class NativeLifecycle:
                 active = bool(self._calls or self._capturing or self._renewing or self.foundation.access._originals)
                 workers = tuple(self.foundation.owner.missions._workers.values())
             for handle in handles: handle.cancel.cancel()
-        if 'CODING_WORKER' in self._roles:
+        if 'SANDBOX_BROKER' in self._roles:
             self.foundation.owner.coding_tasks.drain(5)
             with self.lock:
                 handles = tuple(self._handles.values())
@@ -1049,25 +1129,36 @@ class NativeCoreAccess:
             if use is NativeAccessUse.EXECUTION:
                 deny(lifecycle.phase is NativePhase.ACTIVE and lifecycle._fence is None
                      and getattr(owner, '_native_coding', None) is not None and owner._native_coding.graph_complete)
-            deny(phase_allowed and not owner._closed
-                 and purpose in (Capability.READ, Capability.MANAGE, Capability.COMMIT, Capability.OWNER_APPROVAL)
+            deny(phase_allowed, 'READ_PHASE')
+            deny(not owner._closed, 'READ_HOST_CLOSED')
+            deny(purpose in (Capability.READ, Capability.MANAGE, Capability.COMMIT, Capability.OWNER_APPROVAL)
                  and use in (NativeAccessUse.READ, NativeAccessUse.CONTROL, NativeAccessUse.CAPACITY,
-                             NativeAccessUse.SETTLEMENT, NativeAccessUse.EXECUTION)
-                 and len(self._originals) + lifecycle._capturing < 64)
+                             NativeAccessUse.SETTLEMENT, NativeAccessUse.EXECUTION), 'READ_PURPOSE')
+            deny(len(self._originals) + lifecycle._capturing < 64, 'READ_CAPTURE_LIMIT')
             expected = lifecycle._snapshot(); lifecycle._capturing += 1
         try:
             owner._require_qualified_operator()
-            deny(os.getuid() == owner.uid and f.spec.observe(owner) == f.root_observations)
-            f.require_bindings()
+            deny(os.getuid() == owner.uid, 'READ_OPERATOR_UID')
+            deny(f.spec.observe(owner) == f.root_observations, 'READ_HOST_OBSERVATION')
+            try:
+                f.require_bindings()
+            except AdmissionError as exc:
+                raise NativeCaptureDenied('READ_FOUNDATION') from exc
             captured_at, monotonic_at = datetime.now(UTC), time.monotonic()
-            principal = owner.core.local_operator(purpose)
-            row = owner.runner.run(TransactionContext(principal, purpose), self.native_row)
+            try:
+                principal = owner.core.local_operator(purpose)
+            except AdmissionError as exc:
+                raise NativeCaptureDenied('READ_ASSIGNMENT') from exc
+            try:
+                row = owner.runner.run(TransactionContext(principal, purpose), self.native_row)
+            except AdmissionError as exc:
+                raise NativeCaptureDenied('READ_ADMISSION_ROW') from exc
             with lifecycle.lock:
                 deny(expected == lifecycle._snapshot() and not owner._closed
                      and (lifecycle.phase in (NativePhase.CAPACITY_ADMIN, NativePhase.ACTIVE)
                           or use is NativeAccessUse.SETTLEMENT and self._settlement_phase(settlement)
                           or use is NativeAccessUse.READ and purpose is Capability.READ
-                          and lifecycle.phase in (NativePhase.DRAINING, NativePhase.QUARANTINED)))
+                          and lifecycle.phase in (NativePhase.DRAINING, NativePhase.QUARANTINED)), 'READ_LIFECYCLE_CHANGED')
                 return _original(NativeAuthorityCapture, self, owner=owner, core=owner.core, runner=owner.runner,
                     ledger=owner.ledger, principal=principal, purpose=purpose, use=use, instance_id=owner.instance_id,
                     assignment_revision=principal.assignment_revision, admission_generation=lifecycle.admission_generation,
@@ -1087,18 +1178,20 @@ class NativeCoreAccess:
             deny(capture.owner is owner and capture.core is f.core and capture.runner is f.runner
                  and capture.ledger is f.ledger and capture.purpose is purpose
                  and capture.pid == os.getpid() and capture.thread_id == threading.get_ident()
-                 and capture.instance_id == owner.instance_id and capture.uid == owner.uid and not owner._closed
-                 and capture.admission_generation == lifecycle.admission_generation
-                 and capture.composition_generation == lifecycle.composition_generation
-                 and capture.fence_sequence == lifecycle.fence_sequence
-                 and capture.source == owner.source and capture.composition_digest == f.spec.digest
-                 and capture.auth_deadline == owner._auth_deadline and capture.tls_expires == owner._tls_expires
-                 and (capture.use is not NativeAccessUse.CONTROL or capture.phase is lifecycle.phase)
+                 and capture.instance_id == owner.instance_id and capture.uid == owner.uid and not owner._closed,
+                 'READ_CAPTURE_IDENTITY')
+            deny(capture.admission_generation == lifecycle.admission_generation, 'READ_ADMISSION_GENERATION')
+            deny(capture.composition_generation == lifecycle.composition_generation, 'READ_COMPOSITION_GENERATION')
+            deny(capture.fence_sequence == lifecycle.fence_sequence, 'READ_FENCE')
+            deny(capture.source == owner.source and capture.composition_digest == f.spec.digest, 'READ_SOURCE')
+            deny(capture.auth_deadline == owner._auth_deadline and capture.tls_expires == owner._tls_expires,
+                 'READ_LEASE')
+            deny((capture.use is not NativeAccessUse.CONTROL or capture.phase is lifecycle.phase)
                  and (lifecycle.phase in (NativePhase.CAPACITY_ADMIN, NativePhase.ACTIVE)
                       or capture.use is NativeAccessUse.SETTLEMENT and self._settlement_phase(capture.work_handle)
                       or capture.use is NativeAccessUse.READ and purpose is Capability.READ
-                      and lifecycle.phase in (NativePhase.DRAINING, NativePhase.QUARANTINED))
-                 and owner.tls_verified is True)
+                      and lifecycle.phase in (NativePhase.DRAINING, NativePhase.QUARANTINED)), 'READ_PHASE')
+            deny(owner.tls_verified is True, 'READ_TLS')
         if capture.use is NativeAccessUse.EXECUTION:
             deny(lifecycle.phase is NativePhase.ACTIVE and lifecycle._fence is None
                  and getattr(owner, '_native_coding', None) is not None and owner._native_coding.graph_complete)
@@ -1117,18 +1210,22 @@ class NativeCoreAccess:
             deny(observed is not None and observed[0] is capture and now>=observed[2] and mono>=observed[3])
             observed[2],observed[3]=now,mono
         deny(now >= capture.captured_at and capture.monotonic_at <= mono < capture.auth_deadline
-             and now.timestamp() < capture.tls_expires
-             and (capture.principal.expires_at - capture.principal.issued_at).total_seconds() == 300
+             and now.timestamp() < capture.tls_expires, 'READ_LEASE')
+        deny((capture.principal.expires_at - capture.principal.issued_at).total_seconds() == 300
              and capture.principal.actor_session_id == owner.instance_id
              and capture.principal.assignment_revision == capture.assignment_revision
-             and capture.principal.actor is (CoreActor.COMMIT_SERVICE if purpose is Capability.COMMIT else CoreActor.OWNER_HUMAN))
+             and capture.principal.actor is (CoreActor.COMMIT_SERVICE if purpose is Capability.COMMIT else CoreActor.OWNER_HUMAN),
+             'READ_ASSIGNMENT')
         f.require_bindings()
-        f.core.require(capture.principal, purpose, scope=f.ledger.scope)
+        try:
+            f.core.require(capture.principal, purpose, scope=f.ledger.scope)
+        except AdmissionError as exc:
+            raise NativeCaptureDenied('READ_ASSIGNMENT') from exc
         if tx is not None:
             deny(tx.context.principal is capture.principal and tx.context.purpose is purpose)
             row = self.native_row(tx)
             deny(row.record_id == capture.native_record_id and row.revision == capture.native_revision
-                 and row.payload_digest == capture.native_digest)
+                 and row.payload_digest == capture.native_digest, 'READ_ADMISSION_ROW')
 
 
 class NativeAuthorityFoundation:
@@ -1159,9 +1256,14 @@ class NativeAuthorityFoundation:
             worker_no_post_signer=owner.identity.spki if spec.selected_coding else None,
         )
         self.liability = CoreLiabilityLedger(self.core, self.runner, self.ledger.scope)
-        self.target_projection = CoreTargetProjection(self.intent_journal, self.liability, spec.portable.binding)
+        self.target_projection = (None if spec.openrouter_coding else
+                                  CoreTargetProjection(self.intent_journal, self.liability, spec.portable.binding))
+        self.managed_python = owner.managed_python
         owner.intent_journal = self.intent_journal
         self.controller = NativeCapacityOwnerController(self)
+        from .native_lineage import NativeLineageQualification
+
+        self.lineage_qualification = NativeLineageQualification(self)
         self.root_observations = spec.observe(owner)
         self.require_bindings()
         if self.runtime is not None:
@@ -1186,7 +1288,8 @@ class NativeAuthorityFoundation:
         from .runtime_adapter import NativeMobileComposition
         owner = self.owner
         deny(owner.foundation is self and type(self.spec) is NativeHostCompositionConfig
-             and owner._host_composition is self.spec and type(self.access) is NativeCoreAccess
+             and owner._host_composition is self.spec and owner.managed_python is self.managed_python
+             and type(self.access) is NativeCoreAccess
              and self.access.foundation is self
              and self.coding_backend_registry is self.spec.coding_backend_registry)
         self.spec.coding_model_ids()
@@ -1198,8 +1301,11 @@ class NativeAuthorityFoundation:
              and type(owner.mobile) is MobileGateway and owner.mobile is self.mobile
              and type(owner.identity) is Identity and owner.identity is self.identity and owner.mobile.identity is self.identity
              and owner.mobile.native_host is owner and owner.mobile.missions is self.missions
-             and type(self.target_projection) is CoreTargetProjection and self.target_projection.core is self.core
-             and self.target_projection.runner is self.runner and self.target_projection.binding is self.spec.portable.binding
+             and (self.spec.openrouter_coding and self.target_projection is None
+                  or type(self.target_projection) is CoreTargetProjection and self.target_projection.core is self.core
+                  and self.target_projection.runner is self.runner and self.target_projection.binding is self.spec.portable.binding
+                  and self.target_projection.journal is self.intent_journal
+                  and self.target_projection.liability is self.liability and self.spec.portable.binding.scope == self.ledger.scope)
              and type(self.core) is CoreAdmission and type(self.runner) is TransactionRunner
              and type(self.ledger) is CoreWarrantLedger and self.core is owner.core
              and self.runner is owner.runner and self.runner._admission is self.core
@@ -1217,8 +1323,6 @@ class NativeAuthorityFoundation:
              and self.intent_journal._worker_no_post_signer == (self.identity.spki if self.spec.selected_coding else None)
              and type(self.liability) is CoreLiabilityLedger and self.liability.core is self.core
              and self.liability.runner is self.runner and self.liability.scope == self.ledger.scope
-             and self.target_projection.journal is self.intent_journal and self.target_projection.liability is self.liability
-             and self.spec.portable.binding.scope == self.ledger.scope
              and owner.instance_id == self.core._session
              and getattr(owner.missions,'_chat_governor',None) in (None,self.governor))
         if getattr(getattr(owner, '_native_coding', None), 'graph_complete', False):
@@ -1333,6 +1437,7 @@ class NativeCapacityOwnerController:
         finally:
             with lifecycle.lock: lifecycle._calls.remove(token)
 
+    @native_producer
     def dispatch(self, peer_uid: int, value: dict) -> dict:
         f = self.foundation; owner = f.owner
         deny(type(value) is dict and type(value.get('op')) is str)
@@ -1356,6 +1461,8 @@ class NativeCapacityOwnerController:
                         'composition_generation': f.lifecycle.composition_generation, 'authority': 'NONE', 'model_certification': 'NOT_CERTIFIED'}
                 finally: authority.close()
             if operation == 'governor_initialize': return self._initialize(value)
+            if operation in ('sandbox_target_review', 'sandbox_target_approve'):
+                return self._sandbox_target(value)
             identity = value['request_id']
             if operation in ('execution_capacity_status', 'execution_capacity_apply', 'execution_capacity_approve', 'execution_capacity_review'):
                 proposed=codec.proposal(value['proposed']) if operation=='execution_capacity_review' else None
@@ -1365,6 +1472,9 @@ class NativeCapacityOwnerController:
                 pending = self._pending.get(identity)
                 return {'status': pending.state if pending is not None else 'NOT_FOUND', 'authority': 'NONE', 'automatic_retry': False}
             if operation == 'execution_capacity_review':
+                if f.spec.openrouter_coding:
+                    with f.access.capture(Capability.READ, use=NativeAccessUse.READ) as reader:
+                        f.owner.sandbox_route.sandbox_target_snapshot(reader.principal)
                 deny(identity not in self._pending and len(self._pending) < 64)
                 proposed = codec.proposal(value['proposed'])
                 fence = f.lifecycle.begin_capacity_review(identity)
@@ -1429,6 +1539,56 @@ class NativeCapacityOwnerController:
                 pending.state = 'READBACK_ONLY'
                 raise
             finally: host.close()
+
+    def _sandbox_target(self, value):
+        """Review and adopt the single isolated broker target under the Native owner."""
+        from dataclasses import replace
+        from decimal import Decimal
+        from lab.archaioa.authority import AuthorityScope, Money, RiskLevel
+        from lab.archaioa.decision_root import DecisionDependencyRoot
+        from lab.archaioa.warrant import EffectWarrant, RevisionPolicy
+        from runtime.mission.warrant import approval_digest
+
+        f = self.foundation
+        deny(f.spec.openrouter_coding and f.lifecycle._fence is None)
+        route = f.owner.sandbox_route
+        route.require_guardian_sandbox()
+        with f.access.capture(Capability.READ, use=NativeAccessUse.READ) as reader:
+            state = f.governor.inspect(reader.principal)
+        deny(state['epoch'] == 1 and not state['kill'])
+        if value['op'] == 'sandbox_target_review':
+            deny(getattr(self, '_sandbox_adoption', None) is None)
+            with f.access.capture(Capability.COMMIT, use=NativeAccessUse.CONTROL) as commit:
+                request = route.prepare_sandbox_target(commit.principal)
+            operation = request.operation()
+            now = f.ledger.clock()
+            end = min(now + timedelta(seconds=120), datetime.fromtimestamp(f.managed_python.expires_at, UTC))
+            deny(now < end)
+            owner = canonical_sha256(f.ledger.scope)
+            task = 'native-sandbox-adoption'
+            nonce = value['request_id']
+            authority = AuthorityScope((operation['operation_class'],), operation['target_fingerprint'],
+                                       RiskLevel.LOW, Money(Decimal(0), 'USD'), now, end, owner, task)
+            warrant = EffectWarrant(warrant_id=nonce, task_id=task, owner_scope=owner,
+                operation_class=operation['operation_class'], operation_hash='sha256:' + canonical_sha256(operation),
+                target_fingerprint=operation['target_fingerprint'],
+                expected_target_revision=operation['expected_target_revision'], revision_policy=RevisionPolicy.REQUIRE,
+                decision_dependency_root=DecisionDependencyRoot((request.binding.evidence(), request.evidence())),
+                lease_epoch=state['epoch'], authority_scope=authority, approval_digest='sha256:' + '0' * 64,
+                money_reservation_id='NONE', risk_reservation_id='NONE', nonce=nonce, issued_at=now, expires_at=end)
+            warrant = replace(warrant, approval_digest=approval_digest(warrant))
+            review = {'request_id': nonce, 'operation': operation, 'warrant': warrant.to_dict(),
+                      'composition_digest': f.spec.digest, 'enrollment_digest': f.managed_python.digest}
+            self._sandbox_adoption = (nonce, canonical_sha256(review), warrant)
+            return {'status': 'REVIEWED', 'review': review, 'review_digest': canonical_sha256(review)}
+        pending = getattr(self, '_sandbox_adoption', None)
+        deny(pending is not None and pending[:2] == (value['request_id'], value['review_digest']))
+        self._sandbox_adoption = ()
+        with (f.access.capture(Capability.OWNER_APPROVAL, use=NativeAccessUse.CONTROL) as owner,
+              f.access.capture(Capability.COMMIT, use=NativeAccessUse.CONTROL) as commit):
+            f.ledger.approve(owner.principal, pending[2])
+            route.adopt_sandbox_target(commit.principal, pending[2])
+        return {'status': 'ADOPTED', 'review_digest': value['review_digest']}
 
     def _initialize(self, value):
         f = self.foundation; owner = f.owner

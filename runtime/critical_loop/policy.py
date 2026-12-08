@@ -12,6 +12,9 @@ CONTRACT_VERSION = 'cpl-1plus3plus1-v1'
 PROMPT_VERSION = 'desktop-5ec74f8-cpl-v1'
 BASE_IMPLEMENTATION_COMMIT = '20a53ff8872e3aff4b872a021b5a46110549450a'
 INPUT_BOUND_POLICY = 'utf8-bytes-plus-framing-v1'
+DIRECT_CHAT_CONTRACT = 'direct-chat-v1'
+DIRECT_CHAT_PROMPT = 'direct-chat-text-v1'
+DIRECT_CHAT_STAGE = 'ANSWERING'
 
 
 def load_cost_policy(path):
@@ -78,24 +81,45 @@ class Limits:
         return asdict(self)
 
 
+@dataclass(frozen=True, slots=True)
+class DirectChatLimits:
+    """The output ceiling includes visible and reasoning tokens."""
+
+    input_tokens: int = 16384
+    output_tokens: int = 512
+    response_bytes: int = 65536
+    request_timeout_seconds: int = 20
+    run_deadline_seconds: int = 30
+
+    def to_dict(self):
+        return asdict(self)
+
+
 @dataclass(frozen=True)
 class CostPolicy:
     live_enabled: bool = False
     session_budget_usd: str = '0'
     quotes_json: str = '{}'
+    zero_price_only: bool = False
+
+    @staticmethod
+    def fixture_cost():
+        return {'scope': 'TEST', 'upper_bound_usd': '0', 'run_budget_usd': '0',
+                'session_budget_usd': '0', 'prices': None, 'actual_usage': None,
+                'billing': 'LOCAL_HTTP_FIXTURE_NO_MODEL_PROVIDER'}
 
     def admission(self, scope: str, models: tuple[str, ...], limits: Limits,
                   run_budget: str, reserved: Decimal) -> dict:
         import json
 
         if scope == 'TEST':
-            return {'scope': 'TEST', 'upper_bound_usd': '0', 'run_budget_usd': '0',
-                    'session_budget_usd': '0', 'prices': None, 'actual_usage': None,
-                    'billing': 'LOCAL_HTTP_FIXTURE_NO_MODEL_PROVIDER'}
+            return self.fixture_cost()
         cap, session_cap = money(run_budget), money(self.session_budget_usd)
         if not self.live_enabled:
             raise ExactCallError('LIVE_DISABLED')
-        if cap <= 0 or session_cap <= 0:
+        if self.zero_price_only and (cap != 0 or session_cap != 0):
+            raise ExactCallError('ZERO_PRICE_POLICY_REQUIRED')
+        if not self.zero_price_only and (cap <= 0 or session_cap <= 0):
             raise ExactCallError('ZERO_BUDGET')
         try:
             quotes = json.loads(self.quotes_json)
@@ -119,6 +143,8 @@ class CostPolicy:
                 raise ExactCallError('STALE_PRICE_QUOTE') from None
             input_price = money(quote.get('input_usd_per_million'))
             output_price = money(quote.get('output_usd_per_million'))
+            if self.zero_price_only and (input_price or output_price):
+                raise ExactCallError('ZERO_PRICE_POLICY_REQUIRED')
             estimate += (limits.input_tokens * input_price + output * output_price) / Decimal(1_000_000)
             bound_quotes[model] = {k: quote[k] for k in ('currency', 'input_usd_per_million',
                 'output_usd_per_million', 'quoted_utc', 'input_bound_policy')}
@@ -126,5 +152,6 @@ class CostPolicy:
             raise ExactCallError('BUDGET_EXCEEDED')
         return {'scope': 'LIVE', 'upper_bound_usd': str(estimate), 'run_budget_usd': str(cap),
                 'session_budget_usd': str(session_cap), 'prices': bound_quotes,
-                'actual_usage': None, 'billing': 'CONSERVATIVE_ADMISSION_NOT_BILLING_GUARANTEE',
+                'actual_usage': None, 'billing': 'PROVIDER_ZERO_PRICE_REQUIRED' if self.zero_price_only
+                else 'CONSERVATIVE_ADMISSION_NOT_BILLING_GUARANTEE',
                 'input_bound_policy': INPUT_BOUND_POLICY}
