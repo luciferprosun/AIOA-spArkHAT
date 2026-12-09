@@ -88,6 +88,27 @@ def verify_role(root_fd, binding, enrollment, storage, *, now):
                    storage=storage, required_completion=completion)
 
 
+def verify_cold_role(root_fd, binding, enrollment, storage, succession, *,
+                     current_epoch, expected_receipt, now):
+    """Use only the original START and authenticated durable successor proof."""
+    from runtime.red_hat.s2_continuity import ColdSuccession
+
+    require(type(succession) is ColdSuccession, "NATIVE_S2_PROFILE")
+    receipt, completion = succession.proof(root_fd, storage, binding, enrollment,
+                                           current_epoch=current_epoch)
+    require(receipt == expected_receipt, "NATIVE_S2_CHALLENGE_RECEIPT")
+
+    def recheck(target):
+        succession.check_target(target, binding)
+        require(succession.proof(root_fd, storage, binding, enrollment, current_epoch=current_epoch)
+                == (receipt, completion), "NATIVE_S2_RECEIPT_CHANGED")
+
+    request = binding.request
+    return _verify(root_fd, request, enrollment, now=now, core_epoch=request.core_epoch,
+                   broker_epoch=request.broker_epoch, check_context=recheck,
+                   storage=storage, required_completion=completion)
+
+
 def _verify(root_fd, expected, enrollment, *, now, core_epoch, broker_epoch, check_context,
             storage=None, required_completion=None):
     report = Verification()

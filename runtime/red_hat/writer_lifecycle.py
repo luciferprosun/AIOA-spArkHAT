@@ -227,5 +227,7 @@ class OneShotWriter:
         closure = _closure(binding, self.storage, process, completion)
         require(stage == {"schema": COMPLETION_STAGE, "binding": closure["binding"],
                           "completion_sha256": completion}, "NATIVE_S1_COMPLETION_STAGE")
+        if self.storage.persistent is not None:
+            _publish(self.root_fd, "writer-completion-stage", completion_report, self.storage)
         _publish_closure(self.root_fd, self.storage, binding, closure,
                          before_directory_sync=self.before_closure_sync)
