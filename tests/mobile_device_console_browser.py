@@ -388,7 +388,7 @@ def worker():
             with patch.object(service,'mobile_operator_request',side_effect=synthetic_operation):
                 try:
                     started=time.monotonic()
-                    try:session=open_document(pipe,self.app.origin+'/devices')
+                    try:session=open_document(pipe,self.app.origin+'/devices',startup_timeout=45)
                     except Exception:
                         chrome_stderr.seek(0,os.SEEK_END)
                         chrome_stderr.seek(max(0,chrome_stderr.tell()-8192))

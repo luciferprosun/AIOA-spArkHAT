@@ -29,7 +29,8 @@ class AndroidSourceTests(unittest.TestCase):
         root=ET.parse(ANDROID/'app/src/main/AndroidManifest.xml').getroot();app=root.find('application')
         self.assertEqual('false',app.attrib[NS+'allowBackup']);self.assertEqual('false',app.attrib[NS+'usesCleartextTraffic'])
         self.assertEqual('false',app.attrib[NS+'fullBackupContent'])
-        self.assertEqual({'android.permission.INTERNET'}, {p.attrib[NS+'name'] for p in root.findall('uses-permission')})
+        self.assertEqual({'android.permission.INTERNET', 'android.permission.USE_BIOMETRIC'},
+                         {p.attrib[NS+'name'] for p in root.findall('uses-permission')})
         security=(ANDROID/'app/src/main/res/xml/network_security_config.xml').read_text()
         self.assertIn('src="system"',security);self.assertNotIn('src="user"',security)
 

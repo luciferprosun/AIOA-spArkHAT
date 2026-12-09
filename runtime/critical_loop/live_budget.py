@@ -13,13 +13,10 @@ import hashlib
 import hmac
 import http.client
 import json
-import os
 import re
-import secrets
 import ssl
 import threading
 import time
-from typing import ClassVar
 from urllib.parse import urlencode
 
 from providers.exact import ExactCallError, _SettlementHTTPResponse, _unique_object
@@ -35,7 +32,6 @@ _GENERATION_ID = re.compile(r'gen-[0-9A-Za-z-]{1,124}')
 _HASH = re.compile(r'[a-f0-9]{64}')
 _CREDENTIAL_BINDING = re.compile(r'pbkdf2-sha256-v1:[a-f0-9]{64}')
 _CREDENTIAL_DOMAIN = b'aioa.live-mission-credential.v1\x00'
-_PROCESS_VERIFIER_KEY = secrets.token_bytes(32)
 _READBACK_MAX_BYTES = 16_384
 _READBACK_MAX_SECONDS = 8
 
@@ -79,8 +75,6 @@ class LiveMissionBudget:
     reviewed_utc: str
     expires_utc: str
     max_turns: int
-    # The per-instance tag is process-only and is outside the serialized enrollment.
-    _verified_credential: ClassVar[tuple[int, bytes] | None] = None
 
     def __post_init__(self):
         if (type(self.max_turns) is not int or not 1 <= self.max_turns <= 12
@@ -125,17 +119,10 @@ class LiveMissionBudget:
         if (adapter.provider, adapter.model, adapter.base_url) != (PROVIDER, MODEL, BASE_URL):
             raise ExactCallError('LIVE_MISSION_EXACT_PROVIDER_REQUIRED')
         credential = adapter.api_key
-        tag = hmac.digest(_PROCESS_VERIFIER_KEY, _credential_bytes(credential), 'sha256')
-        pid = os.getpid()
-        verified = self._verified_credential
-        if verified is None or verified[0] != pid:
-            expected = credential_binding(credential, self.owner_evidence_sha256)
-            if not hmac.compare_digest(self.credential_binding, expected):
-                raise ExactCallError('LIVE_MISSION_EXACT_PROVIDER_REQUIRED')
-            # Store only a process-keyed tag. A new review or a fork verifies the KDF again.
-            object.__setattr__(self, '_verified_credential', (pid, tag))
-        elif not hmac.compare_digest(verified[1], tag):
+        expected = credential_binding(credential, self.owner_evidence_sha256)
+        if not hmac.compare_digest(self.credential_binding, expected):
             raise ExactCallError('LIVE_MISSION_EXACT_PROVIDER_REQUIRED')
+        self.require_current()
         return credential
 
     def quote(self, *, limits, turns):
@@ -207,8 +194,9 @@ def read_openrouter_settlement(manager, budget, request, result, cancel, deadlin
             or result.cost_usd != '0' or request.provider_connection_id != PROVIDER
             or request.requested_model != MODEL or request.transport_scope != 'LIVE'):
         raise ExactCallError('CPL_LIVE_SETTLEMENT_HELD')
-    api_key = budget.require_manager(manager)
     deadline = min(deadline, time.monotonic() + _READBACK_MAX_SECONDS)
+    cancel.check(deadline)
+    api_key = budget.require_manager(manager)
     cancel.check(deadline)
     connection = http.client.HTTPSConnection('openrouter.ai', timeout=max(.001, deadline - time.monotonic()),
                                              context=ssl.create_default_context())

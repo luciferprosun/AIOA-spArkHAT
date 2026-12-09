@@ -31,6 +31,15 @@ Adding `--model openai/gpt-4o-mini` performs authenticated read-only catalogue
 GETs if your own OpenRouter credential is configured. The command reports
 the exact route, USD pricing and estimated Coding and CPL bounds for review.
 
+### Qualification status · 9 December 2026
+
+PR #95 is the draft integration for reviewer access. The Cloud candidate
+addresses specific CI regressions in test dependencies, isolated Chromium
+startup, Native source membership, and synthetic CPL receipts. It also
+revalidates the reviewed OpenRouter credential using the existing PBKDF2
+binding. Hosted CI, CodeQL, the NZ12 inventory review, and LIVE qualification
+remain open. See the [integration readiness record](docs/integration/MAIN_INTEGRATION_READINESS.md).
+
 ## One local Mission Control
 
 From this source checkout, start the unified local profile:

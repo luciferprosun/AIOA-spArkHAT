@@ -146,7 +146,7 @@ SOURCE_FILES += ('runtime/browser_agent/agent_preview_worker.py', 'runtime/missi
                  'runtime/mission/modular_commander.py', 'runtime/mission/modular_web_agent.py',
                  'runtime/mission/modular_github.py', 'runtime/mission/modular_local_git.py')
 SOURCE_FILES += ('runtime/browser_agent/public_navigation.py', 'runtime/tools/public_web.py',
-                 'runtime/mission/modular_connect.py', 'runtime/mission/question.py', 'web/app.js')
+                 'runtime/mission/modular_connect.py', 'runtime/mission/question.py')
 SOURCE_FILES += ('runtime/memory_patch/persistence/_guardian_store.py',
                  'runtime/memory_patch/persistence/_guardian_writes.py',
                  'runtime/memory_patch/persistence/_guardian_native.py', 'runtime/mission/_guardian_sandbox.py')

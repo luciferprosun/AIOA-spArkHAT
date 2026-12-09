@@ -305,7 +305,7 @@ def test_refuses_unselected_bytes_and_missing_qualification_before_credential_us
         github_write._warrant(None,{},SimpleNamespace(plan=e.plan))
     app=github_remote.GitHubAppCredentialSource(tmp_path/"absent",mode="LIVE")
     with patch.object(app,"configuration",side_effect=AssertionError("credential read")):
-        with pytest.raises(ValueError,match="GITHUB_NATIVE_ROUTE_REQUIRED"):
+        with pytest.raises(ValueError,match="VERSIONED_MODIFY_ACTUATOR_QUALIFICATION"):
             app.mint(cancel=CancellationToken(),check=lambda:None,publication_plan=e.plan)
     legacy=RemoteGitPlan
     with pytest.raises(ValueError,match="GITHUB_PATH_DENIED"):

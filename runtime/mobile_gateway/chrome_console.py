@@ -103,13 +103,13 @@ class Pipe:
             raise ValueError('CHROME_EVENT_HANDLER')
         self.writer, self.reader, self.sequence, self.buffer = write_fd, read_fd, 0, b''
         self.on_event = on_event
-    def call(self,method,params=None,session=None):
+    def call(self,method,params=None,session=None,*,timeout=15):
         self.sequence+=1;identity=self.sequence
         command={'id':identity,'method':method,'params':params or {}}
         if session is not None:command['sessionId']=session
         raw=json.dumps(command).encode()+b'\0';sent=0
         while sent<len(raw):sent+=os.write(self.writer,raw[sent:])
-        deadline=time.monotonic()+15
+        deadline=time.monotonic()+timeout
         while True:
             # A ready pipe can be read just before the deadline, then this
             # process can be descheduled. Parse that reply before timing out;
@@ -146,9 +146,12 @@ def wait_for_document(pipe,session,url):
         time.sleep(.2)
     raise ValueError('CONSOLE_DOCUMENT_NOT_READY_NO_DELIVERY')
 
-def open_document(pipe,url):
+def open_document(pipe,url,*,startup_timeout=15):
     """Separate browser startup from private HTTPS navigation; never retry it."""
-    pipe.call('Browser.getVersion')
+    if startup_timeout == 15:
+        pipe.call('Browser.getVersion')
+    else:
+        pipe.call('Browser.getVersion',timeout=startup_timeout)
     target=pipe.call('Target.createTarget',{'url':'about:blank'})['targetId']
     session=pipe.call('Target.attachToTarget',{'targetId':target,'flatten':True})['sessionId']
     result=pipe.call('Page.navigate',{'url':url},session)

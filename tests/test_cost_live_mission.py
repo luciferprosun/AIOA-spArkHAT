@@ -82,7 +82,8 @@ class LiveMissionCostTests(unittest.TestCase):
     def _execute(self, plan):
         self.run_id = plan['run_id']
         self.service.start_read_turn(self.owner, self.run_id, plan['plan_hash'], plan['nonce'])
-        return self.service.wait(self.run_id, 5)
+        # A complete fixture turn performs several real PBKDF2 checks.
+        return self.service.wait(self.run_id, 20)
 
     def _generate(self, request, cancel, deadline):
         cancel.check(deadline)
@@ -201,7 +202,7 @@ class LiveMissionCostTests(unittest.TestCase):
             with patch.object(self.adapter, 'api_key', 'different-fixture-key'):
                 with self.assertRaisesRegex(ExactCallError, 'EXACT_PROVIDER_REQUIRED'):
                     self.budget.require_manager(self.manager)
-            derive.assert_not_called()
+            self.assertEqual(derive.call_count, 2)
         self.assertNotIn(same, repr(self.budget))
         self.assertNotIn('_verified_credential', asdict(self.budget))
         quote = self.budget.quote(limits=Limits(), turns=2)

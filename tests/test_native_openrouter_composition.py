@@ -677,7 +677,8 @@ def test_formal_cpl_reopens_exact_five_stage_trace(tmp_path, monkeypatch, final_
     owner.host = SimpleNamespace(source=("c" * 40, "d" * 64))
     owner.chat = SimpleNamespace(live=provider)
     owner.provider = provider
-    owner.enrollment = SimpleNamespace(model=model, cpl_budget_usd="0.03", require_graph=lambda host: None)
+    owner.enrollment = SimpleNamespace(model=model, cpl_budget_usd="0.03", provider_route_sha256=None,
+                                       require_graph=lambda host: None)
     quote = owner.quote()
     owner.active_quote = quote
     policy = CostPolicy(True, "0.03", json.dumps({model: {
