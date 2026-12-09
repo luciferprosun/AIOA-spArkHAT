@@ -119,6 +119,37 @@ def serve_verifier_fixture_once(listener, *, root_fd, binding, enrollment, ident
         }))
 
 
+ROLE_CHALLENGE = "aioa.redhat.role-readback-challenge.v1"
+
+
+def serve_role_verifier_once(listener, *, root_fd, binding, storage, enrollment, identity,
+                             core_peer, core_spki, now, enabled=False):
+    """Serve one signed readback from a separately confined verifier."""
+    from runtime.red_hat.execution_binding import NativeRoleExecutionBinding
+    from runtime.red_hat.verifier import verify_role
+
+    require(enabled is True and type(binding) is NativeRoleExecutionBinding,
+            "NATIVE_ROLE_VERIFIER_CONFIGURATION")
+    binding.require_role_storage(storage)
+    require(type(core_peer) is Peer and (core_peer.uid, core_peer.gid) == (storage.core.uid, storage.core.gid)
+            and type(identity) is Identity and len({identity.spki, core_spki, enrollment.executor.spki}) == 3,
+            "NATIVE_ROLE_VERIFIER_CONFIGURATION")
+    storage.require_role("verifier")
+    storage.require_anchor(root_fd)
+    binding_digest = digest(binding.to_wire())
+    with listener.accept()[0] as peer:
+        authenticate(peer, core_peer)
+        query = _open_seal(read_frame(peer), core_spki, ROLE_CHALLENGE)
+        require(set(query) == {"schema", "binding_digest", "challenge"}
+                and query["binding_digest"] == binding_digest and digest_string(query["challenge"]),
+                "RH06_VERIFIER_CHALLENGE")
+        report = verify_role(root_fd, binding, enrollment, storage, now=now)
+        send_frame(peer, _seal(identity, {
+            "schema": READBACK, "challenge": query["challenge"], "binding_digest": binding_digest,
+            "facts": asdict(report), "observed_at": now,
+        }))
+
+
 def _report(value):
     names = {f.name for f in fields(Verification)}
     require(type(value) is dict and set(value) == names, "RH06_VERIFIER_FACTS")
@@ -135,21 +166,36 @@ def _report(value):
     return Verification(**{**value, "published_inode": None if inode is None else tuple(inode)})
 
 
-def _read_authenticated_report(endpoint, peer, spki, binding, *, now):
+def _read_authenticated_report(endpoint, peer, spki, binding, *, now, core_identity=None):
     challenge = secrets.token_hex(32)
     binding_digest = digest(binding.to_wire())
     with socket.socket(socket.AF_UNIX) as stream:
         stream.settimeout(FRAME_TIMEOUT)
         stream.connect(endpoint)
         authenticate(stream, peer)
-        send_frame(stream, {"schema": CHALLENGE, "binding_digest": binding_digest,
-                            "challenge": challenge})
+        query = {"schema": CHALLENGE, "binding_digest": binding_digest, "challenge": challenge}
+        if core_identity is not None:
+            query = _seal(core_identity, {**query, "schema": ROLE_CHALLENGE})
+        send_frame(stream, query)
         payload = _open_seal(read_frame(stream), spki, READBACK)
     require(set(payload) == {"schema", "challenge", "binding_digest", "facts", "observed_at"}
             and type(payload["observed_at"]) is int and now - 5 <= payload["observed_at"] <= now
             and payload["challenge"] == challenge and payload["binding_digest"] == binding_digest,
             "RH06_VERIFIER_REPLAY_OR_BINDING")
     return _report(payload["facts"]), peer.pid
+
+
+def read_role_report(endpoint, peer, spki, binding, storage, core_identity, *, now):
+    """Read from the pinned verifier peer. The caller still owns Core settlement."""
+    from runtime.red_hat.execution_binding import NativeRoleExecutionBinding
+
+    require(type(binding) is NativeRoleExecutionBinding, "NATIVE_STORAGE_START_SCHEMA")
+    binding.require_role_storage(storage)
+    require(type(peer) is Peer and (peer.uid, peer.gid) == (storage.verifier.uid, storage.verifier.gid)
+            and type(core_identity) is Identity and core_identity.spki != spki,
+            "NATIVE_ROLE_VERIFIER_CONFIGURATION")
+    storage.require_role("core")
+    return _read_authenticated_report(endpoint, peer, spki, binding, now=now, core_identity=core_identity)
 
 
 class _AuthenticatedReadbackAdapter(CoreIntentAdapter):

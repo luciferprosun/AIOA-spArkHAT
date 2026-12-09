@@ -2938,12 +2938,24 @@ class GitSourceSnapshot:
         )
 
 
-def _git_target_identity_fd(fd, repository):
+def _git_target_identity_fd(fd, repository, *, shared_reader=None):
     """Marker and storage proof for THIS opened FD, never a second path open."""
     import os
     import stat
 
     from runtime.mission.sandbox_linux import git_storage_identity
+
+    if shared_reader is not None:
+        from runtime.red_hat.broker_protocol import read_record
+        from runtime.red_hat.role_storage import CoreTargetStorage
+
+        core_require(type(shared_reader) is CoreTargetStorage, "NATIVE_CORE_STORAGE_CONTRACT")
+        info, storage = shared_reader.observe(fd)
+        marker = b"AIOA_DISPOSABLE_BARE_PATCH_V1\n"
+        core_require(read_record(fd, ".aioa-disposable-bare", 0, maximum=len(marker),
+                                 reader_gid=shared_reader.reader_gid) == marker,
+                     "GIT_DISPOSABLE_MARKER_REQUIRED")
+        return (info.st_dev, info.st_ino, sha256(canonical([str(repository), storage]))), storage
 
     info = os.fstat(fd)
     storage = git_storage_identity(fd)
@@ -2991,7 +3003,7 @@ def _git_target_identity_fd(fd, repository):
     ), storage
 
 
-def _git_target_identity(repository):
+def _git_target_identity(repository, *, shared_reader=None):
     import os
 
     root = Path(repository)
@@ -2999,10 +3011,11 @@ def _git_target_identity(repository):
         root.is_absolute() and root.resolve(strict=True) == root, "GIT_TARGET_LOCATOR"
     )
     fd = os.open(
-        root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NOATIME | os.O_CLOEXEC
+        root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        | (os.O_NOATIME if shared_reader is None else 0)
     )
     try:
-        identity, _ = _git_target_identity_fd(fd, root)
+        identity, _ = _git_target_identity_fd(fd, root, shared_reader=shared_reader)
         current = root.stat()
         core_require(
             identity[:2] == (current.st_dev, current.st_ino), "GIT_TARGET_MOVED"

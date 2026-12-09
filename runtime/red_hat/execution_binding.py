@@ -16,6 +16,7 @@ from runtime.red_hat.fixture_repository import native_parent_name, open_dir
 
 
 SCHEMA = "aioa.redhat.native-execution-binding.v1"
+ROLE_SCHEMA = "aioa.redhat.native-execution-binding.v2"
 HEX = re.compile(r"[0-9a-f]{64}")
 BOOT_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 CONFIG_FIELDS = {
@@ -71,6 +72,41 @@ class NativeExecutionBindingV1:
         return cls(BrokerRequest.from_wire(value["request"]), **{
             f.name: value[f.name] for f in fields(cls) if f.name != "request"
         })
+
+
+@dataclass(frozen=True, slots=True)
+class NativeRoleExecutionBinding(NativeExecutionBindingV1):
+    """Storage-bound START envelope used only by the explicit role interface."""
+
+    storage_digest: str
+
+    def __post_init__(self):
+        NativeExecutionBindingV1.__post_init__(self)
+        require(native_parent_name(self.request.exact_ref) == "aioa",
+                "NATIVE_STORAGE_START_REF")
+
+    def to_wire(self):
+        return {"schema": ROLE_SCHEMA, "request": self.request.to_wire(), **self.metadata()}
+
+    @classmethod
+    def from_wire(cls, value):
+        names = {field.name for field in fields(cls)}
+        require(type(value) is dict and set(value) == {"schema", *names}
+                and value["schema"] == ROLE_SCHEMA, "NATIVE_STORAGE_START_SCHEMA")
+        return cls(BrokerRequest.from_wire(value["request"]), **{
+            name: value[name] for name in names - {"request"}
+        })
+
+    def require_role_storage(self, storage):
+        from runtime.red_hat.role_storage import RoleStorage
+
+        require(type(storage) is RoleStorage and self.storage_digest == storage.digest
+                and self.request.exact_ref == storage.exact_ref
+                and self.request.repository == (storage.repository.device, storage.repository.inode)
+                and self.request.ref_directory == (storage.ref_parent.device, storage.ref_parent.inode)
+                and self.repository_mount == storage.repository.mount
+                and self.ref_parent_mount == storage.ref_parent.mount,
+                "NATIVE_STORAGE_START_MISMATCH")
 
 
 def _physical_context(repo, heads):
