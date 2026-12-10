@@ -34,6 +34,7 @@ from pathlib import Path
 
 from .allowlist import Allowlist
 from .browser import DEFAULT_EXECUTABLE, SparkhatBrowser
+from .core import OwnerBrowserSession
 from .handover import start_owner_login, wait_for_owner_login
 from .profile import ProfileLocked, ProfileManager
 
@@ -108,26 +109,26 @@ def cmd_start(args) -> int:
 
 
 def cmd_resume(args) -> int:
-    browser = _browser(args)
+    session = OwnerBrowserSession(
+        profile_dir=args.profile_dir,
+        allowlist=_load_allowlist(args.allowlist),
+        executable_path=args.executable or DEFAULT_EXECUTABLE,
+    )
     try:
-        browser.launch()
+        cookie = session.resume(args.app_url, session_cookie_names=args.session_cookie)
+        if cookie is None:
+            print("[resume] Owner login handover required.")
+            return 4
+        print("[resume] Protected endpoint and persistent session verified.")
+        return 0
     except ProfileLocked as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     except Exception as exc:
-        print(f"ERROR: could not launch Chromium: {exc}", file=sys.stderr)
+        print(f"ERROR: could not resume Chromium: {exc}", file=sys.stderr)
         return 1
-    try:
-        if args.app_url:
-            browser.goto(args.app_url)
-            print(f"[resume] url={browser.current_url()} title={browser.title()!r}")
-            cookie = browser.has_session_cookie(args.session_cookie or [])
-            print(f"[resume] session cookie present: {cookie!r}")
-            return 0 if cookie else 4
-        print(f"[resume] launched, url={browser.current_url()}")
-        return 0
     finally:
-        browser.stop()
+        session.stop()
 
 
 def cmd_logout(args) -> int:
@@ -198,8 +199,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     r = sub.add_parser("resume", help="relaunch and check the saved session")
     _add_common(r)
-    r.add_argument("--app-url", default=None)
-    r.add_argument("--session-cookie", action="append", default=[])
+    r.add_argument("--app-url", required=True, help="authentication-required endpoint")
+    r.add_argument("--session-cookie", action="append", required=True)
     r.set_defaults(func=cmd_resume)
 
     lo = sub.add_parser("logout", help="clear cookies/storage, close")

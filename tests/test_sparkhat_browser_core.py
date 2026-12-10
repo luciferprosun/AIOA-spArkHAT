@@ -127,22 +127,24 @@ class AgentReadyTests(_NonRootSession):
             session.require_agent_ready()
         with self.assertRaisesRegex(RuntimeError, OWNER_CONSENT_REQUIRED):
             session.goto("http://127.0.0.1/app")
+        write_owner_consent(self.profile_dir, login_url="http://127.0.0.1/login")
+        self.assertFalse(session.agent_ready())
 
     def test_explicit_consent_plus_active_state_grants_readiness(self):
         session = self._activate_profile()
-        write_owner_consent(self.profile_dir, login_url="http://127.0.0.1/login")
+        session._consent = write_owner_consent(self.profile_dir, login_url="http://127.0.0.1/login")
         self.assertTrue(session.agent_ready())
 
     def test_stop_request_revokes_readiness(self):
         session = self._activate_profile()
-        write_owner_consent(self.profile_dir, login_url="http://127.0.0.1/login")
+        session._consent = write_owner_consent(self.profile_dir, login_url="http://127.0.0.1/login")
         self.assertTrue(session.agent_ready())
         session._browser.profile.request_stop()
         self.assertFalse(session.agent_ready())
 
     def test_stop_removes_the_consent_record(self):
         session = self._activate_profile()
-        write_owner_consent(self.profile_dir, login_url="http://127.0.0.1/login")
+        session._consent = write_owner_consent(self.profile_dir, login_url="http://127.0.0.1/login")
         session.stop()
         self.assertIsNone(read_owner_consent(self.profile_dir))
         self.assertFalse(session.agent_ready())
@@ -151,6 +153,8 @@ class AgentReadyTests(_NonRootSession):
 class _StubBrowser:
     """Minimal stand-in for SparkhatBrowser: only the profile and
     the running-state the adapter consults. No Playwright."""
+
+    is_running = True
 
     def __init__(self, profile_dir):
         self.profile = ProfileManager(profile_dir)

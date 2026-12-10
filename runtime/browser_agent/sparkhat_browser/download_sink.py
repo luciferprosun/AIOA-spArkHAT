@@ -152,9 +152,13 @@ class DownloadSink:
     def diagnostics(self) -> tuple[str, ...]:
         return tuple(self._diagnostics.copy())
 
-    def capture(self, name: str, stream: BinaryIO) -> DownloadReceipt:
+    def capture(self, name: str, stream: BinaryIO, *, allowed: Callable[[], bool] | None = None) -> DownloadReceipt:
         """Read a streaming source in bounded chunks (at most cap + one byte)."""
-        return self._capture(name, stream)
+        return self._capture(name, stream, allowed=allowed)
+
+    @property
+    def max_bytes(self) -> int:
+        return self._max_bytes
 
     def _capture(self, name, stream, *, verify_source=None, allowed=None) -> DownloadReceipt:
         suffix = _safe_suffix(name)
@@ -187,9 +191,7 @@ class DownloadSink:
                         raise DownloadRejected("DOWNLOAD_STAGE_CHANGED")
                     mime = _verified_mime(contents, suffix)
                     receipt = DownloadReceipt(name, digest.hexdigest(), size, mime)
-                    if allowed is not None and not allowed():
-                        raise DownloadRejected("DOWNLOAD_SCOPE")
-                    self._retain(directory, staged, receipt)
+                    self._retain(directory, staged, receipt, allowed)
                     self._retained += 1
                     return receipt
         except DownloadRejected:
@@ -203,7 +205,7 @@ class DownloadSink:
         finally:
             self._lock.release()
 
-    def _retain(self, directory: int, staged: BinaryIO, receipt: DownloadReceipt) -> None:
+    def _retain(self, directory: int, staged: BinaryIO, receipt: DownloadReceipt, allowed) -> None:
         name = receipt.name
         receipt_name = f".{name}.receipt.json"
         receipt_bytes = json.dumps(asdict(receipt), sort_keys=True).encode("ascii") + b"\n"
@@ -214,6 +216,8 @@ class DownloadSink:
                 item.flush()
                 os.fsync(item.fileno())
             self._check_destination(directory)
+            if allowed is not None and not allowed():
+                raise DownloadRejected("DOWNLOAD_SCOPE")
             _publish(record, directory, receipt_name)
             try:
                 record_stamp = stamp(os.fstat(record.fileno()))
@@ -223,6 +227,8 @@ class DownloadSink:
                 self._check_destination(directory)
                 self._check_receipt(record, record_stamp, directory, receipt_name, receipt_bytes)
                 os.fsync(directory)
+                if allowed is not None and not allowed():
+                    raise DownloadRejected("DOWNLOAD_SCOPE")
             except BaseException:
                 # A failed rollback of the data must never remove its receipt.
                 _unpublish(staged, directory, name)

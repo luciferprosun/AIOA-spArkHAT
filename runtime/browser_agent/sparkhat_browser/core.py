@@ -60,6 +60,7 @@ __all__ = [
 OWNER_CONSENT_REQUIRED = "OWNER_CONSENT_REQUIRED"
 OWNER_BROWSER_ROOT_REQUIRED = "OWNER_BROWSER_ROOT_REQUIRED"
 OWNER_ALLOWLIST_REQUIRED = "OWNER_ALLOWLIST_REQUIRED"
+OWNER_TOOL_BINDING_UNVERIFIED = "OWNER_TOOL_BINDING_UNVERIFIED"
 
 DEFAULT_PROFILE_DIR = Path.home() / ".local" / "state" / "aioa-browser-profile"
 CONSENT_FILENAME = "owner_consent.json"
@@ -98,7 +99,7 @@ def write_owner_consent(profile_dir: str | Path, *, login_url: str) -> dict:
         "login_url": login_url,
         "started_at": time.time(),
     }
-    Path(profile_dir).mkdir(parents=True, exist_ok=True)
+    Path(profile_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
     Path(profile_dir, CONSENT_FILENAME).write_text(
         json.dumps(record, indent=2), encoding="utf-8")
     return record
@@ -154,12 +155,17 @@ class OwnerBrowserSession:
         self._download_sink = download_sink
         self._browser = None
         self._handover_pending = False
+        self._consent = None
+        self._resumed_auth = None
 
     # -- browser construction (Playwright needed only here) --------
     def _new_browser(self, *, owner_handover: bool = False):
+        if self._browser is not None:
+            raise RuntimeError("OWNER_BROWSER_ALREADY_RUNNING")
         flags = chromium_flags(self.egress, self.allowlist)
         require_qualified_launch(self.allowlist, exact_urls=isinstance(self.allowlist, SessionURLs),
-                                 download_capture=self._download_sink is not None)
+                                 download_capture=self._download_sink is not None,
+                                 proxy_configured=self.egress.proxy_url is not None)
         from .browser import SparkhatBrowser
 
         return SparkhatBrowser(
@@ -179,12 +185,21 @@ class OwnerBrowserSession:
         profile reports ``agent_active``, the browser is running,
         and no STOP was requested. A session cookie, a matching
         URL or a DONE file alone never satisfies this."""
-        if self._handover_pending or self._browser is None or self._browser.profile.stop_requested():
+        browser = self._browser
+        if (self._handover_pending or browser is None or not browser.is_running
+                or browser.profile.stop_requested()):
             return False
-        if read_owner_consent(self.profile_dir) is None:
+        if self._consent is None or read_owner_consent(self.profile_dir) != self._consent:
             return False
-        status = self._browser.profile.read_status()
-        return type(status) is dict and status.get("state") == "agent_active"
+        status = browser.profile.read_status()
+        if type(status) is not dict or status.get("state") != "agent_active":
+            return False
+        if self._resumed_auth is not None:
+            url, cookie = self._resumed_auth
+            if browser.persistent_session_cookie(url, (cookie,)) is None:
+                self.stop()
+                return False
+        return not browser.profile.stop_requested()
 
     def require_agent_ready(self) -> None:
         if not self.agent_ready():
@@ -213,7 +228,7 @@ class OwnerBrowserSession:
         self._browser = browser
         self._handover_pending = True
         try:
-            write_owner_consent(self.profile_dir, login_url=login_url)
+            self._consent = write_owner_consent(self.profile_dir, login_url=login_url)
             start_owner_login(browser, login_url)
             result = wait_for_owner_login(
                 browser,
@@ -221,8 +236,10 @@ class OwnerBrowserSession:
                 session_cookie_names=session_cookie_names or [],
                 timeout_s=timeout_s,
             )
-            if not result.ok:
+            if not result.ok or browser.profile.stop_requested():
                 self.stop()
+                if result.ok:
+                    result.ok, result.method = False, "stopped"
             return result
         except BaseException:
             self.stop()
@@ -232,21 +249,28 @@ class OwnerBrowserSession:
 
     def resume(self, app_url: str, *, session_cookie_names: list[str] | None = None):
         """Explicit owner act: relaunch headless with the saved
-        profile and check the session is still alive. The consent
-        is the owner's resume command; the cookie only confirms
-        session state. Returns the session cookie name found, or
-        None (and stops) when the session did not survive."""
+        profile and visit a site-configured, authentication-required
+        endpoint. Requires a direct successful response and a scoped,
+        unexpired persistent cookie. Returns the cookie name, or
+        None when a new owner handover is required."""
         self.allowlist.check(app_url)
         browser = self._new_browser()
         browser.launch()
         self._browser = browser
         self._handover_pending = True
         try:
-            write_owner_consent(self.profile_dir, login_url=app_url)
-            browser.goto(app_url)
-            cookie = browser.has_session_cookie(session_cookie_names or [])
+            names = tuple(session_cookie_names or ())
+            cookie = browser.persistent_session_cookie(app_url, names) if names else None
+            if cookie is not None:
+                response = browser.goto(app_url, timeout=5000)
+                if (not browser.authenticated_navigation(app_url, response)
+                        or browser.persistent_session_cookie(app_url, (cookie,)) is None):
+                    cookie = None
             if cookie is None:
                 self.stop()
+            else:
+                self._resumed_auth = app_url, cookie
+                self._consent = write_owner_consent(self.profile_dir, login_url=app_url)
             return cookie
         except BaseException:
             self.stop()
@@ -257,7 +281,11 @@ class OwnerBrowserSession:
     # -- guarded agent actions (post-login only) --------------------
     def goto(self, url: str, **kwargs) -> None:
         self.require_agent_ready()
-        self._browser.goto(url, **kwargs)
+        response = self._browser.goto(url, **kwargs)
+        if (self._resumed_auth is not None and url == self._resumed_auth[0]
+                and not self._browser.authenticated_navigation(url, response)):
+            self.stop()
+            raise RuntimeError(OWNER_CONSENT_REQUIRED)
 
     def click(self, selector: str, timeout: float = 5000) -> None:
         self.require_agent_ready()
@@ -290,12 +318,20 @@ class OwnerBrowserSession:
     def stop(self) -> None:
         """STOP: close the browser, kill leftover Chromium on this
         profile, release the lock, remove the consent record."""
-        try:
-            if self._browser is not None:
-                self._browser.stop()
-        finally:
-            self._browser = None
-            _clear_owner_consent(self.profile_dir)
+        browser = self._browser
+        if browser is not None:
+            try:
+                self._revoke_consent()
+            finally:
+                try:
+                    browser.stop()
+                finally:
+                    self._browser = None
+
+    def _revoke_consent(self) -> None:
+        self._consent = None
+        self._resumed_auth = None
+        _clear_owner_consent(self.profile_dir)
 
     def request_stop(self) -> None:
         """Ask a running session to stop at the next poll."""

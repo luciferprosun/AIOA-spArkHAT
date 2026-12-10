@@ -19,13 +19,13 @@ Security notes (read before integrating)
   helper in this module. ``type_text`` / ``click`` are for
   post-login application pages only; the handover module owns the
   owner-login phase.
-* Session persistence comes from Playwright's persistent context:
-  cookies / localStorage live in the profile directory and survive
-  a browser restart with the same profile dir.
+* Chromium manages site state in its persistent context. Only an
+  unexpired, site-issued persistent cookie can support Core resume.
 """
 from __future__ import annotations
 
 import re
+import time
 from collections import deque
 from pathlib import Path
 from typing import Callable
@@ -56,6 +56,7 @@ DEFAULT_EXECUTABLE: str | None = None
 CHROMIUM_ARGS = [
     "--disable-dev-shm-usage",
     "--disable-gpu",
+    "--disable-quic",
     "--no-first-run",
     "--no-default-browser-check",
 ]
@@ -96,9 +97,11 @@ class SparkhatBrowser:
         # egress.py. Anything that would disable the sandbox is
         # rejected here, never passed through.
         for arg in extra_chromium_args or []:
-            if arg in ("--no-sandbox", "--disable-setuid-sandbox", "--disable-sandbox"):
+            if arg.split("=", 1)[0] in ("--no-sandbox", "--disable-setuid-sandbox", "--disable-sandbox"):
                 raise ValueError(f"sandbox-disabling Chromium arg refused: {arg!r}")
-        self.extra_chromium_args = list(extra_chromium_args or [])
+            if arg not in CHROMIUM_ARGS and not arg.startswith(("--proxy-server=", "--proxy-bypass-list=")):
+                raise ValueError("OWNER_BROWSER_CHROMIUM_ARG_UNSUPPORTED")
+        self.extra_chromium_args = tuple(extra_chromium_args or ())
         self.blocked_requests: deque[str] = deque(maxlen=32)
         self._playwright: Playwright | None = None
         self._context: BrowserContext | None = None
@@ -109,8 +112,9 @@ class SparkhatBrowser:
         """Launch a persistent context. Raises ProfileLocked if the
         profile is already in use. Returns the first page."""
         require_qualified_launch(self.allowlist, exact_urls=isinstance(self.allowlist, SessionURLs),
-                                 download_capture=self._download_sink is not None)
-        if self.is_running:
+                                 download_capture=self._download_sink is not None,
+                                 proxy_configured=any(arg.startswith("--proxy-") for arg in self.extra_chromium_args))
+        if self._context is not None:
             raise RuntimeError("OWNER_BROWSER_ALREADY_RUNNING")
         if start_url:
             self.allowlist.check(start_url)
@@ -122,7 +126,7 @@ class SparkhatBrowser:
             launch_kwargs: dict = {
                 "user_data_dir": str(self.profile.profile_dir),
                 "headless": self.headless,
-                "args": CHROMIUM_ARGS + self.extra_chromium_args,
+                "args": [*CHROMIUM_ARGS, *self.extra_chromium_args],
                 "accept_downloads": self._download_sink is not None,
                 "service_workers": "block",
                 # Opt back INTO the sandbox: Playwright disables it
@@ -202,16 +206,17 @@ class SparkhatBrowser:
 
     @property
     def is_running(self) -> bool:
-        return self._context is not None
+        return self._page is not None and not self._page.is_closed()
 
     # -- navigation / agent actions (post-login only) -----------------
-    def goto(self, url: str, **kwargs) -> None:
+    def goto(self, url: str, **kwargs):
         """Navigation guard: blocked URLs raise before any request."""
         self.allowlist.check(url)
         if self.profile.stop_requested():
             raise BlockedUrl("OWNER_BROWSER_STOPPED")
-        self.page.goto(url, **kwargs)
+        response = self.page.goto(url, **kwargs)
         self.profile.write_status("agent_active", url=self.page.url)
+        return response
 
     def current_url(self) -> str:
         return self.page.url
@@ -255,6 +260,20 @@ class SparkhatBrowser:
             if name in present:
                 return name
         return None
+
+    def persistent_session_cookie(self, url: str, names: tuple[str, ...]) -> str | None:
+        """Check only names and expiry of cookies applicable to this URL."""
+        now = time.time()
+        present = {cookie["name"] for cookie in self.context.cookies([url])
+                   if cookie["expires"] > now}
+        return next((name for name in names if name in present), None)
+
+    def authenticated_navigation(self, url: str, response) -> bool:
+        """A protected endpoint must answer directly and admit the request."""
+        return (response is not None and 200 <= response.status < 300
+                and response.request.redirected_from is None
+                and response.url == self.current_url() == url
+                and not self.profile.stop_requested())
 
     def logout(self) -> None:
         """Clear cookies + storage for the whole profile, then

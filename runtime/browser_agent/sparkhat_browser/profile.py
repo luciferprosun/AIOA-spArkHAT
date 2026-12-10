@@ -51,7 +51,7 @@ class LockInfo:
 class ProfileManager:
     def __init__(self, profile_dir: str | Path):
         self.profile_dir = Path(profile_dir).expanduser()
-        self.profile_dir.mkdir(parents=True, exist_ok=True)
+        self.profile_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.lock_path = self.profile_dir / "lock.json"
         self.status_path = self.profile_dir / "status.json"
         self.stop_path = self.profile_dir / "STOP"

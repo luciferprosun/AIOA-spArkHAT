@@ -13,6 +13,9 @@ from providers.exact import ExactCallError
 from runtime.browser_agent import agent_preview_worker as lab, public_navigation
 from runtime.browser_agent.chrome_read_adapter import BrowserReadError
 from runtime.browser_agent.chrome_process_read import agent_preview_blocker, read_agent_preview, run_agent_lab
+from runtime.browser_agent.sparkhat_browser.core import OWNER_TOOL_BINDING_UNVERIFIED
+from runtime.browser_agent.sparkhat_browser.egress import DOWNLOAD_STAGING_UNVERIFIED, SYSTEM_EGRESS_UNVERIFIED
+from runtime.browser_agent.sparkhat_browser.owner_tools import TOOL_FIELDS
 from runtime.mcp_bridge import native_read, official_read
 from runtime.mcp_bridge.adapter import admit_commander_result, build_task
 from runtime.mcp_bridge.contracts import TaskResult, TaskState
@@ -70,6 +73,12 @@ def inventory():
                   'arguments': SPECS[BROWSER][1]},
         'browser_public': {'status': 'HELD', 'scope': 'Public HTTPS browser',
                            'reason': 'CHROME_LIVE_BLOCKED_CONTAINMENT'},
+        'owner_browser_session': {
+            'status': 'HELD', 'scope': 'Owner session inspect, navigate, click and download',
+            'selectable': False, 'reason': OWNER_TOOL_BINDING_UNVERIFIED,
+            'operations': list(TOOL_FIELDS),
+            'blockers': [OWNER_TOOL_BINDING_UNVERIFIED, SYSTEM_EGRESS_UNVERIFIED, DOWNLOAD_STAGING_UNVERIFIED],
+        },
         MCP: {'status': 'HELD' if git_blocker else 'AVAILABLE', 'scope': 'Isolated checkout, tracked status',
               'operation': 'git.status', 'transport': 'LOCAL_GIT_READ', 'selectable': git_blocker is None,
               'reason': git_blocker,

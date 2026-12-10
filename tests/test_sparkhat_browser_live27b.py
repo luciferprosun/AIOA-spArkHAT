@@ -198,7 +198,7 @@ def test_download_callback_rejects_before_staging_and_bounds_diagnostics(destina
     assert set(sink.diagnostics) == {"DOWNLOAD_SCOPE", "DOWNLOAD_CANCEL_FAILED", "DOWNLOAD_DELETE_FAILED"}
 
 
-@pytest.mark.parametrize("fault", ["replace", "modify", "symlink", "oversize", "revoke", None])
+@pytest.mark.parametrize("fault", ["replace", "modify", "symlink", "oversize", "revoke", "late_revoke", None])
 def test_download_staging_tampering_and_cleanup(tmp_path, destination, monkeypatch, fault):
     sink = DownloadSink(destination, max_bytes=8)
     path = tmp_path / "staging"
@@ -220,7 +220,7 @@ def test_download_staging_tampering_and_cleanup(tmp_path, destination, monkeypat
         monkeypatch.setattr(download_sink, "stamp", stamp_after_read)
     download = mock_download(path)
     download.delete.side_effect = path.unlink
-    checks = iter((True, fault != "revoke"))
+    checks = iter((True, fault != "revoke", fault != "late_revoke"))
     sink.handle(download, allowed=lambda: next(checks))
     download.delete.assert_called_once()
     assert not path.exists()
@@ -309,6 +309,30 @@ def browser_module(monkeypatch):
 
 def request(url, previous=None):
     return SimpleNamespace(url=url, redirected_from=previous)
+
+
+def test_persistent_session_cookie_and_endpoint_evidence(tmp_path, browser_module):
+    browser = browser_module.SparkhatBrowser(tmp_path / "profile", SCENARIO)
+    browser._page = Mock(url=URL)
+    browser._context = Mock()
+    now = browser_module.time.time()
+    browser.context.cookies.return_value = [
+        {"name": "session_only", "expires": -1},
+        {"name": "expired", "expires": now - 1},
+        {"name": "persistent", "expires": now + 60},
+    ]
+    assert browser.persistent_session_cookie(URL, ("session_only", "expired")) is None
+    assert browser.persistent_session_cookie(URL, ("persistent",)) == "persistent"
+    browser.context.cookies.assert_called_with([URL])
+    assert browser.authenticated_navigation(URL, SimpleNamespace(url=URL, status=200, request=request(URL)))
+    for rejected in (
+        None, SimpleNamespace(url=URL, status=401, request=request(URL)),
+        SimpleNamespace(url=URL, status=200, request=request(URL, request(URL))),
+        SimpleNamespace(url="https://example.test/login", status=200, request=request(URL)),
+    ):
+        assert not browser.authenticated_navigation(URL, rejected)
+    browser.profile.request_stop()
+    assert not browser.authenticated_navigation(URL, SimpleNamespace(url=URL, status=200, request=request(URL)))
 
 
 def test_navigation_subresources_redirect_chain_and_stop(tmp_path, browser_module):
@@ -405,6 +429,18 @@ def test_loopback_download_capture_gate(tmp_path, destination, browser_module):
         browser.launch()
     browser_module.sync_playwright.assert_not_called()
     assert not browser.profile.lock_path.exists()
+
+
+def test_proxy_flags_do_not_admit_even_a_loopback_browser(tmp_path, browser_module):
+    allowlist = Allowlist.from_strings(["127.0.0.1:8080"])
+    browser = browser_module.SparkhatBrowser(tmp_path / "profile", allowlist,
+                                              extra_chromium_args=["--proxy-server=http://127.0.0.1:8888"])
+    with pytest.raises(ValueError, match="SYSTEM_EGRESS_UNVERIFIED"):
+        browser.launch()
+    browser_module.sync_playwright.assert_not_called()
+    for arg in ("--remote-debugging-port=9222", "--no-sandbox=true", "--proxy-pac-url=http://127.0.0.1/example"):
+        with pytest.raises(ValueError):
+            browser_module.SparkhatBrowser(tmp_path / "profile", allowlist, extra_chromium_args=[arg])
 
 
 def test_owner_browser_readiness_exposes_no_operations():

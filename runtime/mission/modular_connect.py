@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from providers.exact import CancellationToken, ExactCallError
 from runtime.browser_agent import public_navigation
+from runtime.browser_agent.sparkhat_browser.core import OWNER_TOOL_BINDING_UNVERIFIED
 from runtime.browser_agent.sparkhat_browser.egress import (
     DOWNLOAD_STAGING_UNVERIFIED, SYSTEM_EGRESS_UNVERIFIED,
 )
@@ -308,7 +309,7 @@ class ConnectRegistry:
                              **({'readiness': {
                                  'system_egress': SYSTEM_EGRESS_UNVERIFIED,
                                  'download_capture': DOWNLOAD_STAGING_UNVERIFIED,
-                                 'agent_actions': 'OWNER_TOOL_BINDING_UNVERIFIED',
+                                 'agent_actions': OWNER_TOOL_BINDING_UNVERIFIED,
                              }} if service is Service.BROWSER else {}),
                              **({'enrollment': enrollment.view() if enrollment else None} if account else {})})
         return {'services': services}

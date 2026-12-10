@@ -29,6 +29,7 @@ def _uint(*values, minimum=0):
 
 class OperationClass(str, Enum):
     GITHUB_COLLABORATION = 'GITHUB_COLLABORATION_WRITE_V1'
+    BROWSER_TOOL_FIXTURE = 'SPARK_BROWSER_TOOL_FIXTURE_V1'
 
 
 @dataclass(frozen=True, slots=True)

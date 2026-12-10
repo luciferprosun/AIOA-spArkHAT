@@ -248,6 +248,8 @@ SOURCE_FILES += ('runtime/browser_agent/sparkhat_browser/__init__.py',
                  'runtime/browser_agent/sparkhat_browser/core.py',
                  'runtime/browser_agent/sparkhat_browser/_private_fs.py',
                  'runtime/browser_agent/sparkhat_browser/download_sink.py',
+                 'runtime/browser_agent/sparkhat_browser/download_stream.py',
+                 'runtime/browser_agent/sparkhat_browser/owner_tools.py',
                  'runtime/browser_agent/sparkhat_browser/session_urls.py')
 
 def sealed_source_path(relative, *, root=None):
