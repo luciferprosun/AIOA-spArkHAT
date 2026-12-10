@@ -1,0 +1,277 @@
+"""Bounded retention of untrusted artifacts from an explicitly enrolled source."""
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import os
+import re
+import stat
+import threading
+from collections import deque
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import BinaryIO, Callable
+
+from ._private_fs import absolute_path, open_directory, read_file, stamp
+
+DEFAULT_MAX_BYTES = 10 * 1024 * 1024
+MAX_FILES = 16
+_READ_SIZE = 64 * 1024
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}")
+_MIME = {
+    ".pdf": "application/pdf", ".txt": "text/plain", ".csv": "text/csv",
+    ".json": "application/json", ".html": "text/html", ".htm": "text/html",
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+}
+_HTML = re.compile(r"(?is)^(?:<!doctype\s+html\s*>|<(?:html|head|body)(?:\s|>))")
+_NON_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+class DownloadRejected(ValueError):
+    """Bounded diagnostic suitable for the owner, with no URL or filename."""
+
+
+@dataclass(frozen=True)
+class DownloadReceipt:
+    name: str
+    sha256: str
+    size: int
+    mime: str
+
+
+def _safe_suffix(name: str) -> str:
+    if (type(name) is not str or not _NAME.fullmatch(name) or ".." in name
+            or name.split(".", 1)[0].upper() in {
+                "CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(10)),
+                *(f"LPT{i}" for i in range(10)),
+            }):
+        raise DownloadRejected("DOWNLOAD_NAME")
+    suffix = Path(name).suffix.lower()
+    if suffix not in _MIME:
+        raise DownloadRejected("DOWNLOAD_TYPE")
+    return suffix
+
+
+def _valid_json_constant(_):
+    raise ValueError("nonfinite JSON value")
+
+
+def _verified_mime(data: bytes, suffix: str) -> str:
+    # Exclude ZIP trailers too, including a ZIP appended to a supported artifact.
+    if b"PK\x05\x06" in data[-65557:] or data.startswith((b"MZ", b"#!")):
+        raise DownloadRejected("DOWNLOAD_TYPE")
+    if suffix == ".pdf":
+        valid = re.match(rb"%PDF-(?:1\.[0-7]|2\.0)[\r\n]", data) and data.rstrip().endswith(b"%%EOF")
+    elif suffix == ".png":
+        valid = (data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
+                 and data.endswith(b"\x00\x00\x00\x00IEND\xaeB\x60\x82"))
+    elif suffix in (".jpg", ".jpeg"):
+        valid = data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9")
+    else:
+        text = data.decode("utf-8-sig")
+        stripped = text.lstrip()
+        if not stripped or _NON_TEXT.search(text) or stripped.startswith("#!"):
+            raise DownloadRejected("DOWNLOAD_TYPE")
+        if suffix in (".html", ".htm"):
+            valid = bool(_HTML.match(stripped))
+        elif suffix == ".json":
+            json.loads(text, parse_constant=_valid_json_constant)
+            valid = True
+        elif suffix == ".csv":
+            rows = csv.reader(io.StringIO(text, newline=""), strict=True)
+            width = len(next(rows, ()))
+            valid = width > 1 and all(len(row) == width for row in rows)
+        else:
+            valid = not stripped.startswith("<")
+    if not valid:
+        raise DownloadRejected("DOWNLOAD_TYPE")
+    return _MIME[suffix]
+
+
+def _anonymous_file(directory: int):
+    fd = os.open(".", os.O_TMPFILE | os.O_RDWR | os.O_CLOEXEC, 0o600, dir_fd=directory)
+    return os.fdopen(fd, "w+b")
+
+
+def _publish(source: BinaryIO, directory: int, name: str) -> None:
+    # dst_dir_fd selects linkat, which follows the procfs reference to this open inode.
+    os.link(f"/proc/self/fd/{source.fileno()}", name, dst_dir_fd=directory, follow_symlinks=True)
+
+
+def _same_inode(source: BinaryIO, directory: int, name: str) -> bool:
+    info = os.fstat(source.fileno())
+    try:
+        named = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return (info.st_dev, info.st_ino) == (named.st_dev, named.st_ino)
+
+
+def _unpublish(source: BinaryIO, directory: int, name: str) -> None:
+    if _same_inode(source, directory, name):
+        os.unlink(name, dir_fd=directory)
+
+
+class DownloadSink:
+    """One owner enrollment with a fixed destination and per-file/session bounds.
+
+    The destination must already be owned by this UID and mode 0700. This
+    object accepts bytes; it grants no browser, network or filesystem authority.
+    """
+
+    def __init__(self, destination: str | Path, *, max_bytes: int = DEFAULT_MAX_BYTES):
+        if type(max_bytes) is not int or not 1 <= max_bytes <= DEFAULT_MAX_BYTES:
+            raise ValueError("DOWNLOAD_LIMIT")
+        self._max_bytes = max_bytes
+        self._lock = threading.Lock()
+        self._retained = 0
+        self._diagnostics: deque[str] = deque(maxlen=32)
+        try:
+            self._destination = absolute_path(destination)
+            with open_directory(self._destination) as directory:
+                self._identity = self._private_identity(directory)
+        except (OSError, ValueError):
+            raise DownloadRejected("DOWNLOAD_DESTINATION") from None
+
+    @staticmethod
+    def _private_identity(directory: int) -> tuple[int, int]:
+        info = os.fstat(directory)
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise DownloadRejected("DOWNLOAD_DESTINATION")
+        return info.st_dev, info.st_ino
+
+    def _check_destination(self, directory: int) -> None:
+        with open_directory(self._destination) as current:
+            if (self._private_identity(directory) != self._identity
+                    or self._private_identity(current) != self._identity):
+                raise DownloadRejected("DOWNLOAD_DESTINATION")
+
+    @property
+    def diagnostics(self) -> tuple[str, ...]:
+        return tuple(self._diagnostics.copy())
+
+    def capture(self, name: str, stream: BinaryIO) -> DownloadReceipt:
+        """Read a streaming source in bounded chunks (at most cap + one byte)."""
+        return self._capture(name, stream)
+
+    def _capture(self, name, stream, *, verify_source=None, allowed=None) -> DownloadReceipt:
+        suffix = _safe_suffix(name)
+        if not self._lock.acquire(blocking=False):
+            raise DownloadRejected("DOWNLOAD_BUSY")
+        try:
+            if self._retained >= MAX_FILES:
+                raise DownloadRejected("DOWNLOAD_QUOTA")
+            with open_directory(self._destination) as directory:
+                self._check_destination(directory)
+                with _anonymous_file(directory) as staged:
+                    digest = hashlib.sha256()
+                    size = 0
+                    while True:
+                        chunk = stream.read(min(_READ_SIZE, self._max_bytes + 1 - size))
+                        if not isinstance(chunk, bytes):
+                            raise DownloadRejected("DOWNLOAD_SOURCE")
+                        if not chunk:
+                            break
+                        size += len(chunk)
+                        if size > self._max_bytes:
+                            raise DownloadRejected("DOWNLOAD_SIZE")
+                        digest.update(chunk)
+                        staged.write(chunk)
+                    if verify_source:
+                        verify_source(size)
+                    staged.seek(0)
+                    contents = staged.read(self._max_bytes)
+                    if len(contents) != size or hashlib.sha256(contents).digest() != digest.digest():
+                        raise DownloadRejected("DOWNLOAD_STAGE_CHANGED")
+                    mime = _verified_mime(contents, suffix)
+                    receipt = DownloadReceipt(name, digest.hexdigest(), size, mime)
+                    if allowed is not None and not allowed():
+                        raise DownloadRejected("DOWNLOAD_SCOPE")
+                    self._retain(directory, staged, receipt)
+                    self._retained += 1
+                    return receipt
+        except DownloadRejected:
+            raise
+        except FileExistsError:
+            raise DownloadRejected("DOWNLOAD_EXISTS") from None
+        except (ValueError, RecursionError, csv.Error):
+            raise DownloadRejected("DOWNLOAD_TYPE") from None
+        except OSError:
+            raise DownloadRejected("DOWNLOAD_IO") from None
+        finally:
+            self._lock.release()
+
+    def _retain(self, directory: int, staged: BinaryIO, receipt: DownloadReceipt) -> None:
+        name = receipt.name
+        receipt_name = f".{name}.receipt.json"
+        receipt_bytes = json.dumps(asdict(receipt), sort_keys=True).encode("ascii") + b"\n"
+        with _anonymous_file(directory) as record:
+            record.write(receipt_bytes)
+            for item in (staged, record):
+                os.fchmod(item.fileno(), 0o600)
+                item.flush()
+                os.fsync(item.fileno())
+            self._check_destination(directory)
+            _publish(record, directory, receipt_name)
+            try:
+                record_stamp = stamp(os.fstat(record.fileno()))
+                os.fsync(directory)
+                self._check_receipt(record, record_stamp, directory, receipt_name, receipt_bytes)
+                _publish(staged, directory, name)
+                self._check_destination(directory)
+                self._check_receipt(record, record_stamp, directory, receipt_name, receipt_bytes)
+                os.fsync(directory)
+            except BaseException:
+                # A failed rollback of the data must never remove its receipt.
+                _unpublish(staged, directory, name)
+                _unpublish(record, directory, receipt_name)
+                os.fsync(directory)
+                raise
+
+    @staticmethod
+    def _check_receipt(record, record_stamp, directory, name, expected):
+        record.seek(0)
+        if (record.read(len(expected) + 1) != expected or not _same_inode(record, directory, name)
+                or stamp(os.fstat(record.fileno())) != record_stamp):
+            raise DownloadRejected("DOWNLOAD_RECEIPT_CHANGED")
+
+    def _capture_file(self, name: str, path: str | Path, allowed) -> DownloadReceipt:
+        path = absolute_path(path)
+        with read_file(path) as (source, parent):
+            before = os.fstat(source.fileno())
+            if not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid() or before.st_nlink != 1:
+                raise DownloadRejected("DOWNLOAD_SOURCE")
+            if before.st_size > self._max_bytes:
+                raise DownloadRejected("DOWNLOAD_SIZE")
+
+            def verify(size):
+                named = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+                if (size != before.st_size or stamp(before) != stamp(os.fstat(source.fileno()))
+                        or stamp(before) != stamp(named)):
+                    raise DownloadRejected("DOWNLOAD_SOURCE_CHANGED")
+
+            return self._capture(name, source, verify_source=verify, allowed=allowed)
+
+    def handle(self, download, *, allowed: Callable[[], bool]) -> None:
+        """Playwright event handler. Its staging is already downstream of the wire."""
+        try:
+            if not allowed():
+                raise DownloadRejected("DOWNLOAD_SCOPE")
+            name = download.suggested_filename
+            _safe_suffix(name)
+            if self._retained >= MAX_FILES:
+                raise DownloadRejected("DOWNLOAD_QUOTA")
+            self._capture_file(name, download.path(), allowed)
+        except Exception as exc:
+            self._diagnostics.append(str(exc) if isinstance(exc, DownloadRejected) else "DOWNLOAD_SOURCE")
+            try:
+                download.cancel()
+            except Exception:
+                self._diagnostics.append("DOWNLOAD_CANCEL_FAILED")
+        finally:
+            try:
+                download.delete()
+            except Exception:
+                self._diagnostics.append("DOWNLOAD_DELETE_FAILED")

@@ -13,6 +13,9 @@ from uuid import uuid4
 
 from providers.exact import CancellationToken, ExactCallError
 from runtime.browser_agent import public_navigation
+from runtime.browser_agent.sparkhat_browser.egress import (
+    DOWNLOAD_STAGING_UNVERIFIED, SYSTEM_EGRESS_UNVERIFIED,
+)
 from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.core_admission import AdmissionError
 from runtime.mcp_bridge.github_collaboration import _positive, _validate_repository
@@ -302,6 +305,11 @@ class ConnectRegistry:
                              'grant': grant.view() if grant and grant.expires > time.monotonic() else None,
                              'readback': connection.result if not account or active else None,
                              'binding_evidence': evidence,
+                             **({'readiness': {
+                                 'system_egress': SYSTEM_EGRESS_UNVERIFIED,
+                                 'download_capture': DOWNLOAD_STAGING_UNVERIFIED,
+                                 'agent_actions': 'OWNER_TOOL_BINDING_UNVERIFIED',
+                             }} if service is Service.BROWSER else {}),
                              **({'enrollment': enrollment.view() if enrollment else None} if account else {})})
         return {'services': services}
 

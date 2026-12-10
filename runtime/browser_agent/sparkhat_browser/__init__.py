@@ -11,8 +11,8 @@ persistent private profile. The agent never types credentials and never
 reads password fields; the owner logs in by hand in a headed window and
 the agent resumes only after the handover detects the login.
 
-This package ``__init__`` imports only the stdlib-only modules
-(``allowlist``, ``profile``) eagerly. ``browser`` and ``handover`` need
+This package imports only stdlib-only modules eagerly.
+``browser`` and ``handover`` need
 Playwright, which is an optional extra (``.[browser]``), so they are
 resolved lazily: importing this package must never fail on a host
 without Playwright.
@@ -20,15 +20,22 @@ without Playwright.
 from __future__ import annotations
 
 from .allowlist import Allowlist, BlockedUrl
+from .download_sink import DownloadReceipt, DownloadRejected, DownloadSink
 from .profile import ProfileLocked, ProfileManager
+from .session_urls import SessionURLs, load_session_urls
 
 __all__ = [
     "Allowlist",
     "BlockedUrl",
+    "DownloadReceipt",
+    "DownloadRejected",
+    "DownloadSink",
     "LoginResult",
     "ProfileLocked",
     "ProfileManager",
+    "SessionURLs",
     "SparkhatBrowser",
+    "load_session_urls",
     "start_owner_login",
     "wait_for_owner_login",
 ]

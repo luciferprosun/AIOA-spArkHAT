@@ -245,7 +245,10 @@ SOURCE_FILES += ('runtime/browser_agent/sparkhat_browser/__init__.py',
                  'runtime/browser_agent/sparkhat_browser/cli.py',
                  'runtime/browser_agent/sparkhat_browser/__main__.py',
                  'runtime/browser_agent/sparkhat_browser/egress.py',
-                 'runtime/browser_agent/sparkhat_browser/core.py')
+                 'runtime/browser_agent/sparkhat_browser/core.py',
+                 'runtime/browser_agent/sparkhat_browser/_private_fs.py',
+                 'runtime/browser_agent/sparkhat_browser/download_sink.py',
+                 'runtime/browser_agent/sparkhat_browser/session_urls.py')
 
 def sealed_source_path(relative, *, root=None):
     """Fixed source list only; reject links before any source content read."""

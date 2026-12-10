@@ -1,9 +1,4 @@
-# Vendored from MUSE CONSULTATION 01 (aioa-sparkhat-muse-consultation-01,
-# src/sparkhat_browser/browser.py). One additive change for the AIOA
-# integration: SparkhatBrowser accepts ``extra_chromium_args`` (see
-# __init__), used by core.py to wire the owner-operated system egress
-# proxy. Everything else is verbatim. See
-# runtime/browser_agent/sparkhat_browser/__init__.py.
+# Based on MUSE CONSULTATION 01. LIVE-27B changes are SPEC_IMPLEMENTATION.
 """Chromium session: persistent profile + system-enforced allowlist.
 
 Security notes (read before integrating)
@@ -17,15 +12,9 @@ Security notes (read before integrating)
   in a model prompt:
   1. ``goto()`` / ``navigate()`` — a navigation guard that raises
      :class:`BlockedUrl` *before* any request is issued.
-  2. A Playwright route handler installed on the context
-     (``context.route("**/*", ...)``) that aborts every request —
-     navigation, XHR/fetch, images, scripts — whose URL is not
-     allowlisted. This is in-process enforcement inside the
-     browser-automation layer. It is NOT a kernel firewall: a
-     compromised browser process could in principle bypass it.
-     Production hardening must add an OS-level second layer
-     (egress proxy / firewall allowing only the allowlisted hosts).
-     See README.md, "Limitations".
+  2. A context-wide route handler checks navigation and subresources
+     intercepted by Playwright. Redirect coverage and mandatory network
+     enforcement require a qualified system egress layer (egress.py).
 * The agent NEVER types credentials. There is no password-typing
   helper in this module. ``type_text`` / ``click`` are for
   post-login application pages only; the handover module owns the
@@ -36,16 +25,18 @@ Security notes (read before integrating)
 """
 from __future__ import annotations
 
-import os
 import re
-import time
+from collections import deque
 from pathlib import Path
 from typing import Callable
 
 from playwright.sync_api import BrowserContext, Page, Playwright, sync_playwright
 
 from .allowlist import Allowlist, BlockedUrl
-from .profile import ProfileLocked, ProfileManager
+from .download_sink import DownloadSink
+from .egress import require_qualified_launch
+from .profile import ProfileManager
+from .session_urls import SessionURLs
 
 __all__ = ["SparkhatBrowser", "BlockedUrl"]
 
@@ -82,17 +73,24 @@ class SparkhatBrowser:
     def __init__(
         self,
         profile_dir: str | Path,
-        allowlist: Allowlist,
+        allowlist: Allowlist | SessionURLs,
         executable_path: str | None = DEFAULT_EXECUTABLE,
         headless: bool = True,
         on_blocked: Callable[[str], None] | None = None,
         extra_chromium_args: list[str] | None = None,
+        *,
+        download_sink: DownloadSink | None = None,
+        download_ready: Callable[[], bool] | None = None,
     ):
         self.profile = ProfileManager(profile_dir)
-        self.allowlist = allowlist
+        self.allowlist = (
+            Allowlist(list(allowlist.entries)) if isinstance(allowlist, Allowlist) else allowlist
+        )
         self.executable_path = executable_path
         self.headless = headless
         self.on_blocked = on_blocked
+        self._download_sink = download_sink
+        self._download_ready = download_ready
         # AIOA integration: extra Chromium flags supplied by the Core
         # adapter (core.py), e.g. the owner-operated egress proxy from
         # egress.py. Anything that would disable the sandbox is
@@ -101,7 +99,7 @@ class SparkhatBrowser:
             if arg in ("--no-sandbox", "--disable-setuid-sandbox", "--disable-sandbox"):
                 raise ValueError(f"sandbox-disabling Chromium arg refused: {arg!r}")
         self.extra_chromium_args = list(extra_chromium_args or [])
-        self.blocked_requests: list[str] = []
+        self.blocked_requests: deque[str] = deque(maxlen=32)
         self._playwright: Playwright | None = None
         self._context: BrowserContext | None = None
         self._page: Page | None = None
@@ -110,16 +108,23 @@ class SparkhatBrowser:
     def launch(self, start_url: str | None = None) -> Page:
         """Launch a persistent context. Raises ProfileLocked if the
         profile is already in use. Returns the first page."""
+        require_qualified_launch(self.allowlist, exact_urls=isinstance(self.allowlist, SessionURLs),
+                                 download_capture=self._download_sink is not None)
+        if self.is_running:
+            raise RuntimeError("OWNER_BROWSER_ALREADY_RUNNING")
+        if start_url:
+            self.allowlist.check(start_url)
         self.profile.acquire_lock()
-        self.profile.clear_stop()
-        self.profile.clear_done()
         try:
+            self.profile.clear_stop()
+            self.profile.clear_done()
             self._playwright = sync_playwright().start()
             launch_kwargs: dict = {
                 "user_data_dir": str(self.profile.profile_dir),
                 "headless": self.headless,
                 "args": CHROMIUM_ARGS + self.extra_chromium_args,
-                "accept_downloads": False,
+                "accept_downloads": self._download_sink is not None,
+                "service_workers": "block",
                 # Opt back INTO the sandbox: Playwright disables it
                 # by default (adds --no-sandbox itself).
                 "chromium_sandbox": CHROMIUM_SANDBOX,
@@ -127,32 +132,58 @@ class SparkhatBrowser:
             if self.executable_path:
                 launch_kwargs["executable_path"] = self.executable_path
             self._context = self._playwright.chromium.launch_persistent_context(**launch_kwargs)
-        except Exception:
-            self.profile.release_lock()
-            if self._playwright is not None:
-                try:
-                    self._playwright.stop()
-                except Exception:
-                    pass
+            self._context.route("**/*", self._route_handler)
+            self._context.route_web_socket("**/*", lambda socket: socket.close(code=1008))
+            if self._download_sink is not None:
+                self._context.on("page", self._watch_downloads)
+                for page in self._context.pages:
+                    self._watch_downloads(page)
+            self.profile.write_status("agent_active")
+            pages = self._context.pages
+            self._page = pages[0] if pages else self._context.new_page()
+            if start_url:
+                self.goto(start_url)
+            return self._page
+        except BaseException:
+            try:
+                self.stop()
+            except Exception:
+                # Preserve the launch error; stop releases the profile lock.
+                pass
             raise
-        # Route handler: enforce the allowlist on EVERY request.
-        self._context.route("**/*", self._route_handler)
-        self.profile.write_status("agent_active")
-        pages = self._context.pages
-        self._page = pages[0] if pages else self._context.new_page()
-        if start_url:
-            self.goto(start_url)
-        return self._page
+
+    def _watch_downloads(self, page: Page) -> None:
+        page.on("download", self._handle_download)
+
+    def _handle_download(self, download) -> None:
+        def allowed():
+            return (self._download_ready is not None and self._download_ready()
+                    and not self.profile.stop_requested() and self.allowlist.is_allowed(download.url))
+
+        self._download_sink.handle(download, allowed=allowed)
+
+    def _request_allowed(self, request) -> bool:
+        if self.profile.stop_requested():
+            return False
+        # Inspect redirect ancestors when Playwright delivers them. A redirect
+        # hop that Playwright does not intercept must be fenced at system egress.
+        for _ in range(16):
+            if not self.allowlist.is_allowed(request.url):
+                return False
+            request = request.redirected_from
+            if request is None:
+                return True
+        return False
 
     def _route_handler(self, route, request) -> None:  # type: ignore[no-untyped-def]
         url = request.url
-        if self.allowlist.is_allowed(url):
+        if self._request_allowed(request):
             route.continue_()
         else:
-            self.blocked_requests.append(url)
+            self.blocked_requests.append(url[:2048] if isinstance(self.allowlist, Allowlist) else "SESSION_URL_BLOCKED")
             if self.on_blocked:
                 try:
-                    self.on_blocked(url)
+                    self.on_blocked(self.blocked_requests[-1])
                 except Exception:
                     pass
             route.abort()
@@ -177,6 +208,8 @@ class SparkhatBrowser:
     def goto(self, url: str, **kwargs) -> None:
         """Navigation guard: blocked URLs raise before any request."""
         self.allowlist.check(url)
+        if self.profile.stop_requested():
+            raise BlockedUrl("OWNER_BROWSER_STOPPED")
         self.page.goto(url, **kwargs)
         self.profile.write_status("agent_active", url=self.page.url)
 
@@ -258,9 +291,11 @@ class SparkhatBrowser:
         finally:
             self._playwright = None
         # Belt and braces: kill any stragglers bound to the profile.
-        self.profile.kill_chromium(timeout=5.0)
-        self.profile.write_status("stopped")
-        self.profile.release_lock()
+        try:
+            self.profile.kill_chromium(timeout=5.0)
+            self.profile.write_status("stopped")
+        finally:
+            self.profile.release_lock()
 
     def __enter__(self) -> "SparkhatBrowser":
         return self

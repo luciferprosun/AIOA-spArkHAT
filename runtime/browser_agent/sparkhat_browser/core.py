@@ -39,8 +39,10 @@ import time
 from pathlib import Path
 
 from .allowlist import Allowlist
-from .egress import EgressConfig, chromium_flags
+from .download_sink import DownloadSink
+from .egress import EgressConfig, chromium_flags, require_qualified_launch
 from .profile import ProfileManager
+from .session_urls import SessionURLs, load_session_urls
 
 __all__ = [
     "CONSENT_FILENAME",
@@ -139,25 +141,35 @@ class OwnerBrowserSession:
         executable_path: str | None = None,
         headless: bool = True,
         egress: EgressConfig | None = None,
+        session_urls_path: str | Path | None = None,
+        download_sink: DownloadSink | None = None,
     ):
         require_non_root()
         self.profile_dir = Path(profile_dir)
-        self.allowlist = allowlist
+        self.allowlist = (load_session_urls(session_urls_path, allowlist)
+                          if session_urls_path is not None else Allowlist(list(allowlist.entries)))
         self.executable_path = executable_path
         self.headless = headless
         self.egress = egress or EgressConfig()
+        self._download_sink = download_sink
         self._browser = None
+        self._handover_pending = False
 
     # -- browser construction (Playwright needed only here) --------
-    def _new_browser(self):
+    def _new_browser(self, *, owner_handover: bool = False):
+        flags = chromium_flags(self.egress, self.allowlist)
+        require_qualified_launch(self.allowlist, exact_urls=isinstance(self.allowlist, SessionURLs),
+                                 download_capture=self._download_sink is not None)
         from .browser import SparkhatBrowser
 
         return SparkhatBrowser(
             profile_dir=self.profile_dir,
             allowlist=self.allowlist,
             executable_path=self.executable_path,
-            headless=self.headless,
-            extra_chromium_args=chromium_flags(self.egress, self.allowlist),
+            headless=False if owner_handover else self.headless,
+            extra_chromium_args=flags,
+            download_sink=self._download_sink,
+            download_ready=self.agent_ready,
         )
 
     # -- consent ----------------------------------------------------
@@ -167,7 +179,7 @@ class OwnerBrowserSession:
         profile reports ``agent_active``, the browser is running,
         and no STOP was requested. A session cookie, a matching
         URL or a DONE file alone never satisfies this."""
-        if self._browser is None or self._browser.profile.stop_requested():
+        if self._handover_pending or self._browser is None or self._browser.profile.stop_requested():
             return False
         if read_owner_consent(self.profile_dir) is None:
             return False
@@ -193,12 +205,13 @@ class OwnerBrowserSession:
         record is written before the handover; if the login is not
         detected, the session stops and the record is removed, so
         a failed handover never authorises later agent work."""
+        self.allowlist.check(login_url)
+        browser = self._new_browser(owner_handover=True)
         from .handover import start_owner_login, wait_for_owner_login
 
-        self.allowlist.check(login_url)
-        browser = self._new_browser()
         browser.launch()
         self._browser = browser
+        self._handover_pending = True
         try:
             write_owner_consent(self.profile_dir, login_url=login_url)
             start_owner_login(browser, login_url)
@@ -211,9 +224,11 @@ class OwnerBrowserSession:
             if not result.ok:
                 self.stop()
             return result
-        except Exception:
+        except BaseException:
             self.stop()
             raise
+        finally:
+            self._handover_pending = False
 
     def resume(self, app_url: str, *, session_cookie_names: list[str] | None = None):
         """Explicit owner act: relaunch headless with the saved
@@ -225,6 +240,7 @@ class OwnerBrowserSession:
         browser = self._new_browser()
         browser.launch()
         self._browser = browser
+        self._handover_pending = True
         try:
             write_owner_consent(self.profile_dir, login_url=app_url)
             browser.goto(app_url)
@@ -232,9 +248,11 @@ class OwnerBrowserSession:
             if cookie is None:
                 self.stop()
             return cookie
-        except Exception:
+        except BaseException:
             self.stop()
             raise
+        finally:
+            self._handover_pending = False
 
     # -- guarded agent actions (post-login only) --------------------
     def goto(self, url: str, **kwargs) -> None:

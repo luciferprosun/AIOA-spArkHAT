@@ -21,9 +21,9 @@ this module guarantees:
   ``require_system_egress=False`` only by an explicit owner
   decision, recorded by the caller.
 * If a proxy is configured, Chromium is launched with
-  ``--proxy-server`` (and loopback bypassed, so local test
-  servers still work directly). The allowlist route handler
-  remains active as a second, in-process layer.
+  ``--proxy-server`` with Chromium's implicit loopback bypass
+  subtracted. These flags describe the intended transport.
+  Owner-browser launch also requires the qualification gate below.
 * A loopback-only allowlist (synthetic login server, local Core)
   needs no proxy: loopback traffic never leaves the machine.
 
@@ -37,15 +37,20 @@ from urllib.parse import urlparse
 
 __all__ = [
     "EGRESS_PROXY_INVALID",
+    "DOWNLOAD_STAGING_UNVERIFIED",
     "SYSTEM_EGRESS_REQUIRED",
+    "SYSTEM_EGRESS_UNVERIFIED",
     "EgressConfig",
     "allowlist_needs_system_egress",
     "chromium_flags",
+    "require_qualified_launch",
     "validate_proxy_url",
 ]
 
 SYSTEM_EGRESS_REQUIRED = "SYSTEM_EGRESS_REQUIRED"
 EGRESS_PROXY_INVALID = "EGRESS_PROXY_INVALID"
+SYSTEM_EGRESS_UNVERIFIED = "SYSTEM_EGRESS_UNVERIFIED"
+DOWNLOAD_STAGING_UNVERIFIED = "DOWNLOAD_STAGING_UNVERIFIED"
 
 
 @dataclass(frozen=True)
@@ -73,7 +78,20 @@ def _is_loopback(host: str) -> bool:
 def allowlist_needs_system_egress(allowlist) -> bool:
     """True if any allowlisted host is not loopback, i.e. traffic
     could leave the machine and needs a system-level layer."""
-    return any(not _is_loopback(entry.host) for entry in allowlist.entries)
+    return any(entry.wildcard or not _is_loopback(entry.host) for entry in allowlist.entries)
+
+
+def require_qualified_launch(allowlist, *, exact_urls: bool, download_capture: bool) -> None:
+    """Keep 27B held until Architecture A can enforce and prove the session policy.
+
+    Proxy flags alone establish neither mandatory egress nor filtering of
+    redirects within a TLS tunnel. Even loopback exact-URL scopes need a
+    redirect fence. Existing unscoped loopback fixtures can still launch.
+    """
+    if exact_urls or allowlist_needs_system_egress(allowlist):
+        raise ValueError(SYSTEM_EGRESS_UNVERIFIED)
+    if download_capture:
+        raise ValueError(DOWNLOAD_STAGING_UNVERIFIED)
 
 
 def validate_proxy_url(proxy_url: str) -> str:
@@ -97,8 +115,7 @@ def chromium_flags(config: EgressConfig, allowlist) -> list[str]:
         proxy = validate_proxy_url(config.proxy_url)
         return [
             f"--proxy-server={proxy}",
-            # Loopback bypass: local servers (synthetic login, local
-            # Core) are reached directly, never through the proxy.
+            # Subtract Chromium's implicit loopback bypass for proxied runs.
             "--proxy-bypass-list=<-loopback>",
         ]
     if config.require_system_egress and allowlist_needs_system_egress(allowlist):
