@@ -481,6 +481,12 @@ class ModularChat:
                 return 200, {'state': 'STOP_REQUESTED'}
             if path != CHAT:
                 raise ExactCallError('MOD_ROUTE_DENIED')
+            if (self.web_agent and type(body) is dict and body.get('mode') in ('AUTO', RuntimeMode.AGENT)
+                    and body.get('commander') == ['browser_preview']
+                    and not {'workspace', 'github'}.intersection(body) and type(body.get('prompt')) is str):
+                prompt = body['prompt']
+                if not re.search(r'\bbrowser lab\b', prompt, re.I) and classify(prompt).skill == Skill.WEB:
+                    body = {key: value for key, value in body.items() if key != 'commander'}
             required = {'id', 'prompt', 'model', 'mode'}
             unified = type(body) is dict and body.get('mode') == 'AUTO'
             bound_document = None
@@ -655,9 +661,12 @@ class ModularChat:
             system = ('Answer the user clearly. You have no tools.' if unified
                       else 'Answer the user in plain text. You have no tools.')
             if agent_mode:
-                from runtime.mission.modular_web_agent import SYSTEM, WebAgentTurn
+                from runtime.mission.modular_intent import searches_zenodo
+                from runtime.mission.modular_web_agent import SYSTEM, ZENODO_SYSTEM, WebAgentTurn
 
-                system = SYSTEM
+                zenodo = (not bound_pdf and not pdf_requested and not private and commander is None
+                          and searches_zenodo(prompt) and classify(prompt).skill == Skill.WEB)
+                system = ZENODO_SYSTEM if zenodo else SYSTEM
                 if bound_pdf:
                     system = (
                         'Read the single HTTPS source approved in this owner message with web_fetch. '
@@ -693,7 +702,7 @@ class ModularChat:
                 agent_turn = WebAgentTurn(None if pdf_requested else document_tools, commander,
                                           url_scope=public_urls(prompt) if unified else None,
                                           require_read=unified and intent.skill in (Skill.WEB, Skill.PDF),
-                                          bound_document=bound_document)
+                                          bound_document=bound_document, zenodo=zenodo)
             if coding_mode:
                 from runtime.mission.modular_coding import EXECUTION_SYSTEM, SYSTEM
                 from runtime.mission.modular_web_agent import WebAgentTurn

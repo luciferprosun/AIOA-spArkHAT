@@ -1,4 +1,4 @@
-"""Anonymous HTTPS document reads and English Wikipedia search for the private agent."""
+"""Anonymous HTTPS document and public index reads for the private agent."""
 import http.client
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -19,6 +19,11 @@ from providers.exact import CancellationToken, ExactCallError, _SettlementHTTPRe
 from runtime.secret_redaction import contains_sensitive_material, redact_sensitive_text
 
 _SEARCH_HOST = 'en.wikipedia.org'
+_ZENODO_HOST = 'zenodo.org'
+_SEARCH_ENDPOINTS = {
+    _SEARCH_HOST: '/w/rest.php/v1/search/page',
+    _ZENODO_HOST: '/api/records',
+}
 _MAX_BYTES = 512 * 1024
 _RESOLVERS = threading.BoundedSemaphore(2)
 _DOCUMENT_STEP = ContextVar('owner_document_step', default=None)
@@ -41,7 +46,7 @@ def page_url(url, *, search=False):
                 or any(label.startswith('xn--') for label in host.split('.'))
                 or ('?' in url and not search) or contains_sensitive_material(decoded)):
             raise ValueError
-        if search and (host != _SEARCH_HOST or parsed.path != '/w/rest.php/v1/search/page'):
+        if search and _SEARCH_ENDPOINTS.get(host) != parsed.path:
             raise ValueError
         return parsed
     except (ValueError, TypeError, AttributeError):
@@ -393,5 +398,38 @@ def search_pages(query, cancel, deadline, *, protected):
             results.append({'url': url, 'title': redact_sensitive_text(title)[:180],
                             'snippet': redact_sensitive_text(snippet)[:350]})
         return {'index': 'English Wikipedia', 'results': results}
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise ExactCallError('WEB_SEARCH_RESPONSE_INVALID') from None
+
+
+def search_zenodo(query, cancel, deadline, *, protected):
+    """Read published Zenodo metadata, without sending cookies or credentials."""
+    if (type(query) is not str or not query.strip() or not query.isprintable()
+            or len(query.encode('utf-8')) > 200 or protected(query) or protected(unquote(query))):
+        raise ExactCallError('WEB_PROTECTED_VALUE')
+    endpoint = f'https://{_ZENODO_HOST}{_SEARCH_ENDPOINTS[_ZENODO_HOST]}?'
+    _, _, body, truncated = _get(endpoint + urlencode({'q': query, 'size': 3}), cancel, deadline,
+                                 search=True, protected=protected)
+    try:
+        records = json.loads(body)['hits']['hits']
+        if truncated or type(records) is not list or len(records) > 3:
+            raise ValueError
+        results = []
+        for record in records:
+            identity = record['id']
+            if type(identity) is not int or not 1 <= identity < 2**63:
+                raise ValueError
+            metadata = record['metadata']
+            title, excerpt = metadata['title'], metadata.get('description', '')
+            if type(title) is not str or type(excerpt) is not str:
+                raise ValueError
+            title, snippet = _visible(title), _visible(excerpt)
+            if not title or any(protected(value, detect_common=False) for value in (title, snippet)):
+                continue
+            url = f'https://{_ZENODO_HOST}/records/{identity}'
+            page_url(url)
+            results.append({'url': url, 'title': redact_sensitive_text(title)[:180],
+                            'snippet': redact_sensitive_text(snippet)[:350]})
+        return {'index': 'Zenodo', 'results': results}
     except (ValueError, KeyError, TypeError, RecursionError):
         raise ExactCallError('WEB_SEARCH_RESPONSE_INVALID') from None

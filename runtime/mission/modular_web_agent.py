@@ -21,6 +21,8 @@ SYSTEM = (
     'Use retrieved facts to answer the user in plain text and cite URLs only from actual tool results. '
     'If retrieval fails or coverage is insufficient, say so plainly.'
 )
+ZENODO_SYSTEM = SYSTEM.replace(
+    'Search covers English Wikipedia only.', 'Search the public Zenodo records index requested by the user.')
 _TOOLS = {
     'web_search': ('query', 200, 'Search English Wikipedia for public articles and snippets.'),
     'web_fetch': ('url', 1024, 'Read visible text from a public HTTPS page supplied by the user or search.'),
@@ -36,7 +38,7 @@ DEFINITIONS = [
 
 class WebAgentTurn:
     def __init__(self, documents=None, commander=None, *, url_scope=None, require_read=False,
-                 bound_document=None):
+                 bound_document=None, zenodo=False):
         self.generations = []
         self.sources = []
         self.page_reads = []
@@ -45,6 +47,7 @@ class WebAgentTurn:
         self.url_scope = url_scope
         self.require_read = require_read
         self.bound_document = bound_document
+        self.zenodo = zenodo
 
     def _observe(self, request_id, cost, usage):
         self.generations.append({'generation_sha256': hashlib.sha256(request_id.encode()).hexdigest()
@@ -74,6 +77,11 @@ class WebAgentTurn:
         definitions = ([] if self.commander else DEFINITIONS) if self.documents is None else self.documents.definitions()
         limit = (MAX_TOOL_CALLS if self.documents is None else getattr(self.documents, 'tool_limit', 3)) if definitions else 0
         registered = ({} if self.commander else _TOOLS) if self.documents is None else self.documents.specs
+        if self.zenodo:
+            definitions = [
+                {**row, 'function': {**row['function'], 'description': 'Search public Zenodo research records.'}}
+                if row['function']['name'] == 'web_search' else row for row in definitions
+            ]
         commander_specs = self.commander.specs if self.commander else {}
         if self.commander:
             definitions = [*definitions, *self.commander.definitions()]
@@ -99,12 +107,14 @@ class WebAgentTurn:
             active = definitions
             if self.bound_document and index == limit:
                 active = []
+            elif self.zenodo and index == 0:
+                active = [row for row in definitions if row['function']['name'] == 'web_search']
             elif self.require_read and index == 0 and allowed_urls:
                 active = [row for row in definitions if row['function']['name'] == 'web_fetch']
             reply, finish, call = provider.generate_agent(request, turns, active, cancel, deadline,
                                                           final=index == limit, observe=self._observe,
                                                           **({'required': True} if step or index == 0 and
-                                                             (self.require_read or self.bound_document) else {}),
+                                                             (self.require_read or self.bound_document or self.zenodo) else {}),
                                                           **({'serial_tools': True} if serial_tools else {}),
                                                           **({'route_sha256': route_sha256} if route_sha256 is not None else {}),
                                                           **({'guard': generation_guard} if generation_guard is not None else {}))
@@ -119,6 +129,8 @@ class WebAgentTurn:
             if call is not None and index == limit:
                 raise ExactCallError('MOD_AGENT_TOOL_LIMIT')
             if call is None:
+                if self.zenodo and index == 0:
+                    raise ExactCallError('MOD_ZENODO_SEARCH_REQUIRED')
                 if self.commander and self.commander.attempted:
                     return reply, finish, 'COMMANDER_TURN'
                 if self.documents is not None:
@@ -133,8 +145,11 @@ class WebAgentTurn:
                 raise ExactCallError('MOD_PROTECTED_VALUE')
             call_ids.add(call.call_id)
             name = call.name if call.name in registered or call.name in commander_specs else 'unregistered'
-            if (self.require_read or self.bound_document) and index == 0 and allowed_urls and name != 'web_fetch':
-                raise ExactCallError('MOD_AGENT_TOOL_DENIED')
+            if index == 0:
+                if self.zenodo and name != 'web_search':
+                    raise ExactCallError('MOD_AGENT_TOOL_DENIED')
+                if not self.zenodo and (self.require_read or self.bound_document) and allowed_urls and name != 'web_fetch':
+                    raise ExactCallError('MOD_AGENT_TOOL_DENIED')
             if step and name != step.tool:
                 raise ExactCallError('MOD_AGENT_TOOL_DENIED')
             progress('RUNNING_TOOL', name)
@@ -165,7 +180,8 @@ class WebAgentTurn:
                     self.sources.append(readback.document.final_url)
                     progress('TOOL_RESULT', name, readback.receipt['transport'])
                 elif self.documents is None:
-                    result = self._dispatch(name, fields, web_index, allowed_urls, cancel, deadline, protected)
+                    result = self._dispatch(name, fields, web_index, allowed_urls, cancel, deadline, protected,
+                                            zenodo=self.zenodo)
                     sources = [row['url'] for row in result['results']] if name == 'web_search' else [result['url']]
                     if name == 'web_fetch':
                         # fetch_page returns an excerpt only after a successful HTTP 200 read.
@@ -174,7 +190,8 @@ class WebAgentTurn:
                                                 'excerpt_sha256': hashlib.sha256(result['text'].encode()).hexdigest()})
                     allowed_urls.update(sources)
                     self.sources.extend(url for url in sources if url not in self.sources)
-                    progress('TOOL_RESULT' if sources else 'NO_RESULTS', name)
+                    progress('TOOL_RESULT' if sources else 'NO_RESULTS', name,
+                             'Zenodo' if self.zenodo and name == 'web_search' else None)
                 else:
                     if name == 'unregistered':
                         raise ExactCallError('MOD_AGENT_TOOL_DENIED')
@@ -200,7 +217,7 @@ class WebAgentTurn:
         raise ExactCallError('MOD_AGENT_TOOL_LIMIT')
 
     @staticmethod
-    def _dispatch(name, fields, index, allowed_urls, cancel, deadline, protected):
+    def _dispatch(name, fields, index, allowed_urls, cancel, deadline, protected, *, zenodo=False):
         if name not in _TOOLS:
             raise ExactCallError('MOD_AGENT_TOOL_DENIED')
         key, maximum, _ = _TOOLS[name]
@@ -212,7 +229,8 @@ class WebAgentTurn:
         if name == 'web_search':
             if index != 0:
                 raise ExactCallError('MOD_AGENT_SEARCH_ORDER_DENIED')
-            return public_web.search_pages(value, cancel, deadline, protected=protected)
+            search = public_web.search_zenodo if zenodo else public_web.search_pages
+            return search(value, cancel, deadline, protected=protected)
         if value not in allowed_urls:
             raise ExactCallError('MOD_AGENT_FETCH_SCOPE_DENIED')
         return public_web.fetch_page(value, cancel, deadline, protected=protected)

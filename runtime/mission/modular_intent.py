@@ -24,13 +24,22 @@ OUTPUT_TOKENS = {
 }
 
 HTTPS = re.compile(r'https://[^\s<>"\x27`]+', re.IGNORECASE)
-ACTION = re.compile(r'^(?:(?:please|proszę)[ ,]+)?(?:can you |could you |czy możesz )?', re.I)
+ACTION = re.compile(r'^(?:(?:please|proszę)[ ,]+)?(?:can you |could you |czy mo[zż]esz )?', re.I)
 DISCUSSION = re.compile(r'^(?:what|why|how|explain|describe|compare|co|czym|jak|dlaczego|wyjaśnij|opisz|porównaj)\b', re.I)
 WEB = re.compile(
     r'\b(?:search|research|look up|verify online|check online|find (?:public |current )?sources|'
     r'public https|fresh (?:public|page)|on (?:the web|wikipedia)|wyszukaj|poszukaj|'
     r'zweryfikuj (?:online|w internecie)|sprawdź (?:online|w internecie)|znajdź źródła|w wikipedii)\b', re.I)
 SEARCH = re.compile(r'\b(?:search|look up|find (?:public |current )?sources|wyszukaj|poszukaj|znajdź źródła)\b', re.I)
+_ZENODO = re.compile(r'\bzenodo(?:\.org)?\b', re.I)
+_SEARCH_ACTION = re.compile(r'^(?:search|look up|find|wyszukaj|poszukaj|szukaj|znajd[zź]|znale[zź][cć])\b', re.I)
+
+
+def searches_zenodo(prompt):
+    action = ACTION.sub('', prompt.strip(), count=1)
+    prose = HTTPS.sub('', action)
+    return bool(_ZENODO.search(action) and _SEARCH_ACTION.match(prose) and not DISCUSSION.match(prose))
+
 READ = re.compile(
     r'^(?:read|fetch|open|visit|summari[sz]e|check|review|verify|use|przeczytaj|otwórz|'
     r'odczytaj|streść|sprawdź|podsumuj|zbadaj|użyj)\b', re.I)
@@ -157,7 +166,9 @@ def classify(prompt, *, files=False, connector=False, github_grant=False, recent
     source = next(iter(urls)) if len(urls) == 1 and not public_urls(action) else None
     if requested(prose) and not DISCUSSION.match(prose):
         return Intent(Skill.PDF, source=source)
-    if not DISCUSSION.match(prose) and (WEB.search(prose) or urls and
-                                        (READ.match(prose) or not prose.strip(' .?!'))):
+    if not DISCUSSION.match(prose) and (
+            WEB.search(prose) or searches_zenodo(action)
+            or _SEARCH_ACTION.match(prose) and re.search(r'\b(?:w internecie|online)\b', prose, re.I)
+            or urls and (READ.match(prose) or not prose.strip(' .?!'))):
         return Intent(Skill.WEB, source=source)
     return Intent(Skill.CHAT)

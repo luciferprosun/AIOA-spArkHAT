@@ -2503,8 +2503,8 @@ function mountCommanderWorkspace(inventory, githubWorkspace) {
   legend.textContent = 'Allow for this message';
   options.append(legend);
   const names = {
-    browser_preview: 'Browser Lab',
-    browser_public: 'Public browser',
+    browser_preview: 'Browser Lab (offline)',
+    browser_public: 'Public Chromium',
     mcp_git_status: 'MCP Git status',
     mcp_public_license: 'MCP public license',
     'github.official_mcp_license': 'Official GitHub MCP',
