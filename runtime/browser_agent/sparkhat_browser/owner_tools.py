@@ -33,6 +33,8 @@ _BODY = b"Synthetic Spark Browser sample.\n"
 _MAX_ACTIONS = 8
 _LIFETIME = 60
 _OPERATION = OperationClass.BROWSER_TOOL_FIXTURE
+_MODEL_READS = ("owner_browser_inspect", "owner_browser_goto")
+_MODEL_STOP = "owner_browser_stop"
 
 
 @dataclass(frozen=True)
@@ -170,6 +172,37 @@ class FixtureBrowserTools:
         if operation.action == "owner_browser_click":
             self._clicked = True
         return {"url": self._url, "preview_clicked": self._url == _START and self._clicked}
+
+    def model_definitions(self):
+        """Only fixed synthetic reads and STOP are exposed to a model."""
+        descriptions = {
+            "owner_browser_inspect": "Read the current synthetic page in this exact session.",
+            "owner_browser_goto": "Navigate to an owner-reviewed synthetic page.",
+            _MODEL_STOP: "Cancel and stop the synthetic browser session.",
+        }
+        definitions = []
+        for name in (*_MODEL_READS, _MODEL_STOP):
+            fields = {} if name == _MODEL_STOP else {
+                "url": {"type": "string", "enum": sorted((_START, _DETAILS))},
+            }
+            definitions.append({"type": "function", "function": {
+                "name": name, "description": descriptions[name],
+                "parameters": {"type": "object", "properties": fields, "required": list(fields),
+                               "additionalProperties": False},
+            }})
+        return definitions
+
+    def dispatch_model_read(self, action, fields, *, cancel, deadline, owner_signature=None):
+        """Use host-provided exact review signatures, with independent STOP."""
+        if action == _MODEL_STOP and type(fields) is dict and not fields:
+            cancel.cancel()
+            self.stop()
+            return {"state": "OFFLINE_FIXTURE_STOPPED", "automatic_retry": False}
+        if action not in _MODEL_READS:
+            raise ValueError("OWNER_BROWSER_MODEL_ACTION_HELD")
+        if type(owner_signature) is not str:
+            raise ValueError("OWNER_BROWSER_REVIEW_UNAVAILABLE")
+        return self.dispatch(action, fields, owner_signature, cancel=cancel, deadline=deadline)
 
     def stop(self):
         with self._lock:

@@ -246,6 +246,40 @@ def test_exact_owner_review_coverage_and_no_replay(owner):
             execute(fixture, name, fields, signature)
 
 
+def test_typed_browser_fixture_denies_effects_out_of_scope_and_stops(owner):
+    core, principal, binding, approval, _, _ = owner
+    fixture = FixtureBrowserTools(core, principal, binding, enrollment_generation=1)
+    fixture.enroll(approval.sign(fixture.challenge.payload()))
+    cancel = CancellationToken()
+    deadline = time.monotonic() + 5
+    assert [row["function"]["name"] for row in fixture.model_definitions()] == [
+        INSPECT, GOTO, "owner_browser_stop"]
+    fields = {"url": DETAILS}
+    review = fixture.prepare(principal, GOTO, fields)
+    signature = approval.sign(review.payload())
+    with pytest.raises(ValueError, match="MODEL_ACTION_HELD"):
+        fixture.dispatch_model_read("owner_browser_type", {"selector": "#password", "text": "synthetic"},
+                                    cancel=cancel, deadline=deadline, owner_signature=signature)
+    with pytest.raises(ValueError, match="ARGUMENTS"):
+        fixture.dispatch_model_read(GOTO, {**fields, "script": "synthetic"},
+                                    cancel=cancel, deadline=deadline, owner_signature=signature)
+    with pytest.raises(ValueError):
+        fixture.dispatch_model_read(GOTO, {"url": "https://example.org"},
+                                    cancel=cancel, deadline=deadline, owner_signature=signature)
+    result = fixture.dispatch_model_read(GOTO, fields, cancel=cancel, deadline=deadline,
+                                         owner_signature=signature)
+    assert result["observation"] == fields and result["state"] == "OFFLINE_FIXTURE_OBSERVED"
+    review = fixture.prepare(principal, INSPECT, fields)
+    assert fixture.dispatch_model_read(INSPECT, fields, cancel=cancel, deadline=deadline,
+                                       owner_signature=approval.sign(review.payload()))["observation"] == {
+                                           **fields, "preview_clicked": False}
+    assert fixture.dispatch_model_read("owner_browser_stop", {}, cancel=cancel, deadline=deadline)["state"] == (
+        "OFFLINE_FIXTURE_STOPPED")
+    assert cancel.cancelled
+    with pytest.raises(ValueError, match="SESSION_ENDED"):
+        fixture.prepare(principal, INSPECT, fields)
+
+
 def test_review_changes_stop_expiry_and_cancel(owner):
     core, principal, binding, approval, _, clock = owner
     with pytest.raises(ValueError, match="AUTHORITY"):
