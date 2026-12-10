@@ -30,6 +30,7 @@ _RESOLVERS = threading.BoundedSemaphore(2)
 _DOCUMENT_STEP = ContextVar('owner_document_step', default=None)
 _LABEL = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
 _ZENODO_ID = r'[1-9][0-9]{0,18}'
+_DOI = re.compile(r'10\.[0-9]{4,9}/[-._;()/+:A-Z0-9]{1,160}', re.ASCII | re.IGNORECASE)
 
 
 def page_url(url, *, search=False):
@@ -556,8 +557,12 @@ def search_zenodo(query, cancel, deadline, *, protected):
                 continue
             url = f'https://{_ZENODO_HOST}/records/{identity}'
             page_url(url)
-            results.append({'url': url, 'title': redact_sensitive_text(title)[:180],
-                            'snippet': redact_sensitive_text(snippet)[:350]})
+            observed = {'url': url, 'title': redact_sensitive_text(title)[:180],
+                        'snippet': redact_sensitive_text(snippet)[:350]}
+            doi = record.get('doi') or metadata.get('doi')
+            if type(doi) is str and _DOI.fullmatch(doi) and not protected(doi, detect_common=False):
+                observed['doi'] = doi
+            results.append(observed)
         return {'index': 'Zenodo', 'results': results}
     except (ValueError, KeyError, TypeError, RecursionError):
         raise ExactCallError('WEB_SEARCH_RESPONSE_INVALID') from None

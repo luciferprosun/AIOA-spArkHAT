@@ -3065,7 +3065,7 @@ async function mountModularChat() {
     public_read: view.modes.AGENT,
     pdf_report: view.modes.AGENT === 'READY' ? view.unified.pdf_renderer : 'HELD',
     session_files: view.agent_workspace ? 'READY · per-message sharing' : 'HELD',
-    scoped_tool: commander ? 'Per-message consent required' : 'HELD',
+    scoped_tool: commander ? 'Scoped tools · see readiness in Settings' : 'HELD',
     coding_draft: view.modes.CODING,
     mission: view.modes.SWARM,
   };
@@ -3076,9 +3076,11 @@ async function mountModularChat() {
   skills.append(skillList);
   if (commander) {
     commander.panel.hidden = false;
-    const permissions = details('Allow scoped tools');
+    // Transitional compatibility controls: public research does not use this panel.
+    // Remove the remaining manual scoped-read controls after automatic GitHub binding is qualified.
+    const permissions = details('Advanced scoped diagnostics');
     permissions.append(commander.panel);
-    skills.append(permissions);
+    settings.append(permissions);
   }
 
   let catalog = Object.entries(view.models || {}).filter(([, scope]) => scope !== 'HELD')
@@ -3700,7 +3702,7 @@ async function mountModularChat() {
     }
     // The server decides whether either download form has exact scope.
     // Omit only the empty Swarm selection; never discard an actual conflicting selection.
-    const action = message.trim().replace(/^(?:(?:please|proszę)[ ,]+)?(?:can you |could you |czy mo[zż]esz )?/i, '');
+    const action = message.trim().replace(/^(?:(?:please|prosz[eę])[ ,]+)?(?:can you |could you |(?:czy )?mo[zż]esz )?/i, '');
     const publicDownload = /^(?:download|pobierz)\b/i.test(action);
     const missionSelection = !nosanaTurn && autonomous && autonomous.selection();
     const emptyMission = missionSelection && !Object.keys(missionSelection.roles).length
@@ -3779,13 +3781,15 @@ async function mountModularChat() {
         coding.render(result.coding);
       }
       showActivity(result.events || [], {model: result.model, state: result.state,
+        generation_state: result.generation_state, task_execution_state: result.task_execution_state,
+        execution: result.execution,
         requested_output_tokens: result.requested_output_tokens, finish_reason: result.finish_reason,
         generation_sha256: result.generation_sha256, usage: result.usage, generations: result.generations,
         page_reads: result.page_reads, tool_receipts: result.tool_receipts, artifact: result.artifact_receipt,
         report: result.report_receipt});
       status.textContent = [labels[skill], result.state,
         result.provider === 'nosana' ? 'Nosana' : '',
-        result.state === 'LIVE' ? (result.cost_usd == null ? 'cost unknown' : result.cost_usd + ' USD') : '',
+        result.cost_usd != null ? result.cost_usd + ' USD' : (result.state === 'LIVE' ? 'cost unknown' : ''),
         result.finish_reason === 'length' ? 'Output truncated at the model limit' : '',
         result.page_reads?.some(page => page.truncated) ? 'Source excerpt reached the read limit' : '', result.agent_state]
         .filter(Boolean).join(' · ');

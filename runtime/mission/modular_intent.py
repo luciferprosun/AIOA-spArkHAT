@@ -24,7 +24,7 @@ OUTPUT_TOKENS = {
 }
 
 HTTPS = re.compile(r'https://[^\s<>"\x27`]+', re.IGNORECASE)
-ACTION = re.compile(r'^(?:(?:please|proszę)[ ,]+)?(?:can you |could you |czy mo[zż]esz )?', re.I)
+ACTION = re.compile(r'^(?:(?:please|prosz[eę])[ ,]+)?(?:can you |could you |(?:czy )?mo[zż]esz )?', re.I)
 DISCUSSION = re.compile(r'^(?:what|why|how|explain|describe|compare|co|czym|jak|dlaczego|wyjaśnij|opisz|porównaj)\b', re.I)
 WEB = re.compile(
     r'\b(?:search|research|look up|verify online|check online|find (?:public |current )?sources|'
@@ -32,13 +32,42 @@ WEB = re.compile(
     r'zweryfikuj (?:online|w internecie)|sprawdź (?:online|w internecie)|znajdź źródła|w wikipedii)\b', re.I)
 SEARCH = re.compile(r'\b(?:search|look up|find (?:public |current )?sources|wyszukaj|poszukaj|znajdź źródła)\b', re.I)
 _ZENODO = re.compile(r'\bzenodo(?:\.org)?\b', re.I)
-_SEARCH_ACTION = re.compile(r'^(?:search|look up|find|wyszukaj|poszukaj|szukaj|znajd[zź]|znale[zź][cć])\b', re.I)
+_SEARCH_ACTION = re.compile(r'^(?:search|look up|find|wyszukaj|poszukaj|szukaj|znajd[zź]|znale[zź][cć]|(?:po|wy)?szuka[cć])\b', re.I)
+_ZENODO_SCOPE = re.compile(r'\b(?:(?:on|in|at|na|w)\s+)?zenodo(?:\.org)?\b', re.I)
+_SEARCH_FILLER = re.compile(
+    r'^(?:(?:for|an?|the|articles?|papers?|records?|artyku[lł]\w*|publikacj\w*|prac[ęea])(?:\s+|$))+', re.I)
+_OTHER_TASK = re.compile(
+    r'\b(?:and then|then|also|nast[eę]pnie|potem|a tak[zż]e)\b|'
+    r'\b(?:and|i|oraz)\s+(?:download|summari[sz]e|open|send|pobierz|podsumuj|stre[sś][cć]|otw[oó]rz|wy[sś]lij)\b',
+    re.I,
+)
 
 
 def searches_zenodo(prompt):
     action = ACTION.sub('', prompt.strip(), count=1)
     prose = HTTPS.sub('', action)
     return bool(_ZENODO.search(action) and _SEARCH_ACTION.match(prose) and not DISCUSSION.match(prose))
+
+
+def zenodo_search_query(prompt):
+    """Derive one bounded search query from the current owner message."""
+    action = ACTION.sub('', prompt.strip(), count=1)
+    verb = _SEARCH_ACTION.match(action)
+    scopes = list(_ZENODO_SCOPE.finditer(action))
+    if not verb or len(scopes) != 1 or not action.isprintable() or HTTPS.search(action) or _OTHER_TASK.search(action):
+        return None
+    scope, = scopes
+    before = action[verb.end():scope.start()].strip(' ?.!,')
+    after = action[scope.end():].strip(' ?.!,')
+    if re.fullmatch(r'(?:co[sś]\s+)?(?:w internecie|online)|co[sś]', before, re.I):
+        before = ''
+    if before and after:
+        return None
+    query = _SEARCH_FILLER.sub('', before or after)
+    if (not query or len(query.encode()) > 200 or not any(char.isalnum() for char in query)
+            or re.search(r'[;?]|\b(?:co[sś]|something|anything|papers?|records?|artyku[lł]|publikacj[aeę])\b$', query, re.I)):
+        return None
+    return query
 
 READ = re.compile(
     r'^(?:read|fetch|open|visit|summari[sz]e|check|review|verify|use|przeczytaj|otwórz|'
@@ -81,6 +110,7 @@ class Intent:
     source: str | None = None
     github: tuple[str, str, str] | None = None
     python_execution: bool = False
+    zenodo_query: str | None = None
 
 
 def public_urls(text):
@@ -168,6 +198,9 @@ def classify(prompt, *, files=False, connector=False, github_grant=False, recent
                       else 'MOD_EXACT_REPOSITORY_PATH_REQUIRED', github=target)
     if not DISCUSSION.match(prose) and (MISSION.match(prose) or not drafting and STAGES.search(prose)):
         return Intent(Skill.MISSION)
+    if searches_zenodo(action) and not (files or connector):
+        query = zenodo_search_query(prompt)
+        return Intent(Skill.WEB, None if query else 'ZENODO_QUERY_SELECTION_REQUIRED', zenodo_query=query)
     if CONNECTOR.search(prose) and not DISCUSSION.match(prose) and not connector:
         return Intent(Skill.CONNECTOR, 'MOD_EXPLICIT_TOOL_CONSENT_REQUIRED')
     github_read = repo and (READ.match(prose) or re.match(r'^list\b|^pokaż\b', prose, re.I))

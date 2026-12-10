@@ -10,6 +10,7 @@ from urllib.parse import unquote
 from providers.exact import ExactCallError
 from providers.tool_calling import ToolMessage, strict_json
 from runtime.browser_agent.public_navigation import ChromiumReadback
+from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.secret_redaction import contains_sensitive_material
 from runtime.tools import public_web
 
@@ -56,6 +57,8 @@ class WebAgentTurn:
         self.bound_document = bound_document
         self.zenodo = zenodo
         self.zenodo_records = []
+        self.execution = None
+        self.observed_results = None
         self.download = download
         self.zenodo_download = zenodo_download
         self.download_receipt = None
@@ -73,6 +76,43 @@ class WebAgentTurn:
         with localcontext() as context:
             context.prec = 100
             return format(sum(Decimal(row['cost_usd']) for row in self.generations), 'f')
+
+    def run_zenodo_search(self, query, operation_id, cancel, protected_values, progress):
+        """Run the exact public search before any provider generation."""
+        deadline = time.monotonic() + 10
+        tool = 'web_search'
+        self.execution = {
+            'operation_id': operation_id, 'adapter': 'public_web.search_zenodo',
+            'scope': 'https://zenodo.org/api/records', 'invoked': False,
+            'plan_sha256': canonical_sha256({'adapter': 'public_web.search_zenodo', 'query': query, 'limit': 3}),
+            'status': 'NOT_STARTED',
+        }
+
+        def protected(value, *, detect_common=True):
+            return (any(secret and secret in value for secret in protected_values)
+                    or detect_common and contains_sensitive_material(value))
+
+        progress('RUNNING_TOOL', tool, 'Zenodo')
+        cancel.check(deadline)
+        self.execution.update(invoked=True, status='STARTED')
+        try:
+            observation = self._dispatch(tool, {'query': query}, 0, set(), cancel, deadline, protected, zenodo=True)
+            cancel.check(deadline)
+        except ExactCallError as error:
+            self.execution.update(status='FAILED', reason=error.code)
+            progress('TOOL_UNAVAILABLE', tool, error.code)
+            return 'The Zenodo search could not be completed.', None, 'WEB_UNAVAILABLE'
+        rows = observation['results']
+        self.observed_results = rows
+        self.sources.extend(row['url'] for row in rows)
+        self.zenodo_records.extend(dict.fromkeys(self.sources))
+        state = 'WEB_USED' if rows else 'NO_RESULTS'
+        self.execution.update(status=state, evidence_origin='BOUNDED_PUBLIC_HTTP',
+                              result_sha256=canonical_sha256(observation), result_limit=3, readback=rows)
+        progress('TOOL_RESULT' if rows else 'NO_RESULTS', tool, 'Zenodo')
+        reply = '\n\n'.join(row['title'] + '\n' + row['url']
+                            + ('\nDOI ' + row['doi'] if 'doi' in row else '') for row in rows)
+        return reply or 'Zenodo returned no matching records.', None, state
 
     def run(self, provider, request, cancel, protected_values, progress, *, step=None, generation_guard=None,
             serial_tools=False, route_sha256=None):

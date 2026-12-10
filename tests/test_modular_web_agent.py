@@ -110,14 +110,16 @@ def test_zenodo_search_limits_target_and_uses_record_ids(monkeypatch):
         assert public_web.page_url(url, search=True).hostname == 'zenodo.org'
         body = {'hits': {'hits': [
             {'id': 42, 'links': {'self_html': 'https://other.invalid'},
-             'metadata': {'title': 'Theory record', 'description': '<p>Observed abstract</p>'}},
+             'metadata': {'title': 'Theory record', 'description': '<p>Observed abstract</p>',
+                          'doi': '10.5281/zenodo.42'}},
         ]}}
         return url, 'application/json', json.dumps(body).encode(), False
 
     monkeypatch.setattr(public_web, '_get', get)
     assert public_web.search_zenodo('LSC theory', None, 100, protected=protected) == {
         'index': 'Zenodo', 'results': [{'url': 'https://zenodo.org/records/42',
-                                       'title': 'Theory record', 'snippet': 'Observed abstract'}]}
+                                       'title': 'Theory record', 'snippet': 'Observed abstract',
+                                       'doi': '10.5281/zenodo.42'}]}
     for url, search in ((endpoint, False), ('https://zenodo.org/api/deposit/depositions?q=LSC', True),
                         ('https://other.invalid/api/records?q=LSC', True)):
         with pytest.raises(ExactCallError, match='WEB_URL_DENIED'):
@@ -129,7 +131,7 @@ def test_public_search_with_browser_lab_selected_routes_to_zenodo(tmp_path, monk
     calls = []
 
     def search(query, _cancel, _deadline, *, protected):
-        assert query == 'LSC theory'
+        assert query == ('teorie LSC' if mode == 'AUTO' else 'LSC theory')
         assert not protected(query)
         calls.append(query)
         return {'index': 'Zenodo', 'results': [{'url': 'https://zenodo.org/records/42',
@@ -140,7 +142,7 @@ def test_public_search_with_browser_lab_selected_routes_to_zenodo(tmp_path, monk
             return [{'id': 'example/model'}], None
 
         def supports_agent(self, model):
-            return True
+            return mode != 'AUTO'
 
         def generate_agent(self, request, turns, tools, cancel, deadline, *, final, observe, required=False):
             assert 'public Zenodo records index' in request.messages[0].content
@@ -166,13 +168,24 @@ def test_public_search_with_browser_lab_selected_routes_to_zenodo(tmp_path, monk
     assert code == 200 and result['agent_state'] == 'WEB_USED'
     assert result['sources'] == ['https://zenodo.org/records/42']
     assert {'state': 'TOOL_RESULT', 'tool': 'web_search', 'detail': 'Zenodo'} in result['events']
-    assert calls == ['LSC theory']
+    if mode == 'AUTO':
+        assert result['generation_state'] == 'NOT_REQUESTED' and result['generations'] == []
+        assert result['cost_usd'] == '0' and result['task_execution_state'] == 'WEB_USED'
+        assert result['execution']['invoked'] is True
+        assert not result['observed_results'][0].get('doi')
+        assert calls == ['teorie LSC']
+    else:
+        assert calls == ['LSC theory']
 
 
 def test_zenodo_search_requires_an_explicit_action():
-    from runtime.mission.modular_intent import Skill, classify, searches_zenodo
+    from runtime.mission.modular_intent import Skill, classify, searches_zenodo, zenodo_search_query
 
     assert not searches_zenodo('Nie wyszukuj na Zenodo.')
     assert not searches_zenodo('Jak znaleźć teorię LSC na Zenodo?')
     assert classify('czy mozesz znalezc cos w internecie').skill == Skill.WEB
     assert searches_zenodo('Czy możesz znaleźć teorię LSC na Zenodo?')
+    assert zenodo_search_query('mozesz znalezc na zenodo artykul LSC ?') == 'LSC'
+    assert zenodo_search_query('Please find the Cosmic Web on Zenodo.') == 'Cosmic Web'
+    assert zenodo_search_query('Find LSC on Zenodo and download the first result') is None
+    assert classify('Find an article on Zenodo.').issue == 'ZENODO_QUERY_SELECTION_REQUIRED'
