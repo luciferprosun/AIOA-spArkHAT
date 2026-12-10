@@ -602,7 +602,8 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
             if not any(h.lower().startswith(b'connection:') for h in getattr(self, '_headers_buffer', ())):
                 self.send_header('Connection', 'close')
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
+        # A same-origin form submission must retain its Origin header.
+        self.send_header("Referrer-Policy", "same-origin" if getattr(self, 'operator_form', False) else "no-referrer")
         self.send_header("Cache-Control", "no-store")
         self.send_header(
             "Content-Security-Policy",
@@ -989,6 +990,7 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
         from runtime.core_admission import AdmissionError
         from runtime.mission.question import QUESTION_KNOWLEDGE_PATH, QUESTION_RUN_PATH
         from runtime.mission.read_agent import MISSION_ROUTE, MISSIONS_PATH
+        from runtime import web_operator_login as browser_login
 
         question = self._service().question
         if question.alpha is not None and (self.path.startswith('/api/alpha/')
@@ -999,11 +1001,44 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                 'Forwarded', 'X-Forwarded-Host', 'X-Forwarded-For', 'X-Forwarded-Proto'))):
             self._write_json(403, {'ok': False, 'error': 'QUESTION_LOOPBACK_REQUIRED'})
             return
-        if not question.authenticates(self.headers.get_all('Authorization', [])):
-            self._write_json(401, {'ok': False, 'error': 'QUESTION_OPERATOR_REQUIRED'},
-                             challenge='Basic realm="AIOA private question", charset="UTF-8"')
-            return
         path = self.path
+        authorization = question.authenticates(self.headers.get_all('Authorization', []))
+        port = self.server.server_address[1]
+        host = f'127.0.0.1:{port}'
+        origin = 'http://' + host
+        browser_mode = (getattr(question.modular, 'live', None) is not None
+                        and not self.runtime_service.mobile_only and question.modular_native_host is None
+                        and self.server.server_address[0] == '127.0.0.1'
+                        and self.headers.get_all('Host') == [host])
+        browser_token = None
+        if browser_mode:
+            cookie_name = f'aioa-operator-{port}'
+            cookie = browser_login.cookie_value(self.headers, cookie_name)
+            if self.headers.get_all('Sec-Fetch-Site', []) in ([], ['same-origin'], ['none']):
+                browser_token = question.browser_session(cookie, origin)
+            if self.command == 'POST' and path in (browser_login.LOGIN, browser_login.LOGOUT):
+                browser_login.submit(self, question, origin, cookie_name)
+                return
+            if self.command == 'GET' and path == browser_login.LOGIN:
+                if browser_token:
+                    browser_login.redirect(self, '/')
+                else:
+                    browser_login.form(self)
+                return
+            if self.command == 'GET' and path == browser_login.STYLE:
+                super().do_GET()
+                return
+        if not (authorization or browser_token):
+            navigation = (browser_mode and self.command == 'GET' and path in {'/', '/index.html', '/console'}
+                          and self.headers.get_all('Sec-Fetch-Mode') == ['navigate']
+                          and self.headers.get_all('Sec-Fetch-Dest') == ['document'])
+            if navigation:
+                browser_login.redirect(self, browser_login.LOGIN)
+            else:
+                challenge = (None if browser_mode and self.headers.get_all('Sec-Fetch-Site') else
+                             'Basic realm="AIOA private question", charset="UTF-8"')
+                self._write_json(401, {'ok': False, 'error': 'QUESTION_OPERATOR_REQUIRED'}, challenge=challenge)
+            return
         if (self.command == 'GET' and path in {'/console', '/muse.css'}
                 and getattr(question, 'modular', None) is not None
                 and not self.runtime_service.mobile_only
@@ -1024,7 +1059,7 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
             return
         try:
             if self.command == 'GET' and path == '/api/session':
-                self._write_json(200, question.create_session())
+                self._write_json(200, question.session_view(browser_token) if browser_token else question.create_session())
                 return
             if getattr(question, 'modular', None) is not None:
                 from runtime.mission.modular_chat import READS, WRITES
@@ -1056,7 +1091,7 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                 self._write_json(403, {'ok': False, 'error': 'OPENROUTER_CATALOG_INTENT_REQUIRED'})
                 return
             tokens = self.headers.get_all('X-AIOA-Session-Token', [])
-            if len(tokens) != 1:
+            if len(tokens) != 1 or browser_token and tokens[0] != browser_token:
                 raise ExactCallError('QUESTION_SESSION_REQUIRED')
             payload = self._read_json_body() if writes else None
             if not writes or payload is not None:
@@ -1508,7 +1543,8 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
             and getattr(getattr(self.runtime_service, 'question', None), 'modular', None) is not None
             and self.server.server_address[0] == self.client_address[0] == '127.0.0.1'
             and hosts == [f'127.0.0.1:{port}'] and not origins
-            and self.command == 'GET' and self.path == '/' and self.requestline.split()[1] == '/'
+            and self.command == 'GET' and self.path in {'/', '/console', '/login'}
+            and self.requestline.split()[1] == self.path
             and self.headers.get_all('Sec-Fetch-Site', []) == ['cross-site']
             and self.headers.get_all('Sec-Fetch-Mode', []) == ['navigate']
             and self.headers.get_all('Sec-Fetch-Dest', []) == ['document']

@@ -51,7 +51,7 @@ PLATFORM_DECLARATIONS = (
     ),
     dict(
         adapter_id="interface.muse-planning", family="INTERFACE", scope="DESCRIPTIVE", production="HELD",
-        implementation_sha256="a9f175f1d04f266a73e500693995bcafe1142b7ad0c589b664a547fbf02e2449",
+        implementation_sha256="a227b1942d7cc5f9f7f66ef988884274a669a2618e11e045ad057614dd3c3772",
         version=2,
         source_files=("runtime/meta_hackathon/muse_plan.py", "runtime/meta_hackathon/mission_service.py",
                       "runtime/meta_hackathon/runtime_adapter.py", "runtime/webapp.py"),
@@ -66,7 +66,7 @@ PLATFORM_DECLARATIONS = (
     ),
     dict(
         adapter_id=WEB_STATUS_ADAPTER, family="INTERFACE", scope="DESCRIPTIVE", production="LOCAL_EXISTING",
-        implementation_sha256="c9ad6cf7ea1b40b8311e2331054f9ae6d505b7f91e95e40f3bdebe4c16293988",
+        implementation_sha256="7f4cbc108440258ff161d6533bfd1e6a07bd12d68d47a27edacea6efc0db06dd",
         version=2,
         source_files=("runtime/webapp.py", "runtime/mission/coding_tasks.py", "runtime/mission/coding_mission.py"),
         capabilities={"mission_control_status": "read_authenticated_coding_projection"},

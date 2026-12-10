@@ -1281,6 +1281,10 @@ async function jsonFetch(url, options = {}) {
     const failure=new Error(payload.detail || payload.error || `Request failed: ${response.status}`);
     failure.status=response.status;
     if(response.status===403 && location.pathname==='/coding')closeNativeCoding();
+    if (failure.status === 401 && payload.error === 'QUESTION_OPERATOR_REQUIRED'
+        && url.startsWith('/api/mod/') && ['/', '/index.html', '/console'].includes(location.pathname)) {
+      location.assign('/login');
+    }
     throw failure;
   }
   return payload;
@@ -3613,7 +3617,21 @@ async function mountModularChat() {
     site.target = '_blank';
     site.rel = 'noopener noreferrer';
     site.className = 'muse-site-badge';
-    topbar.append(brand, node('strong', 'AIOA spArkHAT'), consoleLink, site);
+    const signOut = button('Wyloguj');
+    signOut.addEventListener('click', async () => {
+      signOut.disabled = true;
+      try {
+        const response = await fetch('/logout', {method: 'POST', referrerPolicy: 'same-origin'});
+        if (!response.ok || !response.redirected) throw new Error('OPERATOR_LOGOUT_FAILED');
+        modularSessionStorage?.removeItem('aioa-modular-session');
+        modularSessionStorage?.removeItem('aioa-mission-recovery');
+        location.assign('/login');
+      } catch {
+        status.textContent = 'Nie udało się potwierdzić wylogowania.';
+        signOut.disabled = false;
+      }
+    });
+    topbar.append(brand, node('strong', 'AIOA spArkHAT'), consoleLink, signOut, site);
     document.body.append(topbar);
 
     const hero = node('header');

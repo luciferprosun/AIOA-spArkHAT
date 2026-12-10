@@ -56,6 +56,11 @@
   color: var(--cosmic-primary);
 }
 
+.muse-topbar button {
+  padding-inline: .5rem;
+  white-space: nowrap;
+}
+
 .muse-topbar .muse-site-badge {
   padding: .3rem .65rem;
   border-radius: 999px;
@@ -128,8 +133,11 @@
   }
 
   .muse-topbar strong {
-    font-size: .9rem;
+    font-size: .85rem;
+    min-width: 0;
   }
+
+  .muse-topbar img { width: 24px; height: 24px; }
 
   .muse-chat .modular-console {
     width: calc(100% - 1.25rem);

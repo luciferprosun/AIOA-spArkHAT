@@ -123,6 +123,7 @@ class QuestionMission:
         if not re.fullmatch(r'[0-9a-f]{64}', token):
             raise ExactCallError('PRIVATE_QUESTION_OPERATOR_REQUIRED')
         self._authorization = b'Basic ' + base64.b64encode(b'operator:' + token.encode('ascii'))
+        self._browser_sessions = {}
         self.modular = None
         if modular_coding_workspace is not None and (modular != 'LIVE' or not modular_web_agent):
             raise ExactCallError('CODING_PRIVATE_DESTINATION_REQUIRED')
@@ -417,22 +418,57 @@ class QuestionMission:
     def authenticates(self, values):
         return len(values) == 1 and hmac.compare_digest(values[0].encode('utf-8'), self._authorization)
 
+    def create_browser_session(self, username, password, origin):
+        authorization = 'Basic ' + base64.b64encode(f'{username}:{password}'.encode()).decode('ascii')
+        if not self.authenticates([authorization]):
+            raise ExactCallError('QUESTION_OPERATOR_REQUIRED')
+        with self._lock:
+            session = self.create_session()
+            cookie = secrets.token_urlsafe(32)
+            self._browser_sessions[cookie] = (origin, session['token'])
+            return cookie, _SESSION_SECONDS
+
+    def browser_session(self, cookie, origin):
+        with self._lock:
+            entry = self._browser_sessions.get(cookie)
+            if entry is None or entry[0] != origin or self._closed:
+                return None
+            token = entry[1]
+            session = self._sessions.get(token)
+            if session is None or session.expires <= time.monotonic():
+                return None
+            return token
+
+    def revoke_browser_session(self, cookie, origin):
+        with self._lock:
+            token = self.browser_session(cookie, origin)
+            if token is not None:
+                del self._browser_sessions[cookie]
+                del self._sessions[token]
+                self.modular.prune({session.identity_sha256 for session in self._sessions.values()})
+
+    def session_view(self, token):
+        result = {'token': token, 'question_profile': True, 'coding_profile': False,
+                  'agent_read_profile': self.agent is not None}
+        if self.modular is not None:
+            result['modular_chat'] = True
+        if self.private_chat_readiness:
+            result['private_chat_readiness'] = True
+        return result
+
     def create_session(self):
         with self._lock:
             now = time.monotonic()
             self._sessions = {key: session for key, session in self._sessions.items() if session.expires > now}
+            self._browser_sessions = {cookie: entry for cookie, entry in self._browser_sessions.items()
+                                      if entry[1] in self._sessions}
             if self._closed or len(self._sessions) >= 32:
                 raise ExactCallError('QUESTION_SESSION_UNAVAILABLE')
             token = secrets.token_urlsafe(32)
             self._sessions[token] = _Session(now + _SESSION_SECONDS, hashlib.sha256(token.encode()).hexdigest())
-            result = {'token': token, 'question_profile': True, 'coding_profile': False,
-                      'agent_read_profile': self.agent is not None}
             if self.modular is not None:
                 self.modular.prune({session.identity_sha256 for session in self._sessions.values()})
-                result['modular_chat'] = True
-            if self.private_chat_readiness:
-                result['private_chat_readiness'] = True
-            return result
+            return self.session_view(token)
 
     def _admit(self, token, capability):
         session = self._sessions.get(token)
@@ -1070,6 +1106,7 @@ class QuestionMission:
         with self._lock:
             self._closed = True
             self._sessions.clear()
+            self._browser_sessions.clear()
         if self.modular is not None:
             self.modular.close()
             if self.modular_native_host is not None:
