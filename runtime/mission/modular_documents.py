@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import selectors
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -30,6 +31,30 @@ PRIVATE_NAME = re.compile(
 )
 EXTENSIONS = {'.txt', '.md', '.markdown', '.json', '.csv', '.pdf'}
 DOWNLOAD_EXTENSIONS = {'.txt', '.json', '.csv', '.pdf', '.html', '.htm', '.png', '.jpg', '.jpeg'}
+
+
+def recover_abandoned_brokers(state):
+    """Reconcile only old temp workspaces under the caller's exclusive state lock."""
+    result = {'verified': 0, 'quarantined': 0, 'held': 0}
+    for workspace in state.iterdir():
+        if not re.fullmatch(r'documents-[a-z0-9_]{8}', workspace.name):
+            continue
+        try:
+            info = workspace.lstat()
+            if not (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+                    and stat.S_IMODE(info.st_mode) == 0o700):
+                result['held'] += 1
+                continue
+            broker = workspace / '.broker'
+            try:
+                broker.lstat()
+            except FileNotFoundError:
+                continue
+            for key, count in DownloadSink(broker).reconcile_broker().items():
+                result[key] += count
+        except (OSError, DownloadRejected):
+            result['held'] += 1
+    return result
 
 
 def safe_name(name, extensions=EXTENSIONS):

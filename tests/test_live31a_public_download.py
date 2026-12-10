@@ -270,3 +270,28 @@ def test_metadata_bound_zenodo_pdf_requires_unambiguous_type_and_exact_size(
             retrieve()
         assert not (directory / NAME).exists()
         assert not (directory / f'.{NAME}.receipt.json').exists()
+
+
+def test_abandoned_broker_quarantines_only_unverified_private_pairs(tmp_path):
+    from runtime.mission.modular_documents import recover_abandoned_brokers
+
+    workspace = tmp_path / 'documents-fixture0'
+    workspace.mkdir(mode=0o700)
+    broker = workspace / '.broker'
+    broker.mkdir(mode=0o700)
+    sink = DownloadSink(broker)
+    receipt = fetch(FileWire(), sink)
+    other = workspace / 'unrelated.txt'
+    other.write_text('leave this intact')
+    (broker / 'symlink.pdf').symlink_to(other)
+    for path in ('orphan.pdf', '.missing.pdf.receipt.json'):
+        fd = (broker / path)
+        fd.write_bytes(PDF)
+        fd.chmod(0o600)
+
+    assert recover_abandoned_brokers(tmp_path) == {'verified': 1, 'quarantined': 2, 'held': 1}
+    assert sink.read_broker(receipt) == PDF
+    assert not (broker / 'orphan.pdf').exists() and not (broker / '.missing.pdf.receipt.json').exists()
+    assert len(list(broker.glob('.quarantine-*/*'))) == 2
+    assert (broker / 'symlink.pdf').is_symlink() and other.read_text() == 'leave this intact'
+    assert recover_abandoned_brokers(tmp_path) == {'verified': 1, 'quarantined': 0, 'held': 1}

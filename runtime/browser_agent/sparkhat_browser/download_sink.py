@@ -245,7 +245,9 @@ class DownloadSink:
 
     def quarantine_broker(self, expected: BrokerDownloadReceipt):
         """Remove an unavailable or abandoned pair from its dedicated broker scope."""
-        name = expected.name
+        self._quarantine_broker_name(expected.name)
+
+    def _quarantine_broker_name(self, name):
         _safe_suffix(name)
         try:
             with open_directory(self._destination) as directory:
@@ -262,6 +264,52 @@ class DownloadSink:
                 os.fsync(directory)
         except OSError:
             raise DownloadRejected("DOWNLOAD_QUARANTINE_UNAVAILABLE") from None
+
+    def reconcile_broker(self):
+        """Check an abandoned private broker directory, without restoring session grants."""
+        with self._lock, open_directory(self._destination) as directory:
+            self._check_destination(directory)
+            names = {}
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    name = entry.name
+                    if name.startswith('.') and name.endswith('.receipt.json'):
+                        name = name[1:-len('.receipt.json')]
+                    try:
+                        _safe_suffix(name)
+                    except DownloadRejected:
+                        continue
+                    info = entry.stat(follow_symlinks=False)
+                    regular = (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                               and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1)
+                    names[name] = names.get(name, True) and regular
+                    if len(names) > MAX_FILES * 2:
+                        raise DownloadRejected("DOWNLOAD_RECOVERY_SCOPE")
+            result = {"verified": 0, "quarantined": 0, "held": 0}
+            for name, regular in names.items():
+                if not regular:
+                    result["held"] += 1
+                    continue
+                try:
+                    with read_file(self._destination / f".{name}.receipt.json") as (stream, parent):
+                        self._check_destination(parent)
+                        raw = stream.read(8193)
+                    if len(raw) > 8192:
+                        raise ValueError
+                    data = json.loads(raw)
+                    data["redirects"] = tuple(data["redirects"])
+                    receipt = BrokerDownloadReceipt(**data)
+                    if (receipt.name != name or receipt.origin != "broker"
+                            or type(receipt.size) is not int or not 1 <= receipt.size <= self._max_bytes
+                            or _receipt_bytes(receipt) != raw):
+                        raise ValueError
+                    self.read_broker(receipt)
+                except (OSError, ValueError, TypeError, KeyError, RecursionError):
+                    self._quarantine_broker_name(name)
+                    result["quarantined"] += 1
+                else:
+                    result["verified"] += 1
+            return result
 
     @property
     def max_bytes(self) -> int:

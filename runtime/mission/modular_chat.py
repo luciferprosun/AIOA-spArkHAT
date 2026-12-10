@@ -156,6 +156,11 @@ class ModularChat:
             os.close(fd)
             raise ExactCallError('MOD_STATE_ALREADY_IN_USE') from None
         self.writer = fd
+        self.broker_recovery = None
+        if self.web_agent:
+            from runtime.mission.modular_documents import recover_abandoned_brokers
+
+            self.broker_recovery = recover_abandoned_brokers(state)
         self.swarm = ModularSwarm(self, write_atomic) if self.web_agent else None
         self.connect = ConnectRegistry(self, write_atomic, github_app if self.web_agent else None,
                                        browser_broker=browser_broker)
@@ -198,7 +203,8 @@ class ModularChat:
             status['tools'] = ['web_search', 'web_fetch']
             status['agent_workspace'] = {'documents': True, 'session_memory': True,
                                          'pdf': 'AVAILABLE' if shutil.which('pdftotext') else 'MOD_PDF_PARSER_UNAVAILABLE',
-                                         'durable_memory': 'HELD', 'workspace_commit': 'HELD'}
+                                         'durable_memory': 'HELD', 'workspace_commit': 'HELD',
+                                         'broker_recovery': self.broker_recovery}
             status['commander_workspace'] = inventory()
             if self.live is not None:
                 from runtime.mission.mission_capabilities import selected_publication_qualification
