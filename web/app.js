@@ -2095,8 +2095,7 @@ function mountAgentWorkspace(post, explain) {
       }
       answer.append(sources);
     }
-    if (result.artifact_draft) {
-      const artifact = result.artifact_draft;
+    for (const artifact of [result.artifact_draft, result.report_draft].filter(Boolean)) {
       const feedback = element('p', (artifact.origin === 'broker' ? 'Public file · HTTPS broker' :
         artifact.media_type === 'application/pdf' ? 'PDF report' : 'Downloadable draft')
         + ' · ' + artifact.bytes + ' bytes · SHA-256 ' + artifact.sha256);
@@ -2108,14 +2107,17 @@ function mountAgentWorkspace(post, explain) {
           feedback.textContent = 'Artifact verification failed. Download withheld.';
         }
       }));
-    } else if (result.download_error) {
+    }
+    if (result.download_error) {
       answer.append(element('p', explain(result.download_error)));
-    } else if (result.artifact_error) {
+    }
+    if (result.artifact_error || result.report_error) {
       answer.append(element('p', {
         MOD_PDF_SOURCE_REQUIRED: 'PDF unavailable. A public HTTPS page must be read successfully.',
         MOD_PDF_REPORT_INCOMPLETE: 'PDF unavailable. The report did not complete.',
         MOD_PDF_RENDERER_UNAVAILABLE: 'PDF unavailable. The local renderer is unavailable.',
-      }[result.artifact_error] || 'PDF unavailable. The report could not be rendered.'));
+      }[result.artifact_error || result.report_error] || 'PDF report unavailable · '
+        + explain(result.artifact_error || result.report_error)));
     }
   }
   return {panel, show, selection, clearSelection, setSending, showResult};
@@ -3521,6 +3523,11 @@ async function mountModularChat() {
       DOWNLOAD_TYPE_STRUCTURE: 'The file has an invalid structured format. Download withheld.',
       DOWNLOAD_TYPE_HEADER_MISMATCH: 'The response media type does not match the verified file type. Download withheld.',
       DOWNLOAD_TYPE_HEADER_INVALID: 'The response media type header is missing or invalid. Download withheld.',
+      ZENODO_RECORD_SELECTION_REQUIRED: 'Name one Zenodo record URL to choose the publication.',
+      ZENODO_PDF_AMBIGUOUS: 'The record has multiple PDFs. Specify the exact filename.',
+      ZENODO_PDF_UNAVAILABLE: 'The selected Zenodo record has no matching public PDF.',
+      ZENODO_PDF_TOO_LARGE: 'The selected Zenodo PDF exceeds the existing download limit.',
+      ZENODO_PDF_METADATA_MISMATCH: 'The PDF did not match the selected record metadata.',
       MOD_PDF_SCOPE_DENIED: 'Request the source PDF with the file, profile and tool selections cleared.',
       MOD_PDF_DESTINATION_DENIED: 'Request a PDF download in this session.',
       MOD_AGENT_FETCH_SCOPE_DENIED: 'The model requested a different source. PDF withheld.',
@@ -3673,10 +3680,10 @@ async function mountModularChat() {
       status.textContent = explain(error.message);
       return;
     }
-    // Match the explicit public-download command. The server remains the scope authority.
+    // The server decides whether either download form has exact scope.
     // Omit only the empty Swarm selection; never discard an actual conflicting selection.
     const action = message.trim().replace(/^(?:(?:please|proszę)[ ,]+)?(?:can you |could you |czy mo[zż]esz )?/i, '');
-    const publicDownload = /^(?:download|pobierz) https:\/\/[^\s]+ (?:as|jako) [^\s]+$/i.test(action);
+    const publicDownload = /^(?:download|pobierz)\b/i.test(action);
     const missionSelection = !nosanaTurn && autonomous && autonomous.selection();
     const emptyMission = missionSelection && !Object.keys(missionSelection.roles).length
       && !missionSelection.coding && !missionSelection.destination;
@@ -3728,6 +3735,9 @@ async function mountModularChat() {
           consent.hidden = false;
           status.textContent = 'Review the exact GitHub target and approve the read.';
         } else if (result.github_suggestion) commander?.prefill(result.github_suggestion);
+        else if (result.sources?.length) {
+          appendSources(addMessage('Zenodo', 'Choose one publication by its exact record URL.'), result.sources);
+        }
         return;
       }
       prompt.value = '';
@@ -3753,7 +3763,8 @@ async function mountModularChat() {
       showActivity(result.events || [], {model: result.model, state: result.state,
         requested_output_tokens: result.requested_output_tokens, finish_reason: result.finish_reason,
         generation_sha256: result.generation_sha256, usage: result.usage, generations: result.generations,
-        page_reads: result.page_reads, tool_receipts: result.tool_receipts, artifact: result.artifact_receipt});
+        page_reads: result.page_reads, tool_receipts: result.tool_receipts, artifact: result.artifact_receipt,
+        report: result.report_receipt});
       status.textContent = [labels[skill], result.state,
         result.provider === 'nosana' ? 'Nosana' : '',
         result.state === 'LIVE' ? (result.cost_usd == null ? 'cost unknown' : result.cost_usd + ' USD') : '',

@@ -232,7 +232,8 @@ def test_native_type_diagnostic_unchanged(ports):
 
 
 @pytest.mark.parametrize('header', [b'', b'Content-Type: broken\r\n',
-                                  b'Content-Type: application/pdf\r\nContent-Type: text/plain\r\n'])
+                                  b'Content-Type: application/pdf\r\nContent-Type: text/plain\r\n',
+                                  b'Content-Type: application/pdf\r\nContent-Type: application/pdf\r\n'])
 def test_broker_invalid_media_header_is_distinct(ports, header):
     directory, sink = ports
     wire = FileWire()
@@ -240,3 +241,32 @@ def test_broker_invalid_media_header_is_distinct(ports, header):
     with pytest.raises(ExactCallError, match='^DOWNLOAD_TYPE_HEADER_INVALID$'):
         fetch(wire, sink)
     assert not list(directory.iterdir())
+
+
+@pytest.mark.parametrize(('second_type', 'expected_size', 'error'), [
+    ('application/octet-stream', len(PDF), None),
+    ('text/plain', len(PDF), 'DOWNLOAD_TYPE_HEADER_INVALID'),
+    ('application/octet-stream', len(PDF) + 1, 'ZENODO_PDF_METADATA_MISMATCH'),
+])
+def test_metadata_bound_zenodo_pdf_requires_unambiguous_type_and_exact_size(
+        ports, second_type, expected_size, error):
+    directory, sink = ports
+    url = 'https://zenodo.org/api/records/42/files/paper.pdf/content'
+    wire = FileWire()
+    wire.responses = [wire.ok(
+        PDF, f'Content-Type: application/octet-stream\r\nContent-Type: {second_type}\r\n'.encode())]
+
+    def retrieve():
+        return public_web.download_public(
+            url, NAME, OP, sink, DownloadWireBudget(attempts=3, wire_bytes=80, seconds=10),
+            CancellationToken(), time.monotonic() + 10, offline_wire=wire,
+            allowed_urls={url}, protected=lambda *_, **_kw: False,
+            expected_zenodo_size=expected_size)
+
+    if error is None:
+        assert sink.read_broker(retrieve()) == PDF
+    else:
+        with pytest.raises(ExactCallError, match=error):
+            retrieve()
+        assert not (directory / NAME).exists()
+        assert not (directory / f'.{NAME}.receipt.json').exists()

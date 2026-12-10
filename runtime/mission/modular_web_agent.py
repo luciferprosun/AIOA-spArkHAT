@@ -45,7 +45,7 @@ DEFINITIONS = [
 
 class WebAgentTurn:
     def __init__(self, documents=None, commander=None, *, url_scope=None, require_read=False,
-                 bound_document=None, zenodo=False, download=None):
+                 bound_document=None, zenodo=False, download=None, zenodo_download=None):
         self.generations = []
         self.sources = []
         self.page_reads = []
@@ -55,9 +55,13 @@ class WebAgentTurn:
         self.require_read = require_read
         self.bound_document = bound_document
         self.zenodo = zenodo
+        self.zenodo_records = []
         self.download = download
+        self.zenodo_download = zenodo_download
         self.download_receipt = None
         self.download_error = None
+        self.download_excerpt_sha256 = None
+        self.summary_error = None
 
     def _observe(self, request_id, cost, usage):
         self.generations.append({'generation_sha256': hashlib.sha256(request_id.encode()).hexdigest()
@@ -112,6 +116,18 @@ class WebAgentTurn:
             limit = 1
         if self.download:
             download_url, filename, operation_id, download_ports = self.download
+            expected_size = None
+            if self.zenodo_download:
+                record, selected_file, _ = self.zenodo_download
+                try:
+                    download_url, expected_size = public_web.resolve_zenodo_pdf(
+                        record, selected_file, cancel, deadline, protected=protected)
+                except ExactCallError as error:
+                    cancel.check(deadline)
+                    self.download_error = error.code
+                    self.sources.append(record)
+                    progress('TOOL_UNAVAILABLE', DOWNLOAD_TOOL, error.code)
+                    return 'The selected public PDF is unavailable.', 'stop', 'BROKER_DOWNLOAD_UNAVAILABLE'
             definitions = [{'type': 'function', 'function': {
                 'name': DOWNLOAD_TOOL, 'description': 'Retain the exact owner-scoped public HTTPS file.',
                 'parameters': {'type': 'object', 'properties': {
@@ -190,12 +206,32 @@ class WebAgentTurn:
                     if name != DOWNLOAD_TOOL or fields != {'url': download_url, 'filename': filename}:
                         raise ExactCallError('DOWNLOAD_SCOPE')
                     sink, budget = download_ports()
-                    self.download_receipt = public_web.download_public(
+                    receipt = public_web.download_public(
                         download_url, filename, operation_id, sink, budget, cancel, deadline,
-                        allowed_urls={download_url}, protected=protected)
-                    result = {'receipt': asdict(self.download_receipt)}
-                    self.sources.append(self.download_receipt.source_url)
-                    progress('TOOL_RESULT', name, self.download_receipt.origin)
+                        allowed_urls={download_url}, protected=protected,
+                        **({'expected_zenodo_size': expected_size} if self.zenodo_download else {}))
+                    self.download_receipt = receipt
+                    result = {'receipt': asdict(receipt)}
+                    self.sources.append(receipt.source_url)
+                    progress('TOOL_RESULT', name, receipt.origin)
+                    if self.zenodo_download and self.zenodo_download[2]:
+                        from runtime.browser_agent.sparkhat_browser.download_sink import DownloadRejected
+                        from runtime.mission.modular_documents import TEXT_LIMIT, pdf_text, safe_text
+
+                        try:
+                            extracted = pdf_text(sink.read_broker(receipt), allow_excerpt=True).decode('utf-8')
+                            excerpt = ''.join(char if char.isprintable() or char in '\n\r\t' else ' '
+                                              for char in extracted)
+                            if not safe_text(excerpt, TEXT_LIMIT, protected_values):
+                                raise ExactCallError('MOD_DOCUMENT_UNSAFE_TEXT')
+                        except (ExactCallError, ValueError, DownloadRejected) as error:
+                            cancel.check(deadline)
+                            self.summary_error = getattr(error, 'code', 'MOD_PDF_TEXT_UNAVAILABLE')
+                            progress('TOOL_UNAVAILABLE', 'pdf_extract', self.summary_error)
+                            return ('The broker verified the public PDF. A grounded summary is unavailable.',
+                                    'stop', 'BROKER_DOWNLOAD_VERIFIED')
+                        self.download_excerpt_sha256 = hashlib.sha256(excerpt.encode()).hexdigest()
+                        result['extracted_pdf_text'] = excerpt
                 elif name in commander_specs:
                     envelope = 'untrusted_commander_data'
                     result = self.commander.dispatch(name, fields, protected, cancel, deadline)
@@ -221,6 +257,9 @@ class WebAgentTurn:
                     result = self._dispatch(name, fields, web_index, allowed_urls, cancel, deadline, protected,
                                             zenodo=self.zenodo)
                     sources = [row['url'] for row in result['results']] if name == 'web_search' else [result['url']]
+                    if self.zenodo and name == 'web_search':
+                        self.zenodo_records.extend(
+                            url for url in dict.fromkeys(sources) if public_web.zenodo_record_id(url) is not None)
                     if name == 'web_fetch':
                         # fetch_page returns an excerpt only after a successful HTTP 200 read.
                         self.page_reads.append({'requested_url': fields['url'], 'url': result['url'],

@@ -14,7 +14,7 @@ import threading
 import time
 from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit
 
-from runtime.browser_agent.sparkhat_browser.download_sink import DownloadRejected
+from runtime.browser_agent.sparkhat_browser.download_sink import DEFAULT_MAX_BYTES, DownloadRejected
 from runtime.meta_hackathon.network_admission import _public_ips
 from providers.exact import CancellationToken, ExactCallError, _SettlementHTTPResponse
 from runtime.secret_redaction import contains_sensitive_material, redact_sensitive_text
@@ -29,6 +29,7 @@ _MAX_BYTES = 512 * 1024
 _RESOLVERS = threading.BoundedSemaphore(2)
 _DOCUMENT_STEP = ContextVar('owner_document_step', default=None)
 _LABEL = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+_ZENODO_ID = r'[1-9][0-9]{0,18}'
 
 
 def page_url(url, *, search=False):
@@ -47,7 +48,9 @@ def page_url(url, *, search=False):
                 or any(label.startswith('xn--') for label in host.split('.'))
                 or ('?' in url and not search) or contains_sensitive_material(decoded)):
             raise ValueError
-        if search and _SEARCH_ENDPOINTS.get(host) != parsed.path:
+        record = (host == _ZENODO_HOST and not parsed.query
+                  and re.fullmatch(rf'/api/records/{_ZENODO_ID}', parsed.path))
+        if search and _SEARCH_ENDPOINTS.get(host) != parsed.path and not record:
             raise ValueError
         return parsed
     except (ValueError, TypeError, AttributeError):
@@ -284,7 +287,7 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
 
 
 def download_public(url, name, operation_id, sink, budget, cancel, deadline, *,
-                    allowed_urls, protected, offline_wire=None):
+                    allowed_urls, protected, offline_wire=None, expected_zenodo_size=None):
     """Retain one operation-scoped public file using the document HTTPS broker."""
     if (type(operation_id) is not str or not re.fullmatch('[a-f0-9]{32}', operation_id)
             or url not in allowed_urls):
@@ -292,6 +295,12 @@ def download_public(url, name, operation_id, sink, budget, cancel, deadline, *,
     parsed = page_url(url)
     if protected(name):
         raise ExactCallError('DOWNLOAD_PROTECTED_VALUE')
+    if expected_zenodo_size is not None and (
+            type(expected_zenodo_size) is not int or not 1 <= expected_zenodo_size <= DEFAULT_MAX_BYTES
+            or parsed.hostname != _ZENODO_HOST or not re.fullmatch(
+                rf'/api/records/{_ZENODO_ID}/files/[^/]+/content', parsed.path)
+            or not name.endswith('.pdf')):
+        raise ExactCallError('ZENODO_FILE_SCOPE')
     deadline = min(deadline, budget.deadline)
 
     def check():
@@ -310,6 +319,14 @@ def download_public(url, name, operation_id, sink, budget, cancel, deadline, *,
         types = response.headers.get_all('Content-Type', [])
         if response.version != 11 or response.headers.defects:
             raise ExactCallError('DOWNLOAD_RESPONSE')
+        headers = tuple(response.getheaders())
+        # Zenodo's file endpoint currently repeats the same media type. Accept
+        # only this proven equivalent on an exact metadata-bound PDF request.
+        if (expected_zenodo_size is not None and len(types) == 2 and types[0] == types[1]
+                and types[0] in ('application/octet-stream', 'application/pdf')):
+            types = types[:1]
+            headers = tuple((key, value) for key, value in headers if key.lower() != 'content-type')
+            headers += (('Content-Type', types[0]),)
         if (len(types) != 1
                 or not re.fullmatch(r'[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+', types[0].partition(';')[0].strip())):
             raise ExactCallError('DOWNLOAD_TYPE_HEADER_INVALID')
@@ -320,13 +337,16 @@ def download_public(url, name, operation_id, sink, budget, cancel, deadline, *,
             return response.fp.read(size)
 
         receipt = budget.capture_response(
-            sink, name, status=response.status, headers=tuple(response.getheaders()), read=read,
+            sink, name, status=response.status, headers=headers, read=read,
             allowed=check, broker_receipt={
                 'operation_id': operation_id, 'requested_url': url, 'source_url': final_url,
                 'redirects': tuple(visited[1:]), 'content_type': response.headers.get_content_type(),
                 'protected': protected,
             })
         try:
+            if expected_zenodo_size is not None and (
+                    receipt.size != expected_zenodo_size or receipt.mime != 'application/pdf'):
+                raise ExactCallError('ZENODO_PDF_METADATA_MISMATCH')
             sink.read_broker(receipt)
             check()
         except Exception:
@@ -541,3 +561,50 @@ def search_zenodo(query, cancel, deadline, *, protected):
         return {'index': 'Zenodo', 'results': results}
     except (ValueError, KeyError, TypeError, RecursionError):
         raise ExactCallError('WEB_SEARCH_RESPONSE_INVALID') from None
+
+
+def zenodo_record_id(url):
+    match = re.fullmatch(rf'https://zenodo\.org/records/({_ZENODO_ID})', url)
+    return int(match[1]) if match else None
+
+
+def resolve_zenodo_pdf(record_url, filename, cancel, deadline, *, protected):
+    """Project one small PDF from the exact selected public record's own metadata."""
+    record_id = zenodo_record_id(record_url)
+    if record_id is None:
+        raise ExactCallError('ZENODO_RECORD_SCOPE')
+    endpoint = f'https://{_ZENODO_HOST}/api/records/{record_id}'
+    _, _, raw, truncated = _get(endpoint, cancel, deadline, search=True, protected=protected,
+                                 allowed_urls=lambda url: url == endpoint)
+    try:
+        data = json.loads(raw)
+        files = data['files']
+        if truncated or type(data['id']) is not int or data['id'] != record_id or type(files) is not list or len(files) > 100:
+            raise ValueError
+        if data['metadata'].get('access_right') != 'open':
+            raise ExactCallError('ZENODO_RECORD_NOT_OPEN')
+        candidates = []
+        for item in files:
+            name, size = item['key'], item['size']
+            if not isinstance(name, str) or not name.lower().endswith('.pdf') or (
+                    filename is not None and filename != name):
+                continue
+            if (not name.isprintable() or '/' in name or '\\' in name or len(name.encode()) > 180
+                    or protected(name) or type(size) is not int or size < 1):
+                raise ValueError
+            url = item.get('links', {}).get('content') or item.get('links', {}).get('self')
+            parsed = page_url(url)
+            if parsed.hostname != _ZENODO_HOST or unquote(parsed.path) != (
+                    f'/api/records/{record_id}/files/{name}/content'):
+                raise ExactCallError('ZENODO_FILE_SCOPE')
+            candidates.append((url, size))
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        raise ExactCallError('ZENODO_RECORD_RESPONSE_INVALID') from None
+    if not candidates:
+        raise ExactCallError('ZENODO_PDF_UNAVAILABLE')
+    if len(candidates) != 1:
+        raise ExactCallError('ZENODO_PDF_AMBIGUOUS')
+    url, size = candidates[0]
+    if size > DEFAULT_MAX_BYTES:
+        raise ExactCallError('ZENODO_PDF_TOO_LARGE')
+    return url, size

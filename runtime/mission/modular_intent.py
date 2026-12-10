@@ -65,8 +65,9 @@ REPO = re.compile(r'\b(?:repository|repozytori\w*|repo|github)\b', re.I)
 REPO_NAME = re.compile(r'(?<![\w/.-])([\w.-]+/[\w.-]+)(?![\w/.-])', re.ASCII)
 REPO_URL = re.compile(r'https://github\.com/([\w.-]+/[\w.-]+)(?=[/\s?#),.`]|$)', re.I | re.ASCII)
 REPO_FILE = re.compile(r'(?:`([^\x60\n]+)`|(?<![\w/.-])([\w./-]+\.(?:py|md|txt|js|json|yaml|toml|css|html))\b)', re.I)
+BARE_README = re.compile(r'(?<![\w/.-])README(?![\w/.-])', re.I)
 EXPLICIT_REPO_FILE = re.compile(r'\b(?:file|plik)\w*\s+`([^`\n]+)`', re.I)
-REPO_BRANCH = re.compile(r'\bbranch\s+`?([\w./-]+)`?', re.I)
+REPO_BRANCH = re.compile(r'\b(?:branch|gałąź|gałęzi)\s+`?([\w./-]+)`?', re.I)
 CONNECTOR = re.compile(r'\b(?:browser lab|mcp)\b', re.I)
 EFFECT = re.compile(
     r'^(?:(?:send(?!\s+me\b)|publish|push|merge|delete|deploy|install|execute|commit|wyślij|opublikuj|'
@@ -93,6 +94,24 @@ def public_download_scope(prompt):
     return match.groups() if match else None
 
 
+def zenodo_download_request(prompt):
+    """Recognize the owner's instruction to download a specific or just-observed record."""
+    action = ACTION.sub('', prompt.strip(), count=1)
+    target = r'https://zenodo\.org/records/[1-9][0-9]{0,18}'
+    work = (r'(?:tę (?:publiczną )?(?:pracę|publikację)|wybraną (?:publiczną )?pracę|'
+            r'(?:this|the selected) (?:public )?(?:paper|record))')
+    match = re.fullmatch(
+        rf'(?:download|pobierz) (?:(?P<url>{target})|{work}(?: (?:from|z) (?P<reference>{target}))?)'
+        r'(?: (?:file|plik) `(?P<file>[\w.-]{1,80}\.pdf)`)?'
+        r'(?P<summary> (?:and (?:make a PDF summary|summarize (?:it )?as (?:a )?PDF)|'
+        r'i (?:zrób streszczenie PDF|(?:streść|podsumuj)(?: ją)? jako PDF)))?[.!?]?',
+        action, re.IGNORECASE,
+    )
+    if match:
+        return match['url'] or match['reference'], match['file'], bool(match['summary'])
+    return None
+
+
 def repository_targets(prompt):
     """Extract explicit names, branches and paths without selecting a grant."""
     body = HTTPS.sub('', prompt)
@@ -101,6 +120,8 @@ def repository_targets(prompt):
     paths = {first or second for first, second in REPO_FILE.findall(body)}
     paths = {path for path in paths if not REPO_NAME.fullmatch(path) or '.' in path.split('/')[-1]}
     paths.update(EXPLICIT_REPO_FILE.findall(body))
+    if not paths and BARE_README.search(body):
+        paths.add('README.md')
     names = {name.rstrip('.') for name in REPO_URL.findall(prompt)} | {
         name.rstrip('.') for name in REPO_NAME.findall(body) if name not in paths
     }
@@ -129,10 +150,12 @@ def classify(prompt, *, files=False, connector=False, github_grant=False, recent
     prose = HTTPS.sub('', action)
     if EFFECT.match(prose):
         return Intent(Skill.CHAT, 'MOD_UNIFIED_EFFECT_HELD')
-    if public_download_scope(prompt):
+    if public_download_scope(prompt) or zenodo_download_request(prompt):
         return Intent(Skill.WEB, 'DOWNLOAD_SCOPE' if files or connector else None)
     drafting = DRAFT.match(prose) and (CODE.search(prose) or has_draft and REVISE.search(prose))
-    repo = REPO.search(prose) or REPO_URL.search(action)
+    repo = (REPO.search(prose) or REPO_URL.search(action)
+            or READ.match(prose) and not urls and REPO_NAME.search(prose)
+            and (BARE_README.search(prose) or REPO_FILE.search(prose)))
     target = None
     ambiguous = False
     if repo:
@@ -142,7 +165,7 @@ def classify(prompt, *, files=False, connector=False, github_grant=False, recent
             target = next(iter(names)), next(iter(branches), 'main'), next(iter(paths), '')
     if drafting and repo:
         return Intent(Skill.CODING, 'MOD_REPOSITORY_EDIT_HELD' if target and target[2]
-                      else 'MOD_EXACT_REPOSITORY_PATH_REQUIRED')
+                      else 'MOD_EXACT_REPOSITORY_PATH_REQUIRED', github=target)
     if not DISCUSSION.match(prose) and (MISSION.match(prose) or not drafting and STAGES.search(prose)):
         return Intent(Skill.MISSION)
     if CONNECTOR.search(prose) and not DISCUSSION.match(prose) and not connector:

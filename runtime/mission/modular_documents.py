@@ -46,7 +46,7 @@ def safe_text(value, maximum, protected):
             and not any(secret and secret in value for secret in protected))
 
 
-def pdf_text(raw):
+def pdf_text(raw, *, allow_excerpt=False):
     """Use the existing knowledge extractor's local Poppler parser, on stdin only."""
     parser = shutil.which('pdftotext')
     if not parser:
@@ -77,6 +77,11 @@ def pdf_text(raw):
                         return bytes(result)
                     result.extend(chunk)
                     if len(result) > TEXT_LIMIT:
+                        if allow_excerpt:
+                            import codecs
+
+                            text, _ = codecs.utf_8_decode(bytes(result[:TEXT_LIMIT]), 'strict', False)
+                            return text.encode('utf-8')
                         raise ExactCallError('MOD_DOCUMENT_TEXT_LIMIT')
                     if time.monotonic() >= deadline:
                         break
