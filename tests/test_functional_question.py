@@ -373,6 +373,56 @@ class FunctionalQuestionTests(unittest.TestCase):
         self.assertEqual(self.approve(token, plan)[0], 409)
         self.assertEqual(len(self.fixture.requests), 5)
 
+    def test_modular_document_link_requires_owner_and_cannot_reach_api(self):
+        question = QuestionMission(self.root, modular='TEST')
+        self.addCleanup(question.close)
+        server = self.enterContext(make_server('127.0.0.1', 0, WebRuntimeService(question=question)))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(server.shutdown)
+        self.port = server.server_port
+        navigation = {
+            'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'navigate',
+            'Sec-Fetch-Dest': 'document', 'Sec-Fetch-User': '?1', 'Referer': 'https://other.invalid/',
+        }
+
+        def request(method='GET', path='/', *, authorized=False, headers=navigation):
+            connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+            try:
+                fields = dict(headers)
+                if authorized:
+                    fields['Authorization'] = self.auth
+                connection.request(method, path, headers=fields)
+                response = connection.getresponse()
+                response.read()
+                return response.status, response.getheader('Content-Type'), response.getheader('WWW-Authenticate')
+            finally:
+                connection.close()
+
+        status, _, challenge = request()
+        self.assertEqual(status, 401)
+        self.assertTrue(challenge.startswith('Basic '))
+        status, content, challenge = request(authorized=True)
+        self.assertEqual(status, 200)
+        self.assertTrue(content.startswith('text/html'))
+        self.assertIsNone(challenge)
+        self.assertEqual({}, question._sessions)
+        for method, path, fields in (
+            ('GET', '/api/session', navigation), ('GET', '/?extra=1', navigation),
+            ('GET', '//', navigation), ('GET', '/app.js', navigation),
+            ('POST', '/api/mod/chat', navigation),
+            ('GET', '/', {**navigation, 'Origin': 'https://other.invalid'}),
+            ('GET', '/', {**navigation, 'Origin': f'http://127.0.0.1:{self.port}'}),
+            ('GET', '/', {**navigation, 'Host': 'other.invalid'}),
+            ('GET', '/', {**navigation, 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Dest': 'empty'}),
+            ('GET', '/', {**navigation, 'Sec-Fetch-Dest': 'iframe'}),
+            ('GET', '/', {k: v for k, v in navigation.items() if k != 'Sec-Fetch-User'}),
+            ('GET', '/', {**navigation, 'Forwarded': 'host=other.invalid'}),
+        ):
+            with self.subTest(method=method, path=path, headers=fields):
+                self.assertEqual(request(method, path, authorized=True, headers=fields)[0], 403)
+
     def test_effect_paths_and_client_authority_are_denied(self):
         self.start_server()
         self.assertEqual(self.request('GET', '/api/session', authenticated=False)[0], 401)

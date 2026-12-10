@@ -1490,11 +1490,25 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
         console_navigation = (self.command == 'GET' and self.path in ('/devices','/coding')
             and self.headers.get_all('Sec-Fetch-Mode', []) == ['navigate']
             and self.headers.get_all('Sec-Fetch-Dest', []) == ['document'])
+        # A clicked link can reach the modular UI's Basic challenge. This is
+        # only the static entry document; session and API requests get no exemption.
+        question_navigation = (
+            self._bounded_profile is None and not mobile_only
+            and getattr(getattr(self.runtime_service, 'question', None), 'modular', None) is not None
+            and self.server.server_address[0] == self.client_address[0] == '127.0.0.1'
+            and hosts == [f'127.0.0.1:{port}'] and not origins
+            and self.command == 'GET' and self.path == '/' and self.requestline.split()[1] == '/'
+            and self.headers.get_all('Sec-Fetch-Site', []) == ['cross-site']
+            and self.headers.get_all('Sec-Fetch-Mode', []) == ['navigate']
+            and self.headers.get_all('Sec-Fetch-Dest', []) == ['document']
+            and self.headers.get_all('Sec-Fetch-User', []) == ['?1']
+        )
         if len(hosts) != 1 or hosts[0].lower() not in allowed_hosts:
             return self._native_denied('READ_HOST', error='local_origin_required')
         if not valid_origin or (mobile_only and self.command=='POST' and self.path=='/devices' and not console_delivery):
             return self._native_denied('READ_ORIGIN', error='local_origin_required')
-        if self.headers.get('Sec-Fetch-Site') == 'cross-site' and not (console_navigation or console_delivery):
+        if self.headers.get('Sec-Fetch-Site') == 'cross-site' and not (
+                console_navigation or console_delivery or question_navigation):
             return self._native_denied('READ_FETCH_SITE', error='local_origin_required')
         return True
 
