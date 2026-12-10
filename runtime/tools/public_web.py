@@ -14,6 +14,7 @@ import threading
 import time
 from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit
 
+from runtime.browser_agent.sparkhat_browser.download_sink import DownloadRejected
 from runtime.meta_hackathon.network_admission import _public_ips
 from providers.exact import CancellationToken, ExactCallError, _SettlementHTTPResponse
 from runtime.secret_redaction import contains_sensitive_material, redact_sensitive_text
@@ -132,8 +133,44 @@ def _origin_redirect(location, origin):
     raise ExactCallError('WEB_REDIRECT_DENIED')
 
 
+class _DownloadHeaders:
+    """Unbuffered TLS reads so parsing response headers does not prefetch body bytes."""
+
+    def __init__(self, transport):
+        self.stream = transport.makefile('rb', buffering=0)
+        self.remaining = 32 * 1024
+
+    def readline(self, limit):
+        line = self.stream.readline(min(limit, self.remaining + 1))
+        self.remaining -= len(line)
+        if self.remaining < 0 or not line.endswith(b'\r\n'):
+            raise ExactCallError('DOWNLOAD_RESPONSE')
+        return line
+
+    def read(self, size):
+        return self.stream.read(size)
+
+    def close(self):
+        self.stream.close()
+
+    def flush(self):
+        self.stream.flush()
+
+
+class _DownloadHTTPResponse(_SettlementHTTPResponse):
+    def __init__(self, sock, *args, **kwargs):
+        super().__init__(sock, *args, **kwargs)
+        try:
+            unbuffered = _DownloadHeaders(sock)
+        except BaseException:
+            self.close()
+            raise
+        self.fp.close()  # The default stream has not been read.
+        self.fp = unbuffered
+
+
 def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, origin=None,
-         offline_wire=None, origin_pins=None):
+         offline_wire=None, origin_pins=None, file_response=None, allowed_urls=None):
     def check():
         cancel.check(deadline)
 
@@ -142,6 +179,8 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
         pinned = set()
     for _ in range(3):
         check()
+        if allowed_urls is not None and not allowed_urls(url):
+            raise ExactCallError('WEB_REDIRECT_DENIED')
         parsed = origin_page_url(url, origin) if pinned is not None else page_url(url, search=search)
         if protected(unquote(url)):
             raise ExactCallError('WEB_PROTECTED_VALUE')
@@ -152,7 +191,7 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
         context = ssl.create_default_context() if offline_wire is None else offline_wire
         open_socket = socket.socket if offline_wire is None else offline_wire.socket
         connection = http.client.HTTPSConnection(parsed.hostname, context=context)
-        connection.response_class = _SettlementHTTPResponse
+        connection.response_class = _SettlementHTTPResponse if file_response is None else _DownloadHTTPResponse
         connection.auto_open = 0
         watchdog = threading.Timer(max(.001, deadline - time.monotonic()), cancel.interrupt_transport)
         watchdog.daemon = True
@@ -182,7 +221,8 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
                 connection.request('GET', target, headers={
                     'User-Agent': 'AIOA-spArkHAT/0.2 (https://github.com/luciferprosun/AIOA-spArkHAT)',
                     'Accept-Encoding': 'identity',
-                    'Accept': 'application/json' if search else 'text/html, text/plain',
+                    'Accept': ('*/*' if file_response is not None else
+                               'application/json' if search else 'text/html, text/plain'),
                 })
                 with connection.getresponse() as response:
                     check()
@@ -195,6 +235,8 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
                         continue
                     if response.status != 200:
                         raise ExactCallError(f'WEB_HTTP_{response.status}')
+                    if file_response is not None:
+                        return file_response(url, response, transport)
                     if pinned is not None:
                         if (len(response.headers.get_all('Content-Type', [])) != 1
                                 or any(len(response.headers.get_all(header, [])) > 1 for header in
@@ -227,6 +269,8 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
                     if pinned is not None and truncated:
                         raise ExactCallError('WEB_DOCUMENT_TOO_LARGE')
                     return url, content_type, bytes(body[:_MAX_BYTES]), truncated
+        except DownloadRejected as error:
+            raise ExactCallError(str(error)) from None
         except (OSError, http.client.HTTPException, ValueError):
             check()
             raise ExactCallError('WEB_TRANSPORT_UNAVAILABLE') from None
@@ -237,6 +281,68 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
             cancel.detach()
             connection.close()
     raise ExactCallError('WEB_REDIRECT_LIMIT')
+
+
+def download_public(url, name, operation_id, sink, budget, cancel, deadline, *,
+                    allowed_urls, protected, offline_wire=None):
+    """Retain one operation-scoped public file using the document HTTPS broker."""
+    if (type(operation_id) is not str or not re.fullmatch('[a-f0-9]{32}', operation_id)
+            or url not in allowed_urls):
+        raise ExactCallError('DOWNLOAD_SCOPE')
+    parsed = page_url(url)
+    if protected(name):
+        raise ExactCallError('DOWNLOAD_PROTECTED_VALUE')
+    deadline = min(deadline, budget.deadline)
+
+    def check():
+        cancel.check(deadline)
+        return True
+
+    visited = []
+
+    def allow_url(value):
+        if value not in allowed_urls:
+            return False
+        visited.append(value)
+        return True
+
+    def capture(final_url, response, transport):
+        types = response.headers.get_all('Content-Type', [])
+        if (response.version != 11 or response.headers.defects or len(types) != 1
+                or not re.fullmatch(r'[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+', types[0].partition(';')[0].strip())):
+            raise ExactCallError('DOWNLOAD_RESPONSE')
+
+        def read(size, remaining):
+            check()
+            transport.settimeout(max(.001, min(remaining, deadline - time.monotonic())))
+            return response.fp.read(size)
+
+        receipt = budget.capture_response(
+            sink, name, status=response.status, headers=tuple(response.getheaders()), read=read,
+            allowed=check, broker_receipt={
+                'operation_id': operation_id, 'requested_url': url, 'source_url': final_url,
+                'redirects': tuple(visited[1:]), 'content_type': response.headers.get_content_type(),
+                'protected': protected,
+            })
+        try:
+            sink.read_broker(receipt)
+            check()
+        except Exception:
+            try:
+                sink.quarantine_broker(receipt)
+            except DownloadRejected:
+                pass  # The failed transport never gives the receipt to the session.
+            raise
+        return receipt
+
+    try:
+        check()
+        budget.require_available()
+        sink.preflight(name)
+        return _get(url, cancel, deadline, origin=f'https://{parsed.hostname}', protected=protected,
+                    allowed_urls=allow_url, file_response=capture, offline_wire=offline_wire)
+    except DownloadRejected as error:
+        raise ExactCallError(str(error)) from None
 
 
 class _PageLinks(HTMLParser):

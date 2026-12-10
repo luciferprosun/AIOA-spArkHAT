@@ -9,6 +9,7 @@ import os
 import re
 import stat
 import threading
+import uuid
 from collections import deque
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -39,6 +40,19 @@ class DownloadReceipt:
     sha256: str
     size: int
     mime: str
+
+
+@dataclass(frozen=True)
+class BrokerDownloadReceipt(DownloadReceipt):
+    operation_id: str
+    requested_url: str
+    source_url: str
+    redirects: tuple[str, ...]
+    origin: str = "broker"
+
+
+def _receipt_bytes(receipt):
+    return json.dumps(asdict(receipt), sort_keys=True).encode("ascii") + b"\n"
 
 
 def _safe_suffix(name: str) -> str:
@@ -156,11 +170,92 @@ class DownloadSink:
         """Read a streaming source in bounded chunks (at most cap + one byte)."""
         return self._capture(name, stream, allowed=allowed)
 
+    def capture_broker(self, name, stream, *, operation_id, requested_url, source_url,
+                       redirects, content_type, protected, allowed):
+        def verify(receipt, contents):
+            if content_type not in (receipt.mime, "application/octet-stream"):
+                raise DownloadRejected("DOWNLOAD_TYPE")
+            text = contents.decode("utf-8", "replace")
+            if protected(text, detect_common=receipt.mime.startswith("text/") or receipt.mime == "application/json"):
+                raise DownloadRejected("DOWNLOAD_PROTECTED_VALUE")
+            return BrokerDownloadReceipt(
+                **asdict(receipt), operation_id=operation_id, requested_url=requested_url,
+                source_url=source_url, redirects=redirects)
+
+        return self._capture(name, stream, allowed=allowed, verify_receipt=verify)
+
+    def preflight(self, name):
+        _safe_suffix(name)
+        try:
+            with open_directory(self._destination) as directory:
+                self._check_destination(directory)
+                for entry in (name, f".{name}.receipt.json"):
+                    try:
+                        os.stat(entry, dir_fd=directory, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    raise DownloadRejected("DOWNLOAD_EXISTS")
+        except OSError:
+            raise DownloadRejected("DOWNLOAD_DESTINATION") from None
+
+    def read_broker(self, expected: BrokerDownloadReceipt) -> bytes:
+        """Reopen and verify both entries against the session's exact receipt."""
+        name = expected.name
+        suffix = _safe_suffix(name)
+        record_name = f".{name}.receipt.json"
+        encoded = _receipt_bytes(expected)
+        try:
+            with (read_file(self._destination / record_name) as (record, directory),
+                  read_file(self._destination / name) as (source, source_directory)):
+                self._check_destination(directory)
+                self._check_destination(source_directory)
+                snapshots = []
+                for handle, length in ((record, len(encoded)), (source, expected.size)):
+                    info = os.fstat(handle.fileno())
+                    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                            or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+                            or info.st_size != length):
+                        raise DownloadRejected("DOWNLOAD_RECEIPT_UNAVAILABLE")
+                    snapshots.append(stamp(info))
+                contents = source.read(self._max_bytes + 1)
+                if (len(contents) != expected.size or expected.size > self._max_bytes
+                        or hashlib.sha256(contents).hexdigest() != expected.sha256
+                        or _verified_mime(contents, suffix) != expected.mime):
+                    raise DownloadRejected("DOWNLOAD_RECEIPT_UNAVAILABLE")
+                self._check_receipt(record, snapshots[0], directory, record_name, encoded)
+                self._check_destination(directory)
+                if (not _same_inode(source, directory, name)
+                        or stamp(os.fstat(source.fileno())) != snapshots[1]):
+                    raise DownloadRejected("DOWNLOAD_RECEIPT_UNAVAILABLE")
+                return contents
+        except (OSError, ValueError, RecursionError, csv.Error):
+            raise DownloadRejected("DOWNLOAD_RECEIPT_UNAVAILABLE") from None
+
+    def quarantine_broker(self, expected: BrokerDownloadReceipt):
+        """Remove an unavailable or abandoned pair from its dedicated broker scope."""
+        name = expected.name
+        _safe_suffix(name)
+        try:
+            with open_directory(self._destination) as directory:
+                self._check_destination(directory)
+                quarantine = f".quarantine-{uuid.uuid4().hex}"
+                os.mkdir(quarantine, 0o700, dir_fd=directory)
+                with open_directory(self._destination / quarantine) as isolated:
+                    for entry in (name, f".{name}.receipt.json"):
+                        try:
+                            os.rename(entry, entry, src_dir_fd=directory, dst_dir_fd=isolated)
+                        except FileNotFoundError:
+                            continue
+                    os.fsync(isolated)
+                os.fsync(directory)
+        except OSError:
+            raise DownloadRejected("DOWNLOAD_QUARANTINE_UNAVAILABLE") from None
+
     @property
     def max_bytes(self) -> int:
         return self._max_bytes
 
-    def _capture(self, name, stream, *, verify_source=None, allowed=None) -> DownloadReceipt:
+    def _capture(self, name, stream, *, verify_source=None, allowed=None, verify_receipt=None) -> DownloadReceipt:
         suffix = _safe_suffix(name)
         if not self._lock.acquire(blocking=False):
             raise DownloadRejected("DOWNLOAD_BUSY")
@@ -191,6 +286,8 @@ class DownloadSink:
                         raise DownloadRejected("DOWNLOAD_STAGE_CHANGED")
                     mime = _verified_mime(contents, suffix)
                     receipt = DownloadReceipt(name, digest.hexdigest(), size, mime)
+                    if verify_receipt is not None:
+                        receipt = verify_receipt(receipt, contents)
                     self._retain(directory, staged, receipt, allowed)
                     self._retained += 1
                     return receipt
@@ -208,7 +305,7 @@ class DownloadSink:
     def _retain(self, directory: int, staged: BinaryIO, receipt: DownloadReceipt, allowed) -> None:
         name = receipt.name
         receipt_name = f".{name}.receipt.json"
-        receipt_bytes = json.dumps(asdict(receipt), sort_keys=True).encode("ascii") + b"\n"
+        receipt_bytes = _receipt_bytes(receipt)
         with _anonymous_file(directory) as record:
             record.write(receipt_bytes)
             for item in (staged, record):

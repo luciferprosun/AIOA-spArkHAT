@@ -28,10 +28,18 @@ class DownloadWireBudget:
         self._deadline = time.monotonic() + seconds
         self._lock = threading.Lock()
 
+    @property
+    def deadline(self):
+        return self._deadline
+
+    def require_available(self):
+        if self._attempts_left == 0 or self._wire_left == 0:
+            raise DownloadRejected("DOWNLOAD_QUOTA")
+
     def capture_response(
         self, sink: DownloadSink, name: str, *, status: int,
         headers: tuple[tuple[str, str], ...], read: Callable[[int, float], bytes],
-        allowed: Callable[[], bool],
+        allowed: Callable[[], bool], broker_receipt=None,
     ):
         if not self._lock.acquire(blocking=False):
             raise DownloadRejected("DOWNLOAD_BUSY")
@@ -45,8 +53,7 @@ class DownloadWireBudget:
                 return remaining
 
             check()
-            if self._attempts_left == 0 or self._wire_left == 0:
-                raise DownloadRejected("DOWNLOAD_QUOTA")
+            self.require_available()
             self._attempts_left -= 1
             length = _response_length(status, headers)
             if length is not None and length > min(sink.max_bytes, self._wire_left):
@@ -71,6 +78,8 @@ class DownloadWireBudget:
                 return block
 
             body = _ResponseBody(read_wire, length, sink.max_bytes)
+            if broker_receipt is not None:
+                return sink.capture_broker(name, body, allowed=lambda: check() > 0, **broker_receipt)
             return sink.capture(name, body, allowed=lambda: check() > 0)
         finally:
             self._lock.release()

@@ -1,0 +1,205 @@
+"""Broker fixtures through guarded HTTPS framing and the normal private agent route."""
+import base64
+import hashlib
+from io import BytesIO
+import json
+import time
+
+import pytest
+
+from providers.exact import CancellationToken, ExactCallError
+from providers.tool_calling import ToolCall
+from runtime.browser_agent.sparkhat_browser.download_sink import DownloadSink
+from runtime.browser_agent.sparkhat_browser.download_stream import DownloadWireBudget
+from runtime.mission.modular_chat import CHAT, DOCUMENTS
+from runtime.mission.question import QuestionMission
+from runtime.tools import public_web
+from test_spark_public_navigation import ORIGIN, PUBLIC_IP, WireFixture
+
+URL = ORIGIN + '/paper.pdf'
+NAME = 'paper.pdf'
+OP = 'd' * 32
+PDF = b'%PDF-1.7\nSynthetic broker document\n%%EOF\n'
+
+
+class FileWire(WireFixture):
+    def __init__(self):
+        super().__init__()
+        self.responses = [self.ok(PDF, b'Content-Type: application/pdf\r\nConnection: close\r\n')]
+        self.reads = []
+        self.after_read = lambda: None
+
+    def socket(self, *args):
+        peer = super().socket(*args)
+
+        def makefile(mode, buffering=None):
+            assert mode == 'rb'
+            if buffering is None:
+                return BytesIO()
+            assert buffering == 0
+            fixture = self
+
+            class Frame(BytesIO):
+                def read(self, size):
+                    result = super().read(size)
+                    fixture.reads.append((size, len(result)))
+                    fixture.after_read()
+                    return result
+
+            return Frame(self.responses.pop(0))
+
+        peer.makefile = makefile
+        return peer
+
+
+@pytest.fixture
+def ports(tmp_path):
+    destination = tmp_path / 'broker'
+    destination.mkdir(mode=0o700)
+    return destination, DownloadSink(destination)
+
+
+def fetch(wire, sink, *, cancel=None, urls=frozenset({URL}), budget=None, name=NAME):
+    try:
+        return public_web.download_public(
+            URL, name, OP, sink, budget or DownloadWireBudget(attempts=3, wire_bytes=80, seconds=10),
+            cancel or CancellationToken(), time.monotonic() + 10, offline_wire=wire,
+            allowed_urls=urls, protected=lambda text, **_: 'owner-only-fixture' in text)
+    finally:
+        assert not wire.open_sockets
+
+
+def test_exact_redirect_receipt_readback_and_refuse_overwrite(ports):
+    directory, sink = ports
+    wire = FileWire()
+    final = ORIGIN + '/final.pdf'
+    wire.answers.append((PUBLIC_IP,))
+    wire.responses.insert(0, wire.redirect(b'/final.pdf'))
+    receipt = fetch(wire, sink, urls={URL, final})
+    assert (receipt.operation_id, receipt.origin, receipt.requested_url, receipt.source_url, receipt.redirects) == (
+        OP, 'broker', URL, final, (final,))
+    assert receipt.mime == 'application/pdf'
+    assert receipt.sha256 == hashlib.sha256((directory / NAME).read_bytes()).hexdigest()
+    assert receipt.size == (directory / NAME).stat().st_size == len(PDF)
+    assert sink.read_broker(receipt) == PDF
+    assert len(wire.requests) == 2 and all(b'cookie:' not in request.lower()
+                                         and b'authorization:' not in request.lower() for request in wire.requests)
+    with pytest.raises(ExactCallError, match='DOWNLOAD_EXISTS'):
+        fetch(wire, sink)
+    assert len(wire.requests) == 2
+    assert (directory / NAME).read_bytes() == PDF
+
+
+@pytest.mark.parametrize('location', [b'/unapproved.pdf', b'https://www.example.net/paper.pdf', b'https://example.org:444/a'])
+def test_redirect_refused_before_dns(ports, location):
+    directory, sink = ports
+    wire = FileWire()
+    wire.responses = [wire.redirect(location)]
+    with pytest.raises(ExactCallError, match='WEB_REDIRECT_DENIED'):
+        fetch(wire, sink)
+    assert len(wire.requests) == len(wire.resolved) == 1
+    assert wire.reads == [] and list(directory.iterdir()) == []
+
+
+def test_denied_destination_and_malformed_framing_leave_no_file(ports):
+    directory, sink = ports
+    wire = FileWire()
+    with pytest.raises(ExactCallError, match='DOWNLOAD_NAME'):
+        fetch(wire, sink, name='../paper.pdf')
+    assert not wire.requests
+    wire.responses = [wire.ok(PDF, b'Content-Type: application/pdf\r\nTransfer-Encoding: chunked\r\n')]
+    with pytest.raises(ExactCallError, match='DOWNLOAD_FRAMING'):
+        fetch(wire, sink)
+    assert wire.reads == [] and list(directory.iterdir()) == []
+
+
+def test_chunked_overflow_consumes_only_bounded_wire_bytes(ports):
+    directory, sink = ports
+    wire = FileWire()
+    wire.responses = [b'HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\n'
+                      b'Transfer-Encoding: chunked\r\n\r\n8\r\n%PDF-1.7\r\n100000\r\n']
+    budget = DownloadWireBudget(attempts=2, wire_bytes=22, seconds=10)
+    with pytest.raises(ExactCallError, match='DOWNLOAD_SIZE'):
+        fetch(wire, sink, budget=budget)
+    assert sum(count for _, count in wire.reads) == 21
+    assert list(directory.iterdir()) == []
+
+
+def test_aggregate_and_stop_close_before_receipt(ports):
+    directory, sink = ports
+    wire = FileWire()
+    budget = DownloadWireBudget(attempts=3, wire_bytes=len(PDF), seconds=10)
+    token = CancellationToken()
+    wire.after_read = token.cancel
+    with pytest.raises(ExactCallError, match='CANCELLED'):
+        fetch(wire, sink, budget=budget, cancel=token)
+    assert wire.interrupted.is_set() and wire.reads == [(len(PDF), len(PDF))]
+    assert list(directory.iterdir()) == []
+    with pytest.raises(ExactCallError, match='DOWNLOAD_QUOTA'):
+        fetch(wire, sink, budget=budget)
+    assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize('mismatch', ['missing-file', 'missing-receipt', 'mismatched-bytes', 'mismatched-receipt'])
+def test_typed_model_dispatch_and_receipt_gated_workspace(tmp_path, monkeypatch, mismatch):
+    tmp_path.chmod(0o700)
+    wire = FileWire()
+    monkeypatch.setattr(public_web.socket, 'getaddrinfo', wire.resolve)
+    monkeypatch.setattr(public_web.socket, 'socket', wire.socket)
+    monkeypatch.setattr(public_web.ssl, 'create_default_context', lambda: wire)
+    operator = tmp_path / 'operator.env'
+    operator.write_text('AIOA_QUESTION_TOKEN=' + 'f' * 64 + '\n')
+    operator.chmod(0o600)
+    question = QuestionMission(tmp_path, modular='LIVE', modular_web_agent=True)
+
+    class Model:
+        def catalog(self):
+            return [{'id': 'example/model'}], None
+
+        def supports_agent(self, model):
+            return True
+
+        def generate_agent(self, request, observations, tools, cancel, deadline, *, final, observe, **controls):
+            observe('fixture-second' if final else 'fixture-first', '0', None)
+            assert 'Synthetic broker document' not in repr(observations)
+            if final:
+                assert tools == []
+                assert json.loads(observations[-1].content)['untrusted_web_data']['receipt']['origin'] == 'broker'
+                return 'The broker verified the file.', 'stop', None
+            assert controls['required'] and controls['guard']
+            fn = tools[0]['function']
+            assert len(tools) == 1 and fn['name'] == 'web_download'
+            assert fn['parameters']['properties'] == {
+                'url': {'type': 'string', 'const': URL}, 'filename': {'type': 'string', 'const': NAME}}
+            return None, 'tool_calls', ToolCall('fixture-call', fn['name'], json.dumps({'url': URL, 'filename': NAME}))
+
+    question.modular.live = Model()
+    try:
+        token = question.create_session()['token']
+        body = {'id': OP, 'prompt': f'Download {URL} as {NAME}', 'model': 'example/model', 'mode': 'AUTO'}
+        _, result = question.request(token, 'POST', CHAT, body)
+        assert result['agent_state'] == 'BROKER_DOWNLOAD_VERIFIED'
+        assert result['artifact_draft']['operation_id'] == OP and 'data' not in result['artifact_draft']
+        assert result['artifact_receipt']['sha256'] == hashlib.sha256(PDF).hexdigest()
+        assert base64.b64decode(question.request(token, 'POST', DOCUMENTS, {'download': OP})[1]['data']) == PDF
+        with pytest.raises(ExactCallError, match='DOWNLOAD_RECEIPT_UNAVAILABLE'):
+            question.request(question.create_session()['token'], 'POST', DOCUMENTS, {'download': OP})
+        workspace = next(row for row in question.modular.documents.values() if OP in row.downloads)
+        directory = workspace.root / '.broker'
+        source = directory / NAME
+        receipt = directory / f'.{NAME}.receipt.json'
+        if mismatch == 'missing-file':
+            source.unlink()
+        elif mismatch == 'missing-receipt':
+            receipt.unlink()
+        elif mismatch == 'mismatched-bytes':
+            source.write_bytes(PDF.replace(b'document', b'contents'))
+        else:
+            receipt.write_bytes(b'{}')
+        with pytest.raises(ExactCallError, match='DOWNLOAD_RECEIPT_UNAVAILABLE'):
+            question.request(token, 'POST', DOCUMENTS, {'download': OP})
+        assert list(directory.glob('.quarantine-*'))
+        assert not source.exists() and not receipt.exists()
+        assert not wire.open_sockets and not question.modular.pending
+    finally:
+        question.close()

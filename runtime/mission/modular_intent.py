@@ -86,6 +86,13 @@ def public_urls(text):
     return set(url.rstrip('.,;)]') for url in HTTPS.findall(text))
 
 
+def public_download_scope(prompt):
+    """Only this current-turn command grants a source and workspace filename."""
+    action = ACTION.sub('', prompt.strip(), count=1)
+    match = re.fullmatch(r'(?:download|pobierz) (https://[^\s]+) (?:as|jako) ([^\s]+)', action, re.I)
+    return match.groups() if match else None
+
+
 def repository_targets(prompt):
     """Extract explicit names, branches and paths without selecting a grant."""
     body = HTTPS.sub('', prompt)
@@ -122,6 +129,8 @@ def classify(prompt, *, files=False, connector=False, github_grant=False, recent
     prose = HTTPS.sub('', action)
     if EFFECT.match(prose):
         return Intent(Skill.CHAT, 'MOD_UNIFIED_EFFECT_HELD')
+    if public_download_scope(prompt):
+        return Intent(Skill.WEB, 'DOWNLOAD_SCOPE' if files or connector else None)
     drafting = DRAFT.match(prose) and (CODE.search(prose) or has_draft and REVISE.search(prose))
     repo = REPO.search(prose) or REPO_URL.search(action)
     target = None

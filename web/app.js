@@ -2097,16 +2097,19 @@ function mountAgentWorkspace(post, explain) {
     }
     if (result.artifact_draft) {
       const artifact = result.artifact_draft;
-      const feedback = element('p', (artifact.media_type === 'application/pdf' ? 'PDF report' : 'Downloadable draft')
+      const feedback = element('p', (artifact.origin === 'broker' ? 'Public file · HTTPS broker' :
+        artifact.media_type === 'application/pdf' ? 'PDF report' : 'Downloadable draft')
         + ' · ' + artifact.bytes + ' bytes · SHA-256 ' + artifact.sha256);
       feedback.setAttribute('role', 'status');
       answer.append(feedback, button('Download ' + artifact.name, async () => {
         try {
-          await downloadWorkspaceArtifact(artifact);
+          await downloadWorkspaceArtifact(artifact, post);
         } catch (_error) {
-          feedback.textContent = 'PDF verification failed. Download withheld.';
+          feedback.textContent = 'Artifact verification failed. Download withheld.';
         }
       }));
+    } else if (result.download_error) {
+      answer.append(element('p', explain(result.download_error)));
     } else if (result.artifact_error) {
       answer.append(element('p', {
         MOD_PDF_SOURCE_REQUIRED: 'PDF unavailable. A public HTTPS page must be read successfully.',
@@ -2122,18 +2125,28 @@ function downloadWorkspaceText(artifact) {
   downloadWorkspaceBlob(artifact.name, new Blob([artifact.text], {type: 'text/plain;charset=utf-8'}));
 }
 
-async function downloadWorkspaceArtifact(artifact) {
-  if (artifact.media_type !== 'application/pdf') {
+async function downloadWorkspaceArtifact(artifact, post) {
+  const broker = artifact.origin === 'broker';
+  let encoded = artifact.data;
+  if (broker) {
+    const stored = await post('files', {download: artifact.operation_id});
+    if (!['origin', 'operation_id', 'name', 'bytes', 'sha256', 'media_type'].every(key => stored[key] === artifact[key])) {
+      throw new Error('MOD_ARTIFACT_CHANGED');
+    }
+    encoded = stored.data;
+  } else if (artifact.media_type !== 'application/pdf') {
     downloadWorkspaceText(artifact);
     return;
   }
-  const bytes = Uint8Array.from(atob(artifact.data), char => char.charCodeAt(0));
+  const bytes = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
   const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
     byte => byte.toString(16).padStart(2, '0')).join('');
-  if (bytes.length !== artifact.bytes || digest !== artifact.sha256 || artifact.name !== 'agent-report.pdf') {
+  if (bytes.length !== artifact.bytes || digest !== artifact.sha256 || (!broker && artifact.name !== 'agent-report.pdf')) {
     throw new Error('MOD_ARTIFACT_CHANGED');
   }
-  downloadWorkspaceBlob(artifact.name, new Blob([bytes], {type: artifact.media_type}));
+  downloadWorkspaceBlob(artifact.name, new Blob([bytes], {
+    type: broker ? 'application/octet-stream' : artifact.media_type
+  }));
 }
 
 function downloadWorkspaceBlob(name, blob) {

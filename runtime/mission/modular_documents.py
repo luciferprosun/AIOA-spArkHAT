@@ -12,6 +12,8 @@ import time
 import uuid
 
 from providers.exact import ExactCallError
+from runtime.browser_agent.sparkhat_browser.download_sink import DEFAULT_MAX_BYTES, DownloadRejected, DownloadSink
+from runtime.browser_agent.sparkhat_browser.download_stream import DownloadWireBudget
 from runtime.mission.project_worker import write_file
 from runtime.secret_redaction import contains_sensitive_material
 from runtime.tools.admission import PublicFileReads, ReadDenied
@@ -27,6 +29,7 @@ PRIVATE_NAME = re.compile(
     re.IGNORECASE,
 )
 EXTENSIONS = {'.txt', '.md', '.markdown', '.json', '.csv', '.pdf'}
+DOWNLOAD_EXTENSIONS = {'.txt', '.json', '.csv', '.pdf', '.html', '.htm', '.png', '.jpg', '.jpeg'}
 
 
 def safe_name(name, extensions=EXTENSIONS):
@@ -94,12 +97,50 @@ class AgentDocuments:
         self.files = {}
         self.entries = {}
         self.hat = 'research'
+        self.broker_sink = self.broker_budget = None
+        self.downloads = {}
 
     def close(self):
         self.directory.cleanup()
 
     def view(self):
         return {'files': list(self.files.values())}
+
+    def download_ports(self):
+        if self.broker_sink is None:
+            destination = self.root / '.broker'
+            try:
+                destination.mkdir(mode=0o700, exist_ok=True)
+                self.broker_sink = DownloadSink(destination)
+                self.broker_budget = DownloadWireBudget(attempts=10, wire_bytes=DEFAULT_MAX_BYTES, seconds=60)
+            except (OSError, DownloadRejected):
+                raise ExactCallError('DOWNLOAD_DESTINATION') from None
+        return self.broker_sink, self.broker_budget
+
+    def download_artifact(self, operation_id, protected):
+        if type(operation_id) is not str or operation_id not in self.downloads:
+            raise ExactCallError('DOWNLOAD_RECEIPT_UNAVAILABLE')
+        receipt = self.downloads[operation_id]
+        try:
+            raw = self.broker_sink.read_broker(receipt)
+        except DownloadRejected as error:
+            self.abandon_download(receipt)
+            raise ExactCallError(str(error)) from None
+        if not safe_text(receipt.name, 96, protected):
+            raise ExactCallError('DOWNLOAD_PROTECTED_VALUE')
+        return {
+            'origin': receipt.origin, 'operation_id': operation_id, 'name': receipt.name,
+            'bytes': receipt.size, 'sha256': receipt.sha256, 'media_type': receipt.mime,
+            'data': base64.b64encode(raw).decode('ascii'),
+        }
+
+    def abandon_download(self, receipt):
+        self.downloads.pop(receipt.operation_id, None)
+        try:
+            self.broker_sink.quarantine_broker(receipt)
+        except DownloadRejected:
+            # The revoked receipt stays undiscoverable through the session API.
+            pass
 
     def change_file(self, body, protected):
         if type(body) is not dict or not safe_name(body.get('name')):
