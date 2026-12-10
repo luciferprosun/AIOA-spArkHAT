@@ -1,0 +1,284 @@
+"""Core-facing adapter for the vendored sparkhat_browser package.
+
+This is the seam between the AIOA Core and the owner-login Chromium
+session. It owns three things the vendored reference package does
+not decide on its own:
+
+1. Owner consent. A session cookie, a matching URL or a DONE file
+   only *observe* that a login happened; none of them is owner
+   consent. Consent is the owner's explicit act of starting (or
+   resuming) a session, recorded here as ``owner_consent.json``
+   inside the private profile directory. Agent actions
+   (``goto``/``click``/``type_text``/``inspect``) require that
+   record *and* the ``agent_active`` state *and* no STOP request.
+   The record is created by :meth:`OwnerBrowserSession.begin_owner_login`
+   or :meth:`OwnerBrowserSession.resume` and deleted by ``stop()``
+   / ``logout()`` — it never survives a session.
+2. Owner-owned configuration. The allowlist file belongs to the
+   owner/operator, not to the model: :func:`load_owner_allowlist`
+   refuses a file that is missing, not owned by the current user,
+   or group/other-writable.
+3. System egress. Sessions whose allowlist reaches beyond
+   loopback must go through the owner-operated egress proxy (see
+   ``egress.py``); otherwise the launch fails closed.
+
+This module is stdlib-only at import time. Playwright (and the
+vendored ``browser``/``handover`` modules) is imported lazily
+inside the methods that launch a browser, so importing this
+adapter — and unit-testing the consent/egress logic — never needs
+Playwright installed. The browser itself must never run as root:
+Chromium refuses to start sandboxed as root, and this adapter
+fails fast with ``OWNER_BROWSER_ROOT_REQUIRED`` instead.
+"""
+from __future__ import annotations
+
+import json
+import os
+import stat
+import time
+from pathlib import Path
+
+from .allowlist import Allowlist
+from .egress import EgressConfig, chromium_flags
+from .profile import ProfileManager
+
+__all__ = [
+    "CONSENT_FILENAME",
+    "DEFAULT_PROFILE_DIR",
+    "OWNER_ALLOWLIST_REQUIRED",
+    "OWNER_BROWSER_ROOT_REQUIRED",
+    "OWNER_CONSENT_REQUIRED",
+    "OwnerBrowserSession",
+    "load_owner_allowlist",
+    "read_owner_consent",
+    "require_non_root",
+    "write_owner_consent",
+]
+
+OWNER_CONSENT_REQUIRED = "OWNER_CONSENT_REQUIRED"
+OWNER_BROWSER_ROOT_REQUIRED = "OWNER_BROWSER_ROOT_REQUIRED"
+OWNER_ALLOWLIST_REQUIRED = "OWNER_ALLOWLIST_REQUIRED"
+
+DEFAULT_PROFILE_DIR = Path.home() / ".local" / "state" / "aioa-browser-profile"
+CONSENT_FILENAME = "owner_consent.json"
+
+
+def require_non_root(euid: int | None = None) -> None:
+    """Refuse to run the owner browser as root. Chromium will not
+    start sandboxed as root; fail fast with a clear code instead
+    of letting Playwright silently add ``--no-sandbox``."""
+    if (os.geteuid() if euid is None else euid) == 0:
+        raise RuntimeError(OWNER_BROWSER_ROOT_REQUIRED)
+
+
+def load_owner_allowlist(path: str | Path) -> Allowlist:
+    """Load the owner-owned allowlist file. The file must exist, be
+    owned by the current user, and not be group/other-writable:
+    the allowlist is owner policy, and a model or another user
+    must not be able to widen it."""
+    file = Path(path)
+    try:
+        info = file.lstat()
+    except OSError:
+        raise RuntimeError(OWNER_ALLOWLIST_REQUIRED) from None
+    if (not stat.S_ISREG(info.st_mode) or file.is_symlink()
+            or info.st_uid != os.getuid() or info.st_mode & 0o077):
+        raise RuntimeError(OWNER_ALLOWLIST_REQUIRED)
+    return Allowlist.from_file(file)
+
+
+def write_owner_consent(profile_dir: str | Path, *, login_url: str) -> dict:
+    """Record the owner's explicit act of starting/resuming this
+    session. Contains no credential: only the fact of consent,
+    the login URL the owner was shown, and timestamps."""
+    record = {
+        "owner_initiated": True,
+        "login_url": login_url,
+        "started_at": time.time(),
+    }
+    Path(profile_dir).mkdir(parents=True, exist_ok=True)
+    Path(profile_dir, CONSENT_FILENAME).write_text(
+        json.dumps(record, indent=2), encoding="utf-8")
+    return record
+
+
+def read_owner_consent(profile_dir: str | Path) -> dict | None:
+    """Return the consent record for this profile, or None. A
+    malformed record is treated as no consent."""
+    try:
+        record = json.loads(Path(profile_dir, CONSENT_FILENAME).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if type(record) is not dict or record.get("owner_initiated") is not True:
+        return None
+    return record
+
+
+def _clear_owner_consent(profile_dir: str | Path) -> None:
+    try:
+        Path(profile_dir, CONSENT_FILENAME).unlink()
+    except FileNotFoundError:
+        pass
+
+
+class OwnerBrowserSession:
+    """One Core-owned browser session bound to one profile.
+
+    The session is created by the Core, but it only becomes usable
+    for agent work through an explicit owner act
+    (:meth:`begin_owner_login` / :meth:`resume`). Until then — and
+    after ``stop()`` / ``logout()`` — every agent action raises
+    ``OWNER_CONSENT_REQUIRED``.
+    """
+
+    def __init__(
+        self,
+        *,
+        profile_dir: str | Path = DEFAULT_PROFILE_DIR,
+        allowlist: Allowlist,
+        executable_path: str | None = None,
+        headless: bool = True,
+        egress: EgressConfig | None = None,
+    ):
+        require_non_root()
+        self.profile_dir = Path(profile_dir)
+        self.allowlist = allowlist
+        self.executable_path = executable_path
+        self.headless = headless
+        self.egress = egress or EgressConfig()
+        self._browser = None
+
+    # -- browser construction (Playwright needed only here) --------
+    def _new_browser(self):
+        from .browser import SparkhatBrowser
+
+        return SparkhatBrowser(
+            profile_dir=self.profile_dir,
+            allowlist=self.allowlist,
+            executable_path=self.executable_path,
+            headless=self.headless,
+            extra_chromium_args=chromium_flags(self.egress, self.allowlist),
+        )
+
+    # -- consent ----------------------------------------------------
+    def agent_ready(self) -> bool:
+        """True only when all of these hold: the owner explicitly
+        started/resumed this session (consent record present), the
+        profile reports ``agent_active``, the browser is running,
+        and no STOP was requested. A session cookie, a matching
+        URL or a DONE file alone never satisfies this."""
+        if self._browser is None or self._browser.profile.stop_requested():
+            return False
+        if read_owner_consent(self.profile_dir) is None:
+            return False
+        status = self._browser.profile.read_status()
+        return type(status) is dict and status.get("state") == "agent_active"
+
+    def require_agent_ready(self) -> None:
+        if not self.agent_ready():
+            raise RuntimeError(OWNER_CONSENT_REQUIRED)
+
+    # -- owner handover ----------------------------------------------
+    def begin_owner_login(
+        self,
+        login_url: str,
+        *,
+        success_url_patterns: list[str] | None = None,
+        session_cookie_names: list[str] | None = None,
+        timeout_s: float = 600,
+    ):
+        """Explicit owner act: launch headed, hand the window to the
+        owner for manual login + MFA, wait for the login to be
+        detected. Returns the handover ``LoginResult``. The consent
+        record is written before the handover; if the login is not
+        detected, the session stops and the record is removed, so
+        a failed handover never authorises later agent work."""
+        from .handover import start_owner_login, wait_for_owner_login
+
+        self.allowlist.check(login_url)
+        browser = self._new_browser()
+        browser.launch()
+        self._browser = browser
+        try:
+            write_owner_consent(self.profile_dir, login_url=login_url)
+            start_owner_login(browser, login_url)
+            result = wait_for_owner_login(
+                browser,
+                success_url_patterns=success_url_patterns or [],
+                session_cookie_names=session_cookie_names or [],
+                timeout_s=timeout_s,
+            )
+            if not result.ok:
+                self.stop()
+            return result
+        except Exception:
+            self.stop()
+            raise
+
+    def resume(self, app_url: str, *, session_cookie_names: list[str] | None = None):
+        """Explicit owner act: relaunch headless with the saved
+        profile and check the session is still alive. The consent
+        is the owner's resume command; the cookie only confirms
+        session state. Returns the session cookie name found, or
+        None (and stops) when the session did not survive."""
+        self.allowlist.check(app_url)
+        browser = self._new_browser()
+        browser.launch()
+        self._browser = browser
+        try:
+            write_owner_consent(self.profile_dir, login_url=app_url)
+            browser.goto(app_url)
+            cookie = browser.has_session_cookie(session_cookie_names or [])
+            if cookie is None:
+                self.stop()
+            return cookie
+        except Exception:
+            self.stop()
+            raise
+
+    # -- guarded agent actions (post-login only) --------------------
+    def goto(self, url: str, **kwargs) -> None:
+        self.require_agent_ready()
+        self._browser.goto(url, **kwargs)
+
+    def click(self, selector: str, timeout: float = 5000) -> None:
+        self.require_agent_ready()
+        self._browser.click(selector, timeout=timeout)
+
+    def type_text(self, selector: str, text: str, timeout: float = 5000) -> None:
+        self.require_agent_ready()
+        self._browser.type_text(selector, text, timeout=timeout)
+
+    def inspect(self) -> dict:
+        self.require_agent_ready()
+        return self._browser.inspect()
+
+    def current_url(self) -> str:
+        self.require_agent_ready()
+        return self._browser.current_url()
+
+    # -- logout / stop ------------------------------------------------
+    def logout(self) -> None:
+        """Clear cookies + storage, then end the session. The
+        consent record is removed: a logged-out profile never
+        authorises agent work until the owner starts a new
+        session."""
+        try:
+            if self._browser is not None:
+                self._browser.logout()
+        finally:
+            self.stop()
+
+    def stop(self) -> None:
+        """STOP: close the browser, kill leftover Chromium on this
+        profile, release the lock, remove the consent record."""
+        try:
+            if self._browser is not None:
+                self._browser.stop()
+        finally:
+            self._browser = None
+            _clear_owner_consent(self.profile_dir)
+
+    def request_stop(self) -> None:
+        """Ask a running session to stop at the next poll."""
+        ProfileManager(self.profile_dir).request_stop()

@@ -22,9 +22,13 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
+from runtime.mission.github_qualification import (
+    require_qualified_pdf_plan,
+    require_qualified_selected_plan,
+)
 from runtime.mission.git_publish import (
     AIOA_GITHUB_APP_ID, AIOA_GITHUB_INSTALLATION_ID, AIOA_REPOSITORY_ID, REPOSITORY,
-    DEMO_REPOSITORY, DEMO_REPOSITORY_ID, ArtifactGitPlan, GitTreeSnapshot, RemoteGitPlan, SelectedGitPlan, git_object,
+    DEMO_REPOSITORY, DEMO_REPOSITORY_ID, ArtifactGitPlan, GitTreeSnapshot, PdfArtifactPlan, RemoteGitPlan, SelectedGitPlan, git_object,
 )
 from runtime.mission.git_recipe import canonical, require, sha256
 from runtime.mobile_gateway.wire import _decode_json, strict_json, RESPONSE_LIMIT
@@ -192,13 +196,20 @@ class GitHubAppCredentialSource:
             raise ValueError('GITHUB_PRIVATE_CREDENTIAL_REQUIRED') from None
 
     def mint(self,*,cancel,check,request_budget=None,artifact_plan=None,fixture_transport=None,
-             collaboration_plan=None,publication_plan=None):
-        from runtime.mission.selected_publication import QUALIFICATION_REQUIRED
-
+             collaboration_plan=None,publication_plan=None,qualification=None):
         require(self.mode!='DISABLED' and callable(check),'GITHUB_CREDENTIAL_DISABLED')
-        require(type(publication_plan) is not SelectedGitPlan, QUALIFICATION_REQUIRED)
+        if type(publication_plan) is SelectedGitPlan:
+            # V1 mint opens only with a valid owner-issued qualification
+            # scoped to this exact plan; without one the refusal is the
+            # historical QUALIFICATION_REQUIRED.
+            require_qualified_selected_plan(qualification, publication_plan, now=int(self.clock()))
+        if type(publication_plan) is PdfArtifactPlan:
+            # PDF-artifact mint opens only with a valid owner-issued
+            # qualification scoped to this exact plan (same code as V1).
+            require_qualified_pdf_plan(qualification, publication_plan, now=int(self.clock()))
         require(publication_plan is None or (
-            type(publication_plan) is RemoteGitPlan and publication_plan.aioa_repository
+            type(publication_plan) in (RemoteGitPlan, PdfArtifactPlan, SelectedGitPlan)
+            and publication_plan.aioa_repository
             and self.mode=='LIVE' and artifact_plan is collaboration_plan is fixture_transport is None),
             'GITHUB_NATIVE_ROUTE_REQUIRED')
         if collaboration_plan is not None:
@@ -318,13 +329,27 @@ class GitHubCreateOnly:
     first-attempt marker; a new object cannot erase it. Readback never POSTs.
     A transport fixture is explicitly labeled and cannot be installed as LIVE.
     """
-    def __init__(self,plan,base,credential,*,mode='DISABLED',transport=None,clock=time.time,request_budget=None):
+    def __init__(self,plan,base,credential,*,mode='DISABLED',transport=None,clock=time.time,request_budget=None,
+                 qualification=None):
         artifact=type(plan) is ArtifactGitPlan
         selected=type(plan) is SelectedGitPlan
-        require(not selected or mode=='OFFLINE_FIXTURE', 'VERSIONED_MODIFY_ACTUATOR_QUALIFICATION')
-        require(type(plan) in (RemoteGitPlan,ArtifactGitPlan,SelectedGitPlan) and type(base) is GitTreeSnapshot
+        pdf=type(plan) is PdfArtifactPlan
+        if selected and mode!='OFFLINE_FIXTURE':
+            # OFFLINE_FIXTURE keeps its historical allowance unchanged.
+            # Any other mode (notably LIVE) opens for V1 only with a valid
+            # owner-issued qualification scoped to this exact plan.
+            require_qualified_selected_plan(qualification, plan,
+                                            now=int(clock()) if callable(clock) else None)
+        if pdf and mode!='OFFLINE_FIXTURE':
+            # Same rule as V1, for the standalone PDF plan: OFFLINE_FIXTURE
+            # keeps its historical allowance; LIVE (and the credential-less
+            # PUBLIC_READ_ONLY readback) opens only with a valid
+            # owner-issued qualification scoped to this exact plan.
+            require_qualified_pdf_plan(qualification, plan,
+                                       now=int(clock()) if callable(clock) else None)
+        require(type(plan) in (RemoteGitPlan,ArtifactGitPlan,SelectedGitPlan,PdfArtifactPlan) and type(base) is GitTreeSnapshot
             and base.sha==plan.base_tree_sha and (type(credential) is InstallationCredential
-                or credential is None and (mode=='PUBLIC_READ_ONLY' or (artifact or selected) and mode=='OFFLINE_FIXTURE')),
+                or credential is None and (mode=='PUBLIC_READ_ONLY' or (artifact or selected or pdf) and mode=='OFFLINE_FIXTURE')),
             'GITHUB_PLAN_BINDING_REQUIRED')
         require(not artifact or mode=='OFFLINE_FIXTURE','GITHUB_ARTIFACT_FIXTURE_REQUIRED')
         require(mode in ('DISABLED','OFFLINE_FIXTURE','LIVE','PUBLIC_READ_ONLY')
@@ -436,7 +461,7 @@ class GitHubCreateOnly:
     def execute(self,*,check,cancel,begin_step,reader=None):
         require(self.mode in ('OFFLINE_FIXTURE','LIVE') and self.credential is not None,'GITHUB_READBACK_ONLY')
         require(callable(begin_step),'GITHUB_DURABLE_STEP_MARKER_REQUIRED')
-        if type(self.plan) in (ArtifactGitPlan, SelectedGitPlan):
+        if type(self.plan) in (ArtifactGitPlan, SelectedGitPlan, PdfArtifactPlan):
             require(type(reader) is GitHubCreateOnly and reader.plan==self.plan and reader.base==self.base
                     and reader.mode=='OFFLINE_FIXTURE' and reader.credential is None and reader is not self,
                     'GITHUB_INDEPENDENT_READER_REQUIRED')
@@ -529,6 +554,12 @@ class GitHubCreateOnly:
                 require(blob.get('sha')==metadata['git_blob_sha'] and blob.get('size')==metadata['bytes']
                     and sha256(raw)==metadata['sha256'] and git_object('blob',raw)==metadata['git_blob_sha'],
                     'GITHUB_BLOB_READBACK_MISMATCH')
+                if type(self.plan) is PdfArtifactPlan:
+                    # The blob hash already proves these bytes are the
+                    # validated PDF; the shape check makes the readback
+                    # evidence explicit instead of hash-only.
+                    require(raw.startswith(b'%PDF-') and raw.endswith(b'%%EOF\n'),
+                            'GITHUB_BLOB_READBACK_MISMATCH')
                 if type(self.plan) is SelectedGitPlan:
                     require(raw == self.plan.files[path], 'GITHUB_BLOB_READBACK_MISMATCH')
             except (ValueError,TypeError):raise ValueError('GITHUB_BLOB_READBACK_MISMATCH') from None
@@ -573,6 +604,18 @@ class GitHubCreateOnly:
             result['reviewed_changes'] = {'diff_sha256': sha256(self.plan.diff_bytes()), 'git_blobs': blobs}
             if type(self.plan) is SelectedGitPlan:
                 result['draft_identity'] = self._draft_identity(pull)
+        if type(self.plan) is PdfArtifactPlan:
+            # Reapply the single PDF to the independently read base tree and
+            # attach explicit PDF readback evidence (blob SHA, size, SHA-256).
+            base = self._read_base_tree(**args)
+            require(self.plan.tree_for(base) == observed_tree, 'GITHUB_TREE_READBACK_MISMATCH')
+            result['pdf_artifact'] = {
+                'path': self.plan.pdf.path,
+                'sha256': self.plan.pdf.metadata()['sha256'],
+                'git_blob_sha': self.plan.pdf.metadata()['git_blob_sha'],
+                'bytes': len(self.plan.pdf.raw),
+                'receipt_sha256': self.plan.pdf.receipt_sha256,
+            }
         # Both refs can move during the independent PR and tree reads.
         self._main(**args)
         final=self._head(**args)

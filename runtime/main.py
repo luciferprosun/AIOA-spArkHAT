@@ -1698,10 +1698,25 @@ def main() -> None:
     parser.add_argument('--command', help='Execute one registered slash command and exit')
     parser.add_argument('--plain-chat', action='store_true', help='Explicit bypass of CPL for interactive questions; retains the legacy Core action/approval path')
     parser.add_argument('--cpl-run-budget', default='0', help='Per-question LIVE admission cap in USD; never substitutes for plan-hash/nonce approval')
+    parser.add_argument('--native-host-join', metavar='DIR', default=None,
+                        help='Opt-in Native S1 host join: create the STOP gate in DIR and shut down through it. '
+                             'This process holds no Core journal, so role-bound START capture stays with host code '
+                             'that owns the journal; the gate still serializes shutdown against the Native publisher.')
     args = parser.parse_args()
     from critical_loop.policy import load_cost_policy
     policy = load_cost_policy(args.cpl_live_policy) if args.cpl_live_policy else None
     runtime = create_runtime(cpl_fixture=args.cpl_fixture, cpl_cost_policy=policy)
+    native_join = None
+    if args.native_host_join is not None:
+        from runtime.red_hat.host_join import NativeHostJoin
+        native_join = NativeHostJoin(args.native_host_join)
+
+    def _close_runtime():
+        if native_join is not None:
+            native_join.shutdown(runtime)
+        else:
+            runtime.close()
+
     if args.command is not None:
         try:
             result = runtime.command_registry.execute(args.command, runtime)
@@ -1711,7 +1726,7 @@ def main() -> None:
             if result.exit_code:
                 raise SystemExit(result.exit_code)
         finally:
-            runtime.close()
+            _close_runtime()
         return
 
     print_banner(runtime)
@@ -1756,7 +1771,7 @@ def main() -> None:
             )
             print(f"\n[FATAL ERROR] {error}")
             break
-    runtime.close()
+    _close_runtime()
 
 
 if __name__ == "__main__":

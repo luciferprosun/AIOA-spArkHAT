@@ -15,6 +15,11 @@ dependencies = []
 # One Core install on Python >=3.11; no second app or provider SDK required.
 native = ["cryptography==50.0.2", "PyYAML==6.0.3"]
 nonzero = ["pydantic==2.13.4", "uuid6==2025.0.1"]
+# Owner-login Chromium session (vendored sparkhat_browser): Playwright is
+# deliberately NOT part of the Core install — the certify job installs
+# '.[native,nonzero]' only, so the browser integration tests skip there
+# with an explicit reason. Install '.[browser]' on the owner's machine.
+browser = ["playwright==1.49.1"]
 cockroach = ["psycopg[binary]==3.3.5"]
 
 [project.scripts]
@@ -30,6 +35,7 @@ namespaces = true
 runtime = ["prompts/*.txt", "adaptive_routing/*.json", "adaptive_routing/environment/*.json", "knowledge/**/*.json", "knowledge/**/*.md", "knowledge/**/*.yaml", "knowledge/**/*.pdf", "knowledge/**/*.txt", "knowledge/*.json"]
 "runtime.nonzero_cloudops" = ["LICENSE-NONZERO.txt"]
 "runtime.mission" = ["native/*.c"]
+"runtime.browser_agent.sparkhat_browser" = ["allowlist.example.json"]
 "runtime.memory_patch" = ["LICENSE-MEMORY-PATCH.txt", "sql/*.sql", "sql/manifest.json", "sql/manifest-learning-v1.json"]
 
 [tool.setuptools.data-files]

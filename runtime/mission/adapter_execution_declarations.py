@@ -113,7 +113,7 @@ EXECUTION_DECLARATIONS = (
     },
     {
         "adapter_id": PYTHON_MISSION_ADAPTER,
-        "implementation_sha256": "a7071bcd89b2335acf02b9d939121f481ef67190e5a3a6b59e848f6a46bd93b2",
+        "implementation_sha256": "87de3cf25f3391a4079c0c23b207c9680488b0463c7b2d8bbeb0e94eaccdadd3",
         "version": 2,
         "source_files": (
             "runtime/core_admission.py", "runtime/mission/read_agent.py", "runtime/mission/rapid_coding.py",
@@ -143,7 +143,7 @@ EXECUTION_DECLARATIONS = (
     },
     {
         "adapter_id": "mcp.core-mission-read",
-        "implementation_sha256": "7307498bafb962f845835452244ffd648d28ad59bb6395167c030d4706156cf6",
+        "implementation_sha256": "b47388e269452ce7609c08534147cb5828a285673b3e434c4a847173a2c97603",
         "version": 2,
         "source_files": (
             "runtime/mcp_bridge/adapter.py",
@@ -205,7 +205,7 @@ EXECUTION_DECLARATIONS = (
     },
     {
         "adapter_id": FIXED_PROCESS_ADAPTER,
-        "implementation_sha256": "4cd33c93b372ee27d668e8e0646dbb4a7fe24f2bf1c347090b55aff15c8e3fe3",
+        "implementation_sha256": "75351d809476e7256af884312cab459beee8b3fb0414aa2238707f91e41e1f9b",
         "version": 2,
         "source_files": (
             "runtime/meta_hackathon/agent_operations.py",

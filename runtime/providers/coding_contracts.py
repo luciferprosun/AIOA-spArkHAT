@@ -100,6 +100,10 @@ def _integer(value, low, high=None) -> None:
 
 
 def _utc(value):
+    # Bound the input before the regex runs: a valid timestamp in this format
+    # is at most 32 chars; this removes the CodeQL py/polynomial-redos finding
+    # on the shared _match() call site (coding_contracts.py:95) at its root.
+    _require(type(value) is str and len(value) <= 32)
     _match(value, _UTC)
     try:
         return datetime.fromisoformat(value)
@@ -108,8 +112,11 @@ def _utc(value):
 
 
 def _full_slug(value) -> None:
+    # Length check BEFORE the regex: same bound as before, reordered, so the
+    # nested-quantifier _FULL_SLUG pattern never sees an unbounded input.
+    _require(type(value) is str and len(value) <= 256)
     _match(value, _FULL_SLUG)
-    _require(len(value) <= 256 and not {part.lower() for part in value.split("/")} & {"auto", "router", "free"})
+    _require(not {part.lower() for part in value.split("/")} & {"auto", "router", "free"})
 
 
 def _validate(body) -> None:

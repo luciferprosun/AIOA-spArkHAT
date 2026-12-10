@@ -57,6 +57,15 @@ DEFAULT_MODEL_PRESETS: dict[str, str] = {
     "xai": "xai/grok-4.3",
     "deepseek": "deepseek/deepseek-chat",
     "aureon": "aureon/aureon-queen",
+    # Meta Llama via OpenRouter (same provider/key as the default chain).
+    "llama": "openrouter/meta-llama/llama-3.3-70b-instruct",
+    "llama-openrouter": "openrouter/meta-llama/llama-3.3-70b-instruct",
+    # Meta Llama via any OpenAI-compatible endpoint the owner points at
+    # (Groq, Together, Ollama, vLLM, ...). No new provider class: the
+    # endpoint comes from OPENAI_COMPATIBLE_BASE_URL and the key from
+    # OPENAI_COMPATIBLE_API_KEY. Muse has no API to plug in here — it is
+    # an application, not an OpenAI-compatible endpoint.
+    "llama-compat": "openai-compat/meta-llama/llama-3.3-70b-instruct",
 }
 
 API_FILE_CANDIDATES = [
@@ -876,6 +885,19 @@ class ProviderManager:
                 model=model,
                 base_url=os.getenv("XAI_BASE_URL", "https://api.x.ai/v1"),
             )
+        if provider == "openai-compat":
+            api_key = os.getenv("OPENAI_COMPATIBLE_API_KEY", "").strip()
+            base_url = os.getenv("OPENAI_COMPATIBLE_BASE_URL", "").strip()
+            if not api_key:
+                raise FileNotFoundError("OPENAI_COMPATIBLE_API_KEY not found")
+            if not base_url:
+                raise FileNotFoundError("OPENAI_COMPATIBLE_BASE_URL not found")
+            return OpenAICompatibleProvider(
+                provider="openai-compat",
+                api_key=api_key,
+                model=model,
+                base_url=base_url,
+            )
         if provider in REMOVED_PROVIDERS:
             raise ValueError(f"Provider removed from terminal app: {provider}")
 
@@ -915,6 +937,9 @@ class ProviderManager:
             return bool(os.getenv("XAI_API_KEY", "").strip())
         if provider == "deepseek":
             return bool(os.getenv("DEEPSEEK_API_KEY", "").strip())
+        if provider == "openai-compat":
+            return (bool(os.getenv("OPENAI_COMPATIBLE_API_KEY", "").strip())
+                    and bool(os.getenv("OPENAI_COMPATIBLE_BASE_URL", "").strip()))
         if provider in REMOVED_PROVIDERS:
             return False
         return False

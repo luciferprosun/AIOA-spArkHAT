@@ -14,6 +14,11 @@ from pathlib import Path
 from types import MappingProxyType
 
 from runtime.memory_patch.persistence._guardian_native import native_producer
+from runtime.mission.github_qualification import (
+    require_qualified_pdf_plan,
+    require_qualified_plan,
+    require_qualified_selected_plan,
+)
 from runtime.mission.git_recipe import IDENT, canonical, git_object, require, sha256
 from runtime.mission.warrant import WarrantError
 from runtime.mission.warrant import require as core_require
@@ -368,6 +373,48 @@ class GitTreeSnapshot:
 
 
 REPORT_PATH = "agent-demo/agent-report.pdf"
+
+# --- PDF artifact path (RECOVERY-13, binary track) -------------------------
+# A standalone PDF is published as its own plan (PdfArtifactPlan), NOT as an
+# extension of the V1 reviewed-patch contract: V1 reviews text patches in
+# src/|docs/|examples/ with preimages and a canonical diff, none of which a
+# binary artifact has. The PDF bound below is the bound already proven by
+# the existing binary shape -- SparkReportBlob (Git Data API) -- so no new
+# size class is introduced (the R12 BinaryContentsPlan shape was dropped):
+# 32768 B is ~4x the verified Zenodo demo PDF (8042 B), fits one Git blob
+# created via POST /git/blobs (base64 ~43692 chars, inside the 32768-byte
+# proposal/response limits used elsewhere), and keeps the tree/commit/PR
+# request contract inside the existing 48-request budget.
+PDF_MAX_BYTES = 32768
+PDF_ARTIFACT_PATH = re.compile(r"agent-demo/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.pdf")
+PDF_ARTIFACT_PLAN_SCHEMA = "aioa.github-pdf-artifact-plan.v1"
+PDF_ARTIFACT_OPERATION_CLASS = "GITHUB_PDF_ARTIFACT_COMMIT_PR_V1"
+
+
+@dataclass(frozen=True, slots=True)
+class PdfArtifactBlob:
+    """One standalone PDF artifact, bound to its signed source receipt.
+
+    Unlike SparkReportBlob (fixed REPORT_PATH, rides along with the two
+    duration_*.py files), this blob carries its own destination path, so a
+    PdfArtifactPlan needs no companion text files at all.
+    """
+
+    raw: bytes = field(repr=False)
+    receipt_sha256: str
+    path: str
+
+    def __post_init__(self):
+        require(type(self.raw) is bytes and 0 < len(self.raw) <= PDF_MAX_BYTES
+                and self.raw.startswith(b"%PDF-") and self.raw.endswith(b"%%EOF\n")
+                and type(self.receipt_sha256) is str and re.fullmatch("[a-f0-9]{64}", self.receipt_sha256)
+                and type(self.path) is str and PDF_ARTIFACT_PATH.fullmatch(self.path),
+                "GITHUB_PDF_ARTIFACT_BINDING")
+
+    def metadata(self):
+        return {"path": self.path, "media_type": "application/pdf", "bytes": len(self.raw),
+                "sha256": sha256(self.raw), "git_blob_sha": git_object("blob", self.raw),
+                "receipt_sha256": self.receipt_sha256}
 
 
 @dataclass(frozen=True, slots=True)
@@ -861,6 +908,75 @@ class ArtifactGitPlan(RemoteGitPlan):
                 "patchset_sha256": self.patch.patchset.patchset_sha256,
                 "candidate_tree_sha256": self.patch.patchset.final_tree_sha256,
                 "changes": self.tree_updates(), "risk_units": 1, "money_nano_usd": 0}
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class PdfArtifactPlan(RemoteGitPlan):
+    """Standalone PDF publication through the Git Data API (RECOVERY-13).
+
+    A separate, narrowly defined plan OUTSIDE the V1 reviewed-patch
+    contract -- deliberately not an extension of SelectedGitPlan:
+
+    * V1 (``require_review_operation`` / ``SelectedGitPlan.report = None``)
+      stays byte-for-byte unchanged: PDF in V1 is still forbidden, and no
+      text-patch review envelope is widened to cover a binary.
+    * This plan carries exactly one PDF and zero text files: no
+      ``duration_*.py`` companions, no preimages, no canonical diff -- a
+      binary has none of those, so pretending it is a reviewed patch would
+      be a lie about what was reviewed.
+    * It reuses the transport already proven for blobs: ``report_blob``
+      (POST /git/blobs, base64) -> tree -> commit -> branch -> draft PR,
+      with the same independent GET readback as every other plan.
+    * It is create-only: the branch is fresh (``aioa/pdf-<operation_id>``)
+      and ``GitTreeSnapshot.add_files`` refuses a PDF path that already
+      exists in the base tree, so an existing PDF can never be overwritten.
+    * It opens only with a valid owner-issued qualification scoped to this
+      exact repository / branch prefix / ``agent-demo/`` path / ``ADD``
+      (see ``require_qualified_pdf_plan``): without one, mint, transport,
+      Core dispatch and the owner warrant all refuse with
+      ``VERSIONED_MODIFY_ACTUATOR_QUALIFICATION``, exactly as for V1.
+    """
+
+    files: dict = field(init=False, repr=False)
+    report: object = field(init=False, default=None, repr=False)
+    pdf: PdfArtifactBlob
+
+    def __post_init__(self):
+        self._require_metadata()
+        require(type(self.pdf) is PdfArtifactBlob, "GITHUB_PDF_ARTIFACT_BINDING")
+        object.__setattr__(self, "files", MappingProxyType({}))
+        # The transport's report_blob step is duck-typed on .raw; binding
+        # the blob here is what makes steps()/manifest()/readback see it.
+        object.__setattr__(self, "report", self.pdf)
+        self.require_public_content()
+
+    @property
+    def branch(self):
+        return "aioa/pdf-" + self.operation_id
+
+    def tree_for(self, base):
+        require(type(base) is GitTreeSnapshot and base.sha == self.base_tree_sha,
+                "GITHUB_PDF_BASE_CHANGED")
+        return base.add_files(self._all_files())
+
+    def _all_files(self):
+        return {self.pdf.path: self.pdf.raw}
+
+    def tree_updates(self):
+        return [{"path": self.pdf.path, "mode": "100644", "type": "blob",
+                 "sha": git_object("blob", self.pdf.raw)}]
+
+    def diff_bytes(self):
+        return (f"Binary file {self.pdf.path} (new, {len(self.pdf.raw)} bytes, "
+                f"SHA-256 {sha256(self.pdf.raw)})\n").encode()
+
+    def payload(self):
+        payload = RemoteGitPlan.payload(self)
+        payload.pop("spark_report", None)
+        payload["schema"] = PDF_ARTIFACT_PLAN_SCHEMA
+        payload["operation_class"] = PDF_ARTIFACT_OPERATION_CLASS
+        payload["pdf_artifact"] = self.pdf.metadata()
+        return payload
 
 
 class RemotePublishBoundary:
@@ -1797,13 +1913,13 @@ class CoreRemoteGitRoute:
         return resolved
 
     def __init__(self, journal, *, plan, base, identity, api_factory, check, target_guard, mode,
-                 request_budget=None, publication=None):
+                 request_budget=None, publication=None, qualification=None):
         from runtime.mission.intent import CoreIntentJournal
         from runtime.mobile_gateway.wire import Identity
 
         core_require(
             type(journal) is CoreIntentJournal
-            and type(plan) in (RemoteGitPlan, ArtifactGitPlan, SelectedGitPlan)
+            and type(plan) in (RemoteGitPlan, ArtifactGitPlan, SelectedGitPlan, PdfArtifactPlan)
             and type(base) is GitTreeSnapshot
             and base.sha == plan.base_tree_sha
             and type(identity) is Identity
@@ -1840,6 +1956,10 @@ class CoreRemoteGitRoute:
             target_guard,
             mode,
         )
+        # Retained owner-issued qualification, if any. Stored only; the
+        # dispatch gate validates it at use time, so an expired record
+        # held here can never open the route.
+        self.qualification = qualification
         self.tree = plan.tree_for(base)
 
 
@@ -2356,8 +2476,13 @@ class CoreRemoteGitRoute:
 
         return self._run(principal, Capability.COMMIT, save)
 
-    def dispatch(self, principal, warrant, operation, reservation, *, cancel):
-        core_require(type(self.plan) is not SelectedGitPlan, "VERSIONED_MODIFY_ACTUATOR_QUALIFICATION")
+    def dispatch(self, principal, warrant, operation, reservation, *, cancel, qualification=None):
+        if type(self.plan) is SelectedGitPlan:
+            effective = qualification if qualification is not None else getattr(self, "qualification", None)
+            require_qualified_selected_plan(effective, self.plan)
+        if type(self.plan) is PdfArtifactPlan:
+            effective = qualification if qualification is not None else getattr(self, "qualification", None)
+            require_qualified_pdf_plan(effective, self.plan)
         from runtime.core_admission import Capability
         from runtime.service_guard.service import CoreServiceGuard
 
@@ -2571,11 +2696,44 @@ class VerifiedPatchSet:
         base_tree_sha,
         source_reply_sha256,
         source_receipt_sha256,
+        source_snapshot_digest=None,
+        recipe_digest=None,
+        openrouter_read_context_sha256=None,
+        qualification=None,
     ):
         self.__post_init__()
-        # Even ADD requires a separately qualified canonical capsule-to-route
-        # join. A self-consistent DTO and a digest string cannot provide it.
-        core_require(False, "GITHUB_PATCH_CONVERSION_NOT_QUALIFIED")
+        # The capsule-to-route join is qualified, never self-granted: without
+        # a valid owner-issued qualification the historical refusal stands.
+        core_require(
+            qualification is not None, "GITHUB_PATCH_CONVERSION_NOT_QUALIFIED"
+        )
+        require_qualified_plan(
+            qualification,
+            repository=REPOSITORY,
+            repository_id=AIOA_REPOSITORY_ID,
+            branch="aioa/change-" + operation_id
+            if type(operation_id) is str
+            else None,
+            paths=tuple(change.path for change in self.patchset.files),
+            operations=tuple(change.operation for change in self.patchset.files),
+            now=issued_at,
+        )
+        return SelectedGitPlan(
+            title=title,
+            body=body,
+            operation_id=operation_id,
+            issued_at=issued_at,
+            base_sha=self.patchset.source_base_sha,
+            base_tree_sha=base_tree_sha,
+            source_sha=self.patchset.source_base_sha,
+            capsule_digest=self.capsule_digest,
+            source_reply_sha256=source_reply_sha256,
+            source_receipt_sha256=source_receipt_sha256,
+            patch=self,
+            source_snapshot_digest=source_snapshot_digest,
+            recipe_digest=recipe_digest,
+            openrouter_read_context_sha256=openrouter_read_context_sha256,
+        )
 
 
 def _bounded_git(

@@ -231,6 +231,21 @@ SOURCE_FILES += ('runtime/providers/coding_contracts.py','runtime/meta_hackathon
                  'runtime/mission/qualified_worker.py', 'runtime/mission/coding_advice.py',
                  'runtime/meta_hackathon/selected_coding.py', 'runtime/tools/memory_hats.py')
 
+# RECOVERY-12 Chromium: vendored owner-login browser session (MUSE
+# CONSULTATION 01) plus the Core adapter and the system egress layer.
+# The files live under runtime/, so the bwrap capsule mounts them
+# read-only with the rest of runtime/; listing them here seals them
+# into current_source() like every other reviewed source file.
+SOURCE_FILES += ('runtime/browser_agent/sparkhat_browser/__init__.py',
+                 'runtime/browser_agent/sparkhat_browser/allowlist.py',
+                 'runtime/browser_agent/sparkhat_browser/profile.py',
+                 'runtime/browser_agent/sparkhat_browser/browser.py',
+                 'runtime/browser_agent/sparkhat_browser/handover.py',
+                 'runtime/browser_agent/sparkhat_browser/cli.py',
+                 'runtime/browser_agent/sparkhat_browser/__main__.py',
+                 'runtime/browser_agent/sparkhat_browser/egress.py',
+                 'runtime/browser_agent/sparkhat_browser/core.py')
+
 def sealed_source_path(relative, *, root=None):
     """Fixed source list only; reject links before any source content read."""
     base = Path(root or ROOT).absolute()

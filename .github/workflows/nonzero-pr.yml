@@ -172,6 +172,14 @@ jobs:
               ('unittest.loader.ModuleSkipped.test_tui_phase1', 'optional dependency textual is not installed'),
               ('unittest.loader.ModuleSkipped.test_tui_phase2', 'optional dependency textual is not installed'),
               ('test_nvidia_trajectory_export.NvidiaTrajectoryExportTest.test_projection_validates_with_pinned_nvidia_atif_model', 'set NVIDIA_NAT_ATIF_SITE to pinned NVIDIA NeMo Agent Toolkit site'),
+              # RECOVERY-12 Chromium: the vendored sparkhat_browser
+              # integration tests need the optional .[browser] extra
+              # (Playwright), which this job does not install, and a
+              # non-root user with usable unprivileged user
+              # namespaces. Both are environment limits, reported as
+              # skips — never as passes.
+              ('unittest.loader.ModuleSkipped.test_sparkhat_browser_integration', 'Playwright is not installed'),
+              ('unittest.loader.ModuleSkipped.test_sparkhat_browser_integration', 'sandboxed Chromium unavailable: unprivileged user namespaces blocked'),
           }
           seen = set()
           def unique(suite):

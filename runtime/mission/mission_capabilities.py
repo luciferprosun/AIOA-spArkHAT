@@ -76,7 +76,7 @@ def _catalog(declarations):
 # are descriptive identifiers. The Core's registered handlers own execution.
 _ADAPTER_MANIFESTS = _catalog((
     _declare(
-        GITHUB_REPOSITORY_ADAPTER, "36dda7a6e0142e88bb2bc4ce913583a92f11095efb9a458f81c6e059c0c36488",
+        GITHUB_REPOSITORY_ADAPTER, "10c247ad6ab66fbec0e36dadbd6a030f116f7d306feb323b8f78d1c9751df935",
         ("runtime/mission/coding_mission.py", "runtime/mission/git_publish.py",
          "runtime/mission/mission_authority.py", "runtime/mission/mission_intake.py", "runtime/mission/patchset.py"),
         version=2,
@@ -92,7 +92,7 @@ _ADAPTER_MANIFESTS = _catalog((
         redaction=("PUBLIC_SOURCE_TEXT_ONLY",), audit=("SIGNED_SOURCE_INSPECTION",),
     ),
     _declare(
-        GITHUB_PUBLICATION_ADAPTER, "49a52530a5d9fb7d7755e12c27f012de7a02ced434a3d596320b1b28dd3fc5e1",
+        GITHUB_PUBLICATION_ADAPTER, "f0b668bfbcd7eec780fcbc59bca37b8698d3b9113edc017f3f5a7b36b7a061d7",
         ("runtime/mcp_bridge/github_remote.py", "runtime/meta_hackathon/github_write.py",
          "runtime/mission/coding_mission.py", "runtime/mission/coding_publication.py", "runtime/mission/git_publish.py",
          "runtime/service_guard/service.py"),
@@ -114,7 +114,7 @@ _ADAPTER_MANIFESTS = _catalog((
         audit=("SIGNED_APPROVAL", "ONE_ARTIFACT_PLAN", "DURABLE_STEP_MARKERS", "SIGNED_EFFECT_RECEIPT"),
     ),
     _declare(
-        GITHUB_COLLABORATION_ADAPTER, "2b78b96899aa37e7ad2bf05f15a861b48ef164413d9fb4c0d97a1799643bfaa5",
+        GITHUB_COLLABORATION_ADAPTER, "4de937e1ec61abab2d13ae69d3e079d83d01214b05f39263055ac2fc693a5d52",
         ("runtime/mcp_bridge/github_collaboration.py", "runtime/mcp_bridge/github_remote.py",
          "runtime/mission/coding_collaboration.py", "runtime/mission/coding_mission.py",
          "runtime/mission/github_collaboration.py"),
@@ -140,7 +140,7 @@ _ADAPTER_MANIFESTS = _catalog((
         audit=("SIGNED_APPROVAL", "DURABLE_ATTEMPT_AND_ACK", "SIGNED_EFFECT_RECEIPT"),
     ),
     _declare(
-        GITHUB_CI_ADAPTER, "511fd63020a3138fb92071cdf259ed5019a88c7c479ddc2d662472b9ac829001",
+        GITHUB_CI_ADAPTER, "8d84ec370d571ee33758b069629764dc9cef18c21ea64be4c2beb8af5e082b1b",
         ("runtime/mcp_bridge/github_ci.py", "runtime/mcp_bridge/github_remote.py",
          "runtime/mission/coding_ci.py", "runtime/mission/coding_mission.py"),
         version=2,

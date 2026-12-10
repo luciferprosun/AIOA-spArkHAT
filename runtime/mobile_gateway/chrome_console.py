@@ -40,7 +40,7 @@ def launch(data,runtime_dir):
     ready=False
     try:
         child.stdin.write(json.dumps(data).encode()+b'\n');child.stdin.close()
-        if not select.select([child.stdout],[],[],30)[0]:raise ValueError('CONSOLE_OPEN_UNKNOWN_NO_RETRY')
+        if not select.select([child.stdout],[],[],120)[0]:raise ValueError('CONSOLE_OPEN_UNKNOWN_NO_RETRY')  # R12: launch wait must exceed the 45s startup handshake
         raw=child.stdout.readline(1025)
         if json.loads(raw).get('status')!='AIOA_CHROME_CONSOLE_OPENED':raise ValueError('CONSOLE_OPEN_UNKNOWN_NO_RETRY')
         ready=True

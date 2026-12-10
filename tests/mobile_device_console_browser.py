@@ -373,6 +373,11 @@ def worker():
                 '--window-size=1280,900','--no-proxy-server',
                 '--host-resolver-rules=MAP host.example.org 127.0.0.1',
                 '--ignore-certificate-errors-spki-list='+test_spki,
+                # Same cold-start flags as the production launcher, plus a
+                # headless GPU disable: a fresh profile on a loaded runner
+                # must not burn the 15s steady-state CDP deadline (or the
+                # 45s startup handshake) on first-run/GPU initialisation.
+                '--no-first-run','--no-default-browser-check','--disable-gpu',
                 '--disable-background-networking','--disable-component-update',
                 '--user-data-dir='+str(self.root/'chrome-profile'),'about:blank']
             command=['/bin/bash','-c','exec 3<&'+str(browser_read)+' 4>&'+str(browser_write)+'; exec "$@"','aioa-synthetic-pipe',*args]
@@ -535,7 +540,14 @@ def main():
     require_prerequisites(site)
     source_sha=subprocess.check_output(['git','-C',str(ROOT),'rev-parse','HEAD'],text=True).strip()
     with tempfile.TemporaryDirectory(prefix='aioa-console-browser-') as output:
-        status,stdout,stderr=run_bounded(browser_command(output,source_sha,site),CancellationToken(),55)
+        # 300s outer bound, not 55s: the chrome-rest gate runs a full
+        # browser-driven acceptance (handover, delivery, polling, eight
+        # layout screenshots, profile scan, two preview launches). A
+        # slow-but-healthy cold Chrome startup (45s handshake budget)
+        # must fail the gate on its own assertions, never on this
+        # outer timer instead. The per-command 15s / startup 45s
+        # bounds in chrome_console.py are unchanged.
+        status,stdout,stderr=run_bounded(browser_command(output,source_sha,site),CancellationToken(),300)
     sys.stdout.buffer.write(stdout);sys.stderr.buffer.write(stderr)
     if status:raise SystemExit(status)
 
