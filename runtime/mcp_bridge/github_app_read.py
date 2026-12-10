@@ -10,12 +10,31 @@ from cryptography.hazmat.primitives.asymmetric import padding
 
 from providers.exact import ExactCallError
 from runtime.mcp_bridge.github_collaboration import _positive, _validate_repository
-from runtime.mcp_bridge.github_remote import API_VERSION, GitHubAppCredentialSource, _https_once
+from runtime.mcp_bridge.github_remote import API_VERSION, GitHubAppCredentialSource, _bounded_send, _https_once
+from runtime.mcp_bridge.native_read import _verified_text_blob
+from runtime.mission.git_publish import REPOSITORY
 from runtime.mission.git_recipe import canonical, require, sha256
 from runtime.mobile_gateway.wire import RESPONSE_LIMIT, strict_json
 
 
 READ_PERMISSIONS = {'contents': 'read', 'metadata': 'read'}
+
+
+def read_public_text_blob(blob_sha, *, check, cancel, deadline, request_budget=None, fixture_transport=None):
+    """Verify one anonymous blob already selected by the host from its base tree."""
+    require(type(blob_sha) is str and re.fullmatch('[a-f0-9]{40}', blob_sha), 'GITHUB_CONTEXT_BLOB_INVALID')
+
+    def get(suffix):
+        check()
+        cancel.check(deadline)
+        status, raw = _bounded_send(request_budget, fixture_transport, 'GET', '/repos/' + REPOSITORY + suffix,
+                                    None, None, cancel, min(8, deadline - time.monotonic()))
+        check()
+        cancel.check(deadline)
+        require(status == 200, 'GITHUB_CONTEXT_BLOB_INVALID')
+        return strict_json(raw, limit=RESPONSE_LIMIT)
+
+    return _verified_text_blob(get, blob_sha, minimum=0, maximum=8192)
 
 
 class GitHubAppReadProvider:

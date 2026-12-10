@@ -469,16 +469,9 @@ class V1Chain:
 
     * ``read_demo_base`` -- github_remote.read_demo_base(check, cancel, ...)
     * ``snapshot_from_github`` -- GitTreeSnapshot.from_github(value, expected_sha=...)
-    * ``read_blob`` -- OPTIONAL blob-content read. NO standalone public V1
-      function exists for it (read_demo_base returns only the snapshot with
-      blob SHAs); the V1 worker must confirm/provide this binding.
-    * ``build_selected_plan`` -- builds a SelectedGitPlan from validated
-      model data. NO builder for this exists yet: a V1 plan comes from a
-      VerifiedPatchSet via ``VerifiedPatchSet.create_only_plan()``, which
-      builds a SelectedGitPlan only from a reviewed capsule PLUS a valid
-      owner-issued qualification -- and there is still no step that turns
-      model JSON into a VerifiedPatchSet capsule. The V1 worker must
-      confirm this binding.
+    * ``read_blob`` -- verifies the bytes of a host-scoped blob from the observed base tree.
+    * ``build_selected_plan`` -- builds an inert review plan from validated model
+      data and the exact preimages previously verified by the host.
     * ``require_review_operation`` -- selected_publication.require_review_operation
     * ``propose`` -- github_write.propose(host, value, message=None)
     * ``reviewed_remote_warrant`` -- github_write.reviewed_remote_warrant
@@ -506,21 +499,13 @@ class V1Chain:
     verify_retained_github_result: object = None
     guardian_check: object = None
     check_cumulative_spend: object = None
+    require_read_paths: object = None
+    review_plan: object = None
 
 
-def bind_v1_chain():
-    """Build a ``V1Chain`` from the real V1 functions (lazy import).
-
-    Called ONLY by the host, never by the dispatcher on its own. Importing
-    the real modules happens here, not at module import time, so this file
-    stays importable in isolation. NOTE: several bindings below are
-    best-effort mappings of public V1 names to the callables this module
-    needs (host-bound functions such as ``propose(host, ...)`` need a host
-    object; ``execute_create_only``/``readback`` are methods of a
-    ``GitHubCreateOnly`` instance the host must construct). The V1 worker
-    must confirm each mapping before any LIVE use; until then the
-    dispatcher answers HELD (``CHAIN_NOT_BOUND`` / ``QUALIFICATION_REQUIRED``).
-    """
+def bind_v1_chain(*, guard=None, principal=None, paths=None, cancel=None, deadline=None,
+                  request_budget=None, fixture_transport=None):
+    """Bind public read and review only when the host supplies its Core scope."""
     from runtime.mcp_bridge.github_remote import read_demo_base
     from runtime.mission.git_publish import GitTreeSnapshot, verify_retained_github_result
     from runtime.mission.selected_publication import require_review_operation
@@ -530,20 +515,99 @@ def bind_v1_chain():
     )
     from runtime.providers.managed_coding_route import check_cumulative_spend
 
-    return V1Chain(
-        read_demo_base=read_demo_base,
+    chain = V1Chain(
         snapshot_from_github=GitTreeSnapshot.from_github,
-        read_blob=None,  # NO public V1 blob-content function: V1 worker to confirm.
-        build_selected_plan=None,  # NO model-JSON -> SelectedGitPlan join: V1 worker to confirm.
         require_review_operation=require_review_operation,
         propose=propose,
         reviewed_remote_warrant=reviewed_remote_warrant,
-        execute_create_only=None,  # Needs a host-built GitHubCreateOnly instance.
-        readback=None,  # Method of a host-built GitHubCreateOnly instance.
         verify_retained_github_result=verify_retained_github_result,
-        guardian_check=None,  # No class named Guardian: host supplies CoreServiceGuard callable.
         check_cumulative_spend=check_cumulative_spend,
     )
+    if guard is None:
+        return chain
+
+    from runtime.core_admission import Capability
+    from runtime.mcp_bridge.github_app_read import read_public_text_blob
+    from runtime.memory_patch.contracts.serialization import canonical_sha256
+    from runtime.mission.git_recipe import require
+    from runtime.mission.selected_publication import build_selected_review, check_paths, selected_entry
+    from runtime.secret_redaction import contains_sensitive_material
+    from runtime.service_guard.service import CoreServiceGuard
+
+    require(type(guard) is CoreServiceGuard and cancel is not None and type(deadline) in (float, int),
+            "GITHUB_READ_HOST_BINDING")
+    check_paths(paths)
+    observed = None
+    preimages = {}
+    reviews = {}
+
+    def check():
+        guard._require(principal, Capability.READ)
+        cancel.check(deadline)
+        return True
+
+    def read_paths(ref, requested):
+        require(ref == "refs/heads/main" and set(requested) <= set(paths),
+                "GITHUB_SELECTION_SCOPE")
+        check()
+
+    def read_base(**_):
+        nonlocal observed
+        check()
+        observed = None
+        preimages.clear()
+        base_sha, base = read_demo_base(
+            check=check, cancel=cancel, aioa_repository=True, request_budget=request_budget,
+            mode="LIVE" if fixture_transport is None else "OFFLINE_FIXTURE", transport=fixture_transport)
+        directories = {}
+        for path, entry in base.entries.items():
+            parent, _, name = path.rpartition("/")
+            directories.setdefault(parent, {})[name] = entry
+        selected = {path: selected_entry(path, lambda parent: directories.get(parent, {})) for path in paths}
+        preimages.update((path, None) for path, oid in selected.items() if oid is None)
+        observed = base_sha, base, selected
+        return base_sha, base
+
+    def read_blob(path, blob_sha):
+        check()
+        require(observed is not None and path in paths and observed[2][path] == blob_sha,
+                "GITHUB_SELECTION_PREIMAGE_CHANGED")
+        raw = read_public_text_blob(blob_sha, check=check, cancel=cancel, deadline=deadline,
+                                    request_budget=request_budget, fixture_transport=fixture_transport)
+        require(not contains_sensitive_material(raw.decode("utf-8")), "GITHUB_SOURCE_SENSITIVE")
+        preimages[path] = raw
+        return raw
+
+    def build_plan(*, base_sha, base_tree_sha, operation_id, **proposal):
+        check()
+        require(observed is not None and (base_sha, base_tree_sha) == (observed[0], observed[1].sha)
+                and set(preimages) == set(paths) and operation_id not in reviews and len(reviews) < 16,
+                "GITHUB_SELECTION_BASE_CHANGED")
+        receipt = {"repository": REPOSITORY, "ref": "refs/heads/main", "base_sha": base_sha,
+                   "base_tree_sha": base_tree_sha, "selected_blobs": observed[2],
+                   "transport": "PUBLIC_HTTPS" if fixture_transport is None else "OFFLINE_FIXTURE"}
+        plan, envelope = build_selected_review(
+            base_sha=base_sha, base=observed[1], preimages=preimages, operation_id=operation_id,
+            issued_at=guard._now(), source_receipt=receipt, session_id=principal.actor_session_id,
+            epoch=principal.assignment_revision, **proposal)
+        reviews[operation_id] = (plan.digest, envelope)
+        return plan
+
+    def review_plan(operation_id, digest):
+        check()
+        retained = reviews.get(operation_id)
+        require(retained is not None and retained[0] == digest, "GITHUB_REVIEW_PLAN_MISMATCH")
+        require_review_operation(retained[1], session_id=principal.actor_session_id,
+                                 epoch=principal.assignment_revision)
+        return canonical_sha256(retained[1])
+
+    chain.read_demo_base = read_base
+    chain.read_blob = read_blob
+    chain.build_selected_plan = build_plan
+    chain.guardian_check = check
+    chain.require_read_paths = read_paths
+    chain.review_plan = review_plan
+    return chain
 
 
 # ---------------------------------------------------------------------------
@@ -894,6 +958,8 @@ def _do_read(session, arguments):
         )
     repository = arguments["repository"]
     paths = arguments.get("paths") or []
+    if chain.require_read_paths is not None:
+        chain.require_read_paths(arguments.get("ref", "refs/heads/main"), paths)
     if len(paths) > 8:
         return ToolResult(
             tool="github_read", status="VALIDATION_ERROR", reason="TOO_MANY_PATHS",
@@ -925,19 +991,21 @@ def _do_read(session, arguments):
             continue
         mode, _kind, blob_sha = entry
         content = None
+        size = digest = None
         if chain.read_blob is not None:
             raw = chain.read_blob(path, blob_sha)
             if isinstance(raw, bytes) and len(raw) <= V1_FILE_MAX_BYTES:
                 try:
                     content = raw.decode("utf-8")
+                    size, digest = len(raw), hashlib.sha256(raw).hexdigest()
                 except UnicodeDecodeError:
                     content = None
         files.append({
             "path": path,
             "blob_sha": blob_sha,
             "mode": mode,
-            "size_bytes": None,
-            "sha256": None,
+            "size_bytes": size,
+            "sha256": digest,
             "content_utf8": content,
         })
     return ToolResult(
@@ -1000,11 +1068,7 @@ def _do_edit_create(session, arguments):
     if chain.build_selected_plan is None:
         return ToolResult(
             tool="github_edit_create", status="HELD", reason="PLAN_BUILDER_NOT_BOUND",
-            message="No builder converts model content into a V1 SelectedGitPlan "
-                    "yet: VerifiedPatchSet.create_only_plan() builds one only "
-                    "from a reviewed capsule plus a valid owner-issued "
-                    "qualification, and there is no model-JSON -> capsule step. "
-                    "Stop and report to the human.",
+            message="The host has no scoped review plan builder for this session.",
             data={"operation_id": arguments["operation_id"]},
         )
     plan = chain.build_selected_plan(
@@ -1012,10 +1076,11 @@ def _do_edit_create(session, arguments):
         base_sha=arguments["base_sha"],
         base_tree_sha=arguments["base_tree_sha"],
         title=arguments["title"],
-        body=arguments.get("body", ""),
+        body=arguments.get("body") or "Proposed change for owner review.",
         files=[{"path": f["path"], "operation": f["operation"], "content": f["content"]} for f in arguments["files"]],
     )
-    digest = plan.digest() if hasattr(plan, "digest") else plan.get("digest", "")
+    digest = getattr(plan, "digest", None)
+    digest = digest() if callable(digest) else plan.get("digest", "") if isinstance(plan, dict) else digest
     content_digest = _sha256_text(json.dumps(arguments["files"], sort_keys=True, ensure_ascii=False))
     session.plans[arguments["operation_id"]] = {
         "plan_digest": digest,
@@ -1045,7 +1110,7 @@ def _do_review(session, arguments):
             data={"operation_id": operation_id, "plan_digest": arguments["plan_digest"]},
         )
     operation = session.review_envelopes.get(operation_id)
-    if operation is None:
+    if operation is None and chain.review_plan is None:
         return ToolResult(
             tool="github_review", status="HELD", reason="REVIEW_ENVELOPE_MISSING",
             message="No review envelope registered by AIOA for this operation. "
@@ -1059,12 +1124,14 @@ def _do_review(session, arguments):
             message="plan_digest does not match the plan built by github_edit_create.",
             data={"operation_id": operation_id, "plan_digest": arguments["plan_digest"]},
         )
-    verdict = chain.require_review_operation(
-        operation, session_id=operation_id, epoch=operation.get("policy_epoch", 0),
-    )
-    review_digest = ""
-    if isinstance(verdict, dict):
-        review_digest = verdict.get("review_digest", "") or verdict.get("digest", "")
+    if chain.review_plan is not None:
+        review_digest = chain.review_plan(operation_id, arguments["plan_digest"])
+    else:
+        verdict = chain.require_review_operation(
+            operation, session_id=operation_id, epoch=operation.get("policy_epoch", 0),
+        )
+        review_digest = (verdict.get("review_digest", "") or verdict.get("digest", "")
+                         if isinstance(verdict, dict) else "")
     return ToolResult(
         tool="github_review", status="ok", reason="",
         message="Review passed for plan %s. This authorizes nothing by itself: "

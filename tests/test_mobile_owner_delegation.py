@@ -335,6 +335,25 @@ def test_guardian_verifies_exact_fixture_review_without_writes(protected_review)
     assert records(store.path) == before
 
 
+def test_trusted_action_review_is_exact_protected_fixture_evidence_only(protected_review):
+    from runtime.mission.github_qualification import TrustedActionReview, require_owner_actuator_authority
+
+    store, device, inputs = protected_review
+    expected = inputs['expected']
+    terms = TrustedActionReview('github', inputs['plan'].operation_id, expected)
+    before = records(store.path)
+    signed = {**inputs, 'action_review': terms, 'signature': device.sign(terms.payload())}
+    result = verify_protected_collaboration_fixture(**signed)
+    assert result.review_digest == canonical_sha256(terms.payload())
+    with pytest.raises(MobileError):
+        verify_protected_collaboration_fixture(**{**signed, 'action_review': replace(terms, operation_id='f' * 32)})
+    with pytest.raises(MemoryPatchError):
+        verify_protected_collaboration_fixture(**{**signed, 'signature': inputs['signature']})
+    with pytest.raises(ValueError, match='VERSIONED_MODIFY_ACTUATOR_QUALIFICATION'):
+        require_owner_actuator_authority()
+    assert records(store.path) == before
+
+
 def test_guardian_v2_rejects_v1_signature_even_for_exact_nested_review(protected_review):
     store, device, inputs = protected_review
     before = records(store.path)

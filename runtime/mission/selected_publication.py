@@ -85,6 +85,60 @@ PLAN_SCHEMA = "aioa.github-selected-patch.v1"
 QUALIFICATION_REQUIRED = "VERSIONED_MODIFY_ACTUATOR_QUALIFICATION"
 
 
+def build_selected_review(*, base_sha, base, preimages, files, operation_id, issued_at, title, body,
+                          source_receipt, session_id, epoch):
+    """Build the existing exact plan and closed envelope solely for review."""
+    from runtime.memory_patch.contracts.serialization import canonical_sha256
+    from runtime.mission.git_publish import AIOA_REPOSITORY_ID, SelectedGitPlan, VerifiedPatchSet, sha256
+    from runtime.mission.patchset import BoundedPatchSetPolicy, FileIdentity, SourceIdentity, _Tree, _TreeFile, _tree_digest
+    from runtime.mission.worker import Task
+
+    paths = tuple(sorted(preimages))
+    check_paths(paths)
+    require(set(paths) == {row["path"] for row in files} and len(paths) == len(files),
+            "GITHUB_SELECTION_SCOPE")
+    require(all((preimages[row["path"]] is None) == (row["operation"] == "ADD") for row in files),
+            "GITHUB_SELECTION_PREIMAGE_CHANGED")
+
+    def projected_tree(images):
+        entries = {path: _TreeFile(FileIdentity(sha256(raw), len(raw), 0o644), raw)
+                   for path, raw in images.items() if raw is not None}
+        return _Tree(_tree_digest(entries), entries)
+
+    before = projected_tree(preimages)
+    after = {row["path"]: row["content"].encode() for row in files}
+    task = Task(operation_id, operation_id, operation_id, str(AIOA_REPOSITORY_ID), base_sha,
+                "Review bounded GitHub proposal", issued_at + 60)
+    source = SourceIdentity(task.repository_id, task.workspace_id, base_sha, before.digest)
+    patch = BoundedPatchSetPolicy._derive(before, projected_tree(after), source, task, operation_id)
+    ordered = tuple(sorted(after.items()))
+    source_digest = canonical_sha256(source_receipt)
+    capsule_digest = canonical_sha256({"source": source_digest, "patchset": patch.patchset_sha256})
+    verified = VerifiedPatchSet(patch, ordered, capsule_digest, tuple(sorted(preimages.items())))
+    plan = SelectedGitPlan(
+        title=title, body=body, operation_id=operation_id, issued_at=issued_at,
+        base_sha=base_sha, base_tree_sha=base.sha, source_sha=base_sha, patch=verified,
+        capsule_digest=capsule_digest, source_snapshot_digest=source_digest, recipe_digest=task.digest,
+        source_reply_sha256=canonical_sha256({"title": title, "body": body, "files": files}),
+        source_receipt_sha256=source_digest, openrouter_read_context_sha256=source_digest,
+    )
+    tree = plan.tree_for(base)
+    operation = {
+        "operation_class": OPERATION_CLASS,
+        "target_fingerprint": "sha256:" + canonical_sha256(
+            {"repository": plan.repository, "repository_id": plan.repository_id}),
+        "expected_target_revision": "git-" + base_sha,
+        "payload": {
+            "schema": OPERATION_SCHEMA, "repository_id": plan.repository_id,
+            "principal_session_id": session_id, "policy_epoch": epoch, "mode": "REVIEW_ONLY",
+            "plan": plan.payload(), "plan_digest": plan.digest, "tree_sha": tree.sha,
+            "commit_sha": plan.commit_sha_for_tree(tree.sha),
+        },
+    }
+    require_review_operation(operation, session_id=session_id, epoch=epoch)
+    return plan, operation
+
+
 def require_review_operation(operation, *, session_id, epoch):
     """Check the closed Native review envelope before any effect admission."""
     from runtime.memory_patch.contracts.serialization import canonical_sha256

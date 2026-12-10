@@ -275,7 +275,7 @@ class ProtectedFixtureVerification:
 
 def verify_protected_collaboration_fixture(
     journal, principal, plan, warrant, grant: Delegation, expected: ProtectedFixtureReview,
-    local: LocalAdmissionFacts, window: ReviewWindow, signature: str,
+    local: LocalAdmissionFacts, window: ReviewWindow, signature: str, *, action_review=None,
 ) -> ProtectedFixtureVerification:
     """Verify one fixture review inside a Guardian snapshot with zero writes.
 
@@ -288,6 +288,7 @@ def verify_protected_collaboration_fixture(
     from runtime.memory_patch.persistence.ports import RecordKind, TransactionContext
     from runtime.mission.github_collaboration import FIXTURE_MODEL, _dependencies, _operation
     from runtime.mission.governor import ReservationRequest
+    from runtime.mission.github_qualification import TrustedActionReview
     from runtime.mission.intent import INTENT_KINDS, CoreIntentJournal
 
     _require(type(journal) is CoreIntentJournal and type(plan) is CollaborationPlan
@@ -300,6 +301,11 @@ def verify_protected_collaboration_fixture(
     _require(binding is not None and not binding.managed and binding.route is None
              and binding.ledger is ledger and binding.governor is governor)
     review = expected.review
+    if action_review is not None:
+        _require(type(action_review) is TrustedActionReview and action_review.capability == 'github'
+                 and action_review.operation_id == plan.operation_id
+                 and action_review.protected_review == expected)
+    signed_terms = expected.payload() if action_review is None else action_review.payload()
     operation = _operation(plan, principal.actor_session_id, warrant.lease_epoch)
     operation_digest = canonical_sha256(operation)
     _require(review.binding.core_instance == principal.actor_session_id
@@ -343,7 +349,7 @@ def verify_protected_collaboration_fixture(
             replace(window, warrant_expires_at=min(window.warrant_expires_at,
                                                    int(warrant.expires_at.timestamp()))),
         )
-        verify(grant.binding.approval_spki, signature, expected.payload())
-        return ProtectedFixtureVerification(canonical_sha256(expected.payload()), now, expiry)
+        verify(grant.binding.approval_spki, signature, signed_terms)
+        return ProtectedFixtureVerification(canonical_sha256(signed_terms), now, expiry)
 
     return ledger.runner.run(TransactionContext(principal, Capability.OWNER_APPROVAL), observe)

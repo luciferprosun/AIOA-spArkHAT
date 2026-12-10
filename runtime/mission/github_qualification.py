@@ -19,6 +19,7 @@ from runtime.mission.git_recipe import canonical, require, sha256
 
 QUALIFICATION_SCHEMA = "aioa.github-actuator-qualification.v1"
 QUALIFICATION_VERSION = 1
+TRUSTED_ACTION_SCHEMA = "aioa.trusted-action-admission.v2"
 QUALIFICATION_REQUIRED = "VERSIONED_MODIFY_ACTUATOR_QUALIFICATION"
 OWNER_AUTHORITY_MISSING = "GITHUB_OWNER_KEY_AND_EXACT_REVIEW_CONSUMPTION_UNBOUND"
 
@@ -26,6 +27,37 @@ _OPERATIONS = ("ADD", "MODIFY", "DELETE")
 _REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
 _GRANT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _HEX64 = re.compile(r"[a-f0-9]{64}")
+_HEX32 = re.compile(r"[a-f0-9]{32}")
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class TrustedActionReview:
+    """Signed review terms. Verification evidence alone carries no dispatch authority."""
+
+    capability: str
+    operation_id: str
+    protected_review: object
+
+    def __post_init__(self):
+        from runtime.mobile_gateway.owner_delegation import OperationClass, ProtectedFixtureReview
+
+        classes = {
+            "github": OperationClass.GITHUB_COLLABORATION,
+            "browser": OperationClass.BROWSER_TOOL_FIXTURE,
+        }
+        require(type(self.capability) is str and self.capability in classes
+                and type(self.operation_id) is str and _HEX32.fullmatch(self.operation_id)
+                and type(self.protected_review) is ProtectedFixtureReview
+                and self.protected_review.review.operation_class is classes[self.capability],
+                QUALIFICATION_REQUIRED)
+
+    def payload(self):
+        return {
+            "schema": TRUSTED_ACTION_SCHEMA,
+            "capability": self.capability,
+            "operation_id": self.operation_id,
+            "exact_review": self.protected_review.payload(),
+        }
 
 
 def _decision_digest(record):

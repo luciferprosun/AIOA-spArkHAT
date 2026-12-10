@@ -92,7 +92,7 @@ _ADAPTER_MANIFESTS = _catalog((
         redaction=("PUBLIC_SOURCE_TEXT_ONLY",), audit=("SIGNED_SOURCE_INSPECTION",),
     ),
     _declare(
-        GITHUB_PUBLICATION_ADAPTER, "140d3333afec17ba1f7c4e6cfadb4ac0293bcba341263d78e16c9fb5db23a4cc",
+        GITHUB_PUBLICATION_ADAPTER, "4e3a9482a515e3dc64b2c9b63a23360ccec74b638fd6889fdbd2f70c9fa4b019",
         ("runtime/mcp_bridge/github_remote.py", "runtime/meta_hackathon/github_write.py",
          "runtime/mission/coding_mission.py", "runtime/mission/coding_publication.py", "runtime/mission/git_publish.py",
          "runtime/mission/github_qualification.py", "runtime/service_guard/service.py"),
