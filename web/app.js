@@ -2998,6 +2998,7 @@ async function mountModularChat() {
   const view = await jsonFetch('/api/mod/status');
   const live = view.transport === 'LIVE';
   const managedCodingModel = view.managed_coding_model;
+  const muse = live && !managedCodingModel && ['/', '/index.html'].includes(location.pathname);
   const workspace = view.agent_workspace ? mountAgentWorkspace(post, explain) : null;
   const coding = view.coding_workspace ? mountCodingWorkspace(post, explain) : null;
   const commander = view.commander_workspace ? mountCommanderWorkspace(view.commander_workspace, view.github_workspace) : null;
@@ -3076,7 +3077,7 @@ async function mountModularChat() {
 
   let catalog = Object.entries(view.models || {}).filter(([, scope]) => scope !== 'HELD')
     .map(([id, scope]) => ({id, name: id, price_class: scope}));
-  let selected = live ? '' : catalog[0]?.id || '';
+  let selected = live ? modularSessionStorage?.getItem('aioa-modular-model') || '' : catalog[0]?.id || '';
   let catalogReason = view.provider_readiness?.reason;
   let nosanaReadiness;
   let compatReadiness = view.provider_readiness?.openai_compat;
@@ -3407,7 +3408,11 @@ async function mountModularChat() {
   prompt.addEventListener('input', () => { clearProposal(); controls(); });
   models.addEventListener('change', () => {
     selected = models.value;
-    if (live) showCatalogStatus();
+    if (live) {
+      if (selected) modularSessionStorage?.setItem('aioa-modular-model', selected);
+      else modularSessionStorage?.removeItem('aioa-modular-model');
+      showCatalogStatus();
+    }
     controls();
   });
   refresh.addEventListener('click', loadModels);
@@ -3575,18 +3580,56 @@ async function mountModularChat() {
   }
 
   send.textContent = 'Send';
-  prompt.placeholder = 'Write a message';
+  prompt.placeholder = muse ? 'Ask AIOA' : 'Write a message';
   prompt.maxLength = 4096;
   composer.querySelector('label[for="prompt-input"]').textContent = 'Message';
   composer.querySelector('.hint').hidden = true;
   composer.querySelector('.composer-actions').append(stop);
-  panel.append(heading, modelControls, readiness, settings, skills);
-  if (workspace) {
-    panel.append(workspace.panel);
-    workspace.show(true);
-  }
-  panel.append(log, consent, composer, status, activity);
   for (const child of document.body.children) child.hidden = true;
+  if (muse) {
+    const stylesheet = node('link');
+    stylesheet.rel = 'stylesheet';
+    stylesheet.href = '/muse.css';
+    document.head.append(stylesheet);
+    document.body.classList.add('muse-chat');
+
+    const topbar = node('header');
+    topbar.className = 'muse-topbar';
+    const brand = node('img');
+    brand.src = '/white-hole.svg';
+    brand.alt = '';
+    brand.width = brand.height = 30;
+    const consoleLink = node('a', 'Full console');
+    consoleLink.href = '/console';
+    const site = node('a', 'sparkhat.eu');
+    site.href = 'https://sparkhat.eu/';
+    site.target = '_blank';
+    site.rel = 'noopener noreferrer';
+    site.className = 'muse-site-badge';
+    topbar.append(brand, node('strong', 'AIOA spArkHAT'), consoleLink, site);
+    document.body.append(topbar);
+
+    const hero = node('header');
+    hero.className = 'muse-hero';
+    heading.textContent = 'AIOA Chat';
+    hero.append(heading, modelControls, readiness);
+    panel.append(hero, log, consent, composer, status, activity, settings, skills);
+    if (workspace) {
+      const files = details('Files & memory');
+      files.append(workspace.panel);
+      panel.append(files);
+    }
+  } else {
+    if (location.pathname === '/console') {
+      const back = node('a', 'AIOA Chat');
+      back.href = '/';
+      panel.append(back);
+    }
+    panel.append(heading, modelControls, readiness, settings, skills);
+    if (workspace) panel.append(workspace.panel);
+    panel.append(log, consent, composer, status, activity);
+  }
+  if (workspace) workspace.show(true);
   document.body.append(panel);
   showModels();
   if (live) void loadModels();
@@ -3748,8 +3791,7 @@ async function mountModularChat() {
 async function bootstrap() {
   try {
     const nativeCoding=location.pathname==='/coding';
-    const savedModularSession = !nativeCoding && modularSessionStorage?.getItem('aioa-mission-recovery')
-      && modularSessionStorage.getItem('aioa-modular-session');
+    const savedModularSession = !nativeCoding && modularSessionStorage?.getItem('aioa-modular-session');
     if (savedModularSession) {
       state.sessionToken = savedModularSession;
       try {

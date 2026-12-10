@@ -1004,6 +1004,17 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                              challenge='Basic realm="AIOA private question", charset="UTF-8"')
             return
         path = self.path
+        if (self.command == 'GET' and path in {'/console', '/muse.css'}
+                and getattr(question, 'modular', None) is not None
+                and not self.runtime_service.mobile_only
+                and not question.private_chat_readiness):
+            if path == '/console':
+                self.path = '/index.html'
+            try:
+                super().do_GET()
+            finally:
+                self.path = path
+            return
         if self.command == 'GET' and path != '/devices' and (
                 path in {'/', '/index.html', '/white-hole.svg'} or path in MOBILE_CONSOLE_ASSETS):
             super().do_GET()
