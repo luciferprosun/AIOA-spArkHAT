@@ -55,7 +55,12 @@ def _receipt_bytes(receipt):
     return json.dumps(asdict(receipt), sort_keys=True).encode("ascii") + b"\n"
 
 
-def _safe_suffix(name: str) -> str:
+def _reject_type(reason: str, detailed: bool) -> None:
+    # Constant diagnostic categories only; no response bytes, URL or filename.
+    raise DownloadRejected("DOWNLOAD_TYPE_" + reason if detailed else "DOWNLOAD_TYPE")
+
+
+def _safe_suffix(name: str, *, detailed: bool = False) -> str:
     if (type(name) is not str or not _NAME.fullmatch(name) or ".." in name
             or name.split(".", 1)[0].upper() in {
                 "CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(10)),
@@ -64,7 +69,7 @@ def _safe_suffix(name: str) -> str:
         raise DownloadRejected("DOWNLOAD_NAME")
     suffix = Path(name).suffix.lower()
     if suffix not in _MIME:
-        raise DownloadRejected("DOWNLOAD_TYPE")
+        _reject_type("EXTENSION", detailed)
     return suffix
 
 
@@ -72,10 +77,10 @@ def _valid_json_constant(_):
     raise ValueError("nonfinite JSON value")
 
 
-def _verified_mime(data: bytes, suffix: str) -> str:
+def _verified_mime(data: bytes, suffix: str, *, detailed: bool = False) -> str:
     # Exclude ZIP trailers too, including a ZIP appended to a supported artifact.
     if b"PK\x05\x06" in data[-65557:] or data.startswith((b"MZ", b"#!")):
-        raise DownloadRejected("DOWNLOAD_TYPE")
+        _reject_type("FORBIDDEN_SIGNATURE", detailed)
     if suffix == ".pdf":
         valid = re.match(rb"%PDF-(?:1\.[0-7]|2\.0)[\r\n]", data) and data.rstrip().endswith(b"%%EOF")
     elif suffix == ".png":
@@ -84,10 +89,17 @@ def _verified_mime(data: bytes, suffix: str) -> str:
     elif suffix in (".jpg", ".jpeg"):
         valid = data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9")
     else:
-        text = data.decode("utf-8-sig")
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            _reject_type("ENCODING", detailed)
         stripped = text.lstrip()
-        if not stripped or _NON_TEXT.search(text) or stripped.startswith("#!"):
-            raise DownloadRejected("DOWNLOAD_TYPE")
+        if not stripped:
+            _reject_type("EMPTY", detailed)
+        if _NON_TEXT.search(text):
+            _reject_type("CONTROL_CHARACTERS", detailed)
+        if stripped.startswith("#!"):
+            _reject_type("FORBIDDEN_SIGNATURE", detailed)
         if suffix in (".html", ".htm"):
             valid = bool(_HTML.match(stripped))
         elif suffix == ".json":
@@ -100,7 +112,7 @@ def _verified_mime(data: bytes, suffix: str) -> str:
         else:
             valid = not stripped.startswith("<")
     if not valid:
-        raise DownloadRejected("DOWNLOAD_TYPE")
+        _reject_type("CONTENT_SIGNATURE", detailed)
     return _MIME[suffix]
 
 
@@ -174,7 +186,7 @@ class DownloadSink:
                        redirects, content_type, protected, allowed):
         def verify(receipt, contents):
             if content_type not in (receipt.mime, "application/octet-stream"):
-                raise DownloadRejected("DOWNLOAD_TYPE")
+                _reject_type("HEADER_MISMATCH", True)
             text = contents.decode("utf-8", "replace")
             if protected(text, detect_common=receipt.mime.startswith("text/") or receipt.mime == "application/json"):
                 raise DownloadRejected("DOWNLOAD_PROTECTED_VALUE")
@@ -185,7 +197,7 @@ class DownloadSink:
         return self._capture(name, stream, allowed=allowed, verify_receipt=verify)
 
     def preflight(self, name):
-        _safe_suffix(name)
+        _safe_suffix(name, detailed=True)
         try:
             with open_directory(self._destination) as directory:
                 self._check_destination(directory)
@@ -256,7 +268,8 @@ class DownloadSink:
         return self._max_bytes
 
     def _capture(self, name, stream, *, verify_source=None, allowed=None, verify_receipt=None) -> DownloadReceipt:
-        suffix = _safe_suffix(name)
+        detailed = verify_receipt is not None
+        suffix = _safe_suffix(name, detailed=detailed)
         if not self._lock.acquire(blocking=False):
             raise DownloadRejected("DOWNLOAD_BUSY")
         try:
@@ -284,7 +297,7 @@ class DownloadSink:
                     contents = staged.read(self._max_bytes)
                     if len(contents) != size or hashlib.sha256(contents).digest() != digest.digest():
                         raise DownloadRejected("DOWNLOAD_STAGE_CHANGED")
-                    mime = _verified_mime(contents, suffix)
+                    mime = _verified_mime(contents, suffix, detailed=detailed)
                     receipt = DownloadReceipt(name, digest.hexdigest(), size, mime)
                     if verify_receipt is not None:
                         receipt = verify_receipt(receipt, contents)
@@ -296,7 +309,7 @@ class DownloadSink:
         except FileExistsError:
             raise DownloadRejected("DOWNLOAD_EXISTS") from None
         except (ValueError, RecursionError, csv.Error):
-            raise DownloadRejected("DOWNLOAD_TYPE") from None
+            raise DownloadRejected("DOWNLOAD_TYPE_STRUCTURE" if detailed else "DOWNLOAD_TYPE") from None
         except OSError:
             raise DownloadRejected("DOWNLOAD_IO") from None
         finally:

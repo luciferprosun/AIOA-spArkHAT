@@ -9,7 +9,7 @@ import pytest
 
 from providers.exact import CancellationToken, ExactCallError
 from providers.tool_calling import ToolCall
-from runtime.browser_agent.sparkhat_browser.download_sink import DownloadSink
+from runtime.browser_agent.sparkhat_browser.download_sink import DownloadRejected, DownloadSink
 from runtime.browser_agent.sparkhat_browser.download_stream import DownloadWireBudget
 from runtime.mission.modular_chat import CHAT, DOCUMENTS
 from runtime.mission.question import QuestionMission
@@ -203,3 +203,40 @@ def test_typed_model_dispatch_and_receipt_gated_workspace(tmp_path, monkeypatch,
         assert not wire.open_sockets and not question.modular.pending
     finally:
         question.close()
+
+
+@pytest.mark.parametrize(('name', 'content', 'media', 'reason'), [
+    ('rfc.txt', b'Page one\n\x0cPage two\n', 'text/plain', 'CONTROL_CHARACTERS'),
+    ('rfc.txt', b'Bad UTF-8 \xff', 'text/plain', 'ENCODING'),
+    ('rfc.txt', b' \n', 'text/plain', 'EMPTY'),
+    ('rfc.txt', b'MZnot allowed', 'text/plain', 'FORBIDDEN_SIGNATURE'),
+    ('rfc.txt', b'<html>not text</html>', 'text/plain', 'CONTENT_SIGNATURE'),
+    ('rfc.txt', b'Ordinary text\n', 'application/pdf', 'HEADER_MISMATCH'),
+    ('rfc.json', b'{bad json', 'application/json', 'STRUCTURE'),
+    ('rfc.exe', b'Ordinary text', 'application/octet-stream', 'EXTENSION'),
+])
+def test_broker_type_diagnostics_do_not_relax_validation(ports, name, content, media, reason):
+    directory, sink = ports
+    with pytest.raises(DownloadRejected, match='^DOWNLOAD_TYPE_' + reason + '$'):
+        sink.capture_broker(name, BytesIO(content), operation_id=OP, requested_url=URL,
+                            source_url=URL, redirects=(), content_type=media,
+                            protected=lambda *_a, **_kw: False, allowed=lambda: True)
+    assert list(directory.iterdir()) == []
+
+
+def test_native_type_diagnostic_unchanged(ports):
+    directory, sink = ports
+    with pytest.raises(DownloadRejected, match='^DOWNLOAD_TYPE$'):
+        sink.capture('rfc.txt', BytesIO(b'Page one\n\x0cPage two\n'))
+    assert list(directory.iterdir()) == []
+
+
+@pytest.mark.parametrize('header', [b'', b'Content-Type: broken\r\n',
+                                  b'Content-Type: application/pdf\r\nContent-Type: text/plain\r\n'])
+def test_broker_invalid_media_header_is_distinct(ports, header):
+    directory, sink = ports
+    wire = FileWire()
+    wire.responses = [wire.ok(PDF, header)]
+    with pytest.raises(ExactCallError, match='^DOWNLOAD_TYPE_HEADER_INVALID$'):
+        fetch(wire, sink)
+    assert not list(directory.iterdir())

@@ -3505,6 +3505,17 @@ async function mountModularChat() {
       NOSANA_LIVE_QUALIFICATION_REQUIRED: 'Nosana qualification requires an owner-bound provider permit.',
       MOD_EXACT_REPOSITORY_PATH_REQUIRED: 'Specify one repository as owner/repo and the exact file path if needed.',
       MOD_EXACT_SOURCE_REQUIRED: 'Specify the exact public HTTPS page to read.',
+      DOWNLOAD_SCOPE: 'Request one exact public HTTPS file without unrelated mission, file, profile or tool selections.',
+      DOWNLOAD_TYPE: 'The file did not pass the supported type checks. Download withheld.',
+      DOWNLOAD_TYPE_EXTENSION: 'The filename extension is not supported. Download withheld.',
+      DOWNLOAD_TYPE_FORBIDDEN_SIGNATURE: 'The file contains a disallowed signature. Download withheld.',
+      DOWNLOAD_TYPE_ENCODING: 'The text is not valid UTF-8. Download withheld.',
+      DOWNLOAD_TYPE_EMPTY: 'The text file is empty. Download withheld.',
+      DOWNLOAD_TYPE_CONTROL_CHARACTERS: 'The text contains disallowed control characters. Download withheld.',
+      DOWNLOAD_TYPE_CONTENT_SIGNATURE: 'The contents do not match the requested file type. Download withheld.',
+      DOWNLOAD_TYPE_STRUCTURE: 'The file has an invalid structured format. Download withheld.',
+      DOWNLOAD_TYPE_HEADER_MISMATCH: 'The response media type does not match the verified file type. Download withheld.',
+      DOWNLOAD_TYPE_HEADER_INVALID: 'The response media type header is missing or invalid. Download withheld.',
       MOD_PDF_SCOPE_DENIED: 'Request the source PDF with the file, profile and tool selections cleared.',
       MOD_PDF_DESTINATION_DENIED: 'Request a PDF download in this session.',
       MOD_AGENT_FETCH_SCOPE_DENIED: 'The model requested a different source. PDF withheld.',
@@ -3619,8 +3630,16 @@ async function mountModularChat() {
       status.textContent = explain(error.message);
       return;
     }
-    const mission = !nosanaTurn && autonomous && {recovery: crypto.randomUUID().replaceAll('-', '') +
-      crypto.randomUUID().replaceAll('-', ''), ...autonomous.selection()};
+    // Match the explicit public-download command. The server remains the scope authority.
+    // Omit only the empty Swarm selection; never discard an actual conflicting selection.
+    const action = message.trim().replace(/^(?:(?:please|proszę)[ ,]+)?(?:can you |could you |czy mo[zż]esz )?/i, '');
+    const publicDownload = /^(?:download|pobierz) https:\/\/[^\s]+ (?:as|jako) [^\s]+$/i.test(action);
+    const missionSelection = !nosanaTurn && autonomous && autonomous.selection();
+    const emptyMission = missionSelection && !Object.keys(missionSelection.roles).length
+      && !missionSelection.coding && !missionSelection.destination;
+    const mission = missionSelection && !(publicDownload && emptyMission) ? {
+      recovery: crypto.randomUUID().replaceAll('-', '') + crypto.randomUUID().replaceAll('-', ''),
+      ...missionSelection} : undefined;
     const saved = modularSessionStorage?.getItem('aioa-mission-recovery');
     if (mission) modularSessionStorage?.setItem('aioa-mission-recovery', JSON.stringify({
       current: {id, recovery: mission.recovery}, previous: saved ? JSON.parse(saved).current : null,
@@ -3703,7 +3722,7 @@ async function mountModularChat() {
       const beforeDispatch = ['MOD_AGENT_MODEL_UNAVAILABLE', 'MOD_MODEL_UNAVAILABLE', 'MOD_COMPAT_ROUTE_UNCONFIGURED', 'MOD_SKILL_HELD',
         'MOD_MISSION_HELD', 'MOD_MISSION_CONTEXT_UNSUPPORTED', 'MOD_GITHUB_SCOPE_DENIED',
         'MOD_COMMANDER_SCOPE_DENIED', 'MOD_HAT_SCOPE_DENIED', 'MOD_BUSY', 'MOD_INVALID_PROMPT', 'WEB_URL_DENIED',
-        'MOD_EXACT_SOURCE_REQUIRED', 'MOD_PDF_SCOPE_DENIED', 'MOD_PDF_DESTINATION_DENIED'].includes(code);
+        'MOD_EXACT_SOURCE_REQUIRED', 'MOD_PDF_SCOPE_DENIED', 'MOD_PDF_DESTINATION_DENIED', 'DOWNLOAD_SCOPE'].includes(code);
       if (beforeDispatch) {
         restoreRecovery();
         submitted.remove();

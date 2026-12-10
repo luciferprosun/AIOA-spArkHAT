@@ -308,9 +308,11 @@ def download_public(url, name, operation_id, sink, budget, cancel, deadline, *,
 
     def capture(final_url, response, transport):
         types = response.headers.get_all('Content-Type', [])
-        if (response.version != 11 or response.headers.defects or len(types) != 1
-                or not re.fullmatch(r'[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+', types[0].partition(';')[0].strip())):
+        if response.version != 11 or response.headers.defects:
             raise ExactCallError('DOWNLOAD_RESPONSE')
+        if (len(types) != 1
+                or not re.fullmatch(r'[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+', types[0].partition(';')[0].strip())):
+            raise ExactCallError('DOWNLOAD_TYPE_HEADER_INVALID')
 
         def read(size, remaining):
             check()
