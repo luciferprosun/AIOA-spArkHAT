@@ -137,6 +137,7 @@ _ALLOWED_RESULT_KEYS = frozenset(
         "audit_seq",
         "unknown_outcome",
         "attempted_operation_ids",
+        "exact_objects_observed",
     }
 )
 
@@ -501,6 +502,48 @@ class V1Chain:
     check_cumulative_spend: object = None
     require_read_paths: object = None
     review_plan: object = None
+
+
+class FixtureReconciliationReadback:
+    """Join one retained synthetic attempt to a credential-free GET adapter."""
+
+    def __init__(self, reader, *, attempted_plan_digest, check, cancel, deadline, publication_ack=None):
+        from runtime.mcp_bridge.github_remote import GitHubCreateOnly
+        from runtime.mission.git_publish import SelectedGitPlan
+        from runtime.mission.git_recipe import require
+
+        require(type(reader) is GitHubCreateOnly and reader.mode == "OFFLINE_FIXTURE"
+                and reader.credential is None and type(reader.plan) is SelectedGitPlan
+                and attempted_plan_digest == reader.plan.digest and callable(check),
+                "GITHUB_READBACK_BINDING_MISMATCH")
+        self.reader, self.check, self.cancel, self.deadline = reader, check, cancel, deadline
+        self.ack = json.loads(json.dumps(publication_ack)) if publication_ack is not None else None
+
+    def __call__(self, *, operation_id, plan_digest, expected_commit_sha, expected_branch):
+        from providers.exact import ExactCallError
+        from runtime.mission.git_recipe import require
+
+        reader = self.reader
+        plan = reader.plan
+        require((operation_id, plan_digest, expected_commit_sha, expected_branch)
+                == (plan.operation_id, plan.digest, reader.commit_sha, plan.branch),
+                "GITHUB_READBACK_BINDING_MISMATCH")
+        self.check()
+        try:
+            result = reader.readback(check=self.check, cancel=self.cancel, deadline=self.deadline)
+        except (ExactCallError, ValueError):
+            return {"state": "UNRESOLVED", "remote_effect_verified": False}
+        self.check()
+        if result.get("remote_effect_verified") is not True:
+            return result
+        ack = self.ack
+        if (type(ack) is not dict or set(ack) != {"plan_digest", "scope_readback_sha256",
+                                              "draft_response_sha256", "draft_identity"}
+                or ack["plan_digest"] != plan_digest or ack["draft_identity"] != result.get("draft_identity")
+                or any(type(ack[key]) is not str or not HEX64_RE.fullmatch(ack[key])
+                       for key in ("scope_readback_sha256", "draft_response_sha256"))):
+            return {"state": "UNRESOLVED", "remote_effect_verified": False, "exact_objects_observed": True}
+        return result
 
 
 def bind_v1_chain(*, guard=None, principal=None, paths=None, cancel=None, deadline=None,
@@ -880,7 +923,9 @@ def dispatch(session, tool_name, arguments):
 
     # UNKNOWN outcomes are never retried automatically, not even by an
     # explicit second model call: only a human may decide what happens next.
-    if operation_id and operation_id in session.unknown_operation_ids:
+    if (operation_id and operation_id in session.unknown_operation_ids
+            and not (tool_name == "github_readback"
+                     and type(session.chain.readback) is FixtureReconciliationReadback)):
         return _held(
             session, tool_name, operation_id,
             {"unknown": "already-unknown"},
@@ -1163,9 +1208,12 @@ def _do_readback(session, arguments):
         outcome = _scrub(outcome if isinstance(outcome, dict) else {})
         state = outcome.get("state", "")
         if outcome.get("remote_effect_verified") is True and state == "COMMIT_AND_DRAFT_PR_VERIFIED":
+            message = ("Fixture readback matched the exact commit, tree, blobs and attributed draft PR."
+                       if type(chain.readback) is FixtureReconciliationReadback else
+                       "Readback VERIFIED: remote commit, tree, blobs and draft PR match the plan.")
             return ToolResult(
                 tool="github_readback", status="ok", reason="",
-                message="Readback VERIFIED: remote commit, tree, blobs and draft PR match the plan.",
+                message=message,
                 data={
                     "operation_id": operation_id,
                     "plan_digest": arguments["plan_digest"],
@@ -1188,6 +1236,7 @@ def _do_readback(session, arguments):
                     "plan_digest": arguments["plan_digest"],
                     "state": state,
                     "unknown_outcome": True,
+                    **({"exact_objects_observed": True} if outcome.get("exact_objects_observed") is True else {}),
                 },
             )
         return ToolResult(

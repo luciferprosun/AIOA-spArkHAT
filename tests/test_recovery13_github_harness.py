@@ -474,6 +474,59 @@ def _begin_step_recorder():
 # --- V1 harness -------------------------------------------------------------
 
 
+@pytest.mark.parametrize("lost_ack", [False, True])
+def test_model_reconciliation_uses_exact_credential_free_gets_and_never_retries(lost_ack):
+    from runtime.mission import github_model_tools as model
+
+    plan, base = _selected_plan(), _base_snapshot()
+    fake = FakeGitHub(plan, base)
+    writer, reader = _ports(plan, base, fake)
+    cancel = CancellationToken()
+    steps, begin = _begin_step_recorder()
+    send = writer._transport
+
+    def writer_transport(method, path, *remaining):
+        response = send(method, path, *remaining)
+        if lost_ack and method == "POST" and path.endswith("/pulls"):
+            raise TimeoutError
+        return response
+
+    writer._transport = writer_transport
+    arguments = dict(check=lambda: None, cancel=cancel, begin_step=begin, reader=reader)
+    publication_ack = None
+    if lost_ack:
+        with pytest.raises(ValueError, match="GITHUB_WRITE_UNKNOWN_NO_RETRY"):
+            writer.execute(**arguments)
+    else:
+        publication_ack = writer.execute(**arguments)["publication_ack"]
+    assert steps[-1] == "draft_pr"
+    prior = len(fake.calls)
+    binding = dict(attempted_plan_digest=plan.digest, check=lambda: None, cancel=cancel,
+                   deadline=time.monotonic() + 10, publication_ack=publication_ack)
+    with pytest.raises(ValueError, match="GITHUB_READBACK_BINDING_MISMATCH"):
+        model.FixtureReconciliationReadback(writer, **binding)
+    session = model.ModelToolSession(
+        chain=model.V1Chain(readback=model.FixtureReconciliationReadback(reader, **binding),
+                            guardian_check=lambda: True), unknown_operation_ids={plan.operation_id})
+    request = dict(operation_id=plan.operation_id, plan_digest=plan.digest,
+                   expected_commit_sha=reader.commit_sha, expected_branch=plan.branch)
+    wrong = model.dispatch(session, "github_readback", {**request, "expected_commit_sha": "f" * 40})
+    assert wrong.status == "HELD" and len(fake.calls) == prior
+    observed = model.dispatch(session, "github_readback", request)
+    if lost_ack:
+        assert observed.status == "UNKNOWN" and observed.data["exact_objects_observed"] is True
+    else:
+        assert observed.status == "ok" and observed.data["live_verified"] is False
+    assert fake.calls[prior:] and all((role, verb) == ("reader", "GET") for role, verb, _ in fake.calls[prior:])
+    request = dict(operation_id=plan.operation_id, plan_digest=plan.digest, warrant_id="fixture-warrant")
+    assert model.dispatch(session, "github_commit_push_pr", request).reason == "UNKNOWN_NOT_RETRIED"
+    fresh_id = "e" * 32
+    session.register_warrant(model.Warrant("fixture-warrant", fresh_id, plan.digest, session.now() + 10))
+    assert model.dispatch(session, "github_commit_push_pr", {**request, "operation_id": fresh_id}).reason == (
+        "QUALIFICATION_REQUIRED")
+    assert all(verb == "GET" for _, verb, _ in fake.calls[prior:])
+
+
 def test_harness_v1_full_chain_offline_fixture():
     plan = _selected_plan()
     base = _base_snapshot()
