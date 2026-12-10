@@ -1,22 +1,8 @@
-"""RECOVERY-13: offline dry-run harness for the qualified GitHub chain.
+"""Selected-patch and PDF plan harness with synthetic GitHub transport.
 
-One end-to-end dry run per plan shape (V1 reviewed patch, standalone PDF)
-through the whole chain on fixtures, with NO network, NO keys, NO live
-GitHub and NO existing test modules:
-
-    read (fixture base) -> edit (qualified join) -> review (closed
-    envelope, V1 only) -> warrant (owner fixture) -> commit / push /
-    draft PR (fixture transport) -> readback (independent fixture reader).
-
-The transport is a local stateful fake (``FakeGitHub``) that answers the
-exact Git Data API request contract (``plan.steps()`` POSTs with SHA ACKs,
-independent GET readback) and refuses any unexpected request, so a stray
-network attempt would fail the test instead of leaking out. The LIVE
-qualification gates are proven separately in the same file by construction
-(LIVE port opens only with a valid record) -- the dry run itself executes
-in OFFLINE_FIXTURE, which is the only mode that can execute without a
-network. The LIVE qualification step (owner-issued record + one real
-effect + readback) is a checklist in RECOVERY-13.md, NOT executed here.
+The fixture executes the planned Git Data steps and verifies them through
+an independent fixture reader. The LIVE credential, warrant and transport
+boundaries refuse legacy scope metadata before any external operation.
 """
 
 import base64
@@ -45,7 +31,7 @@ from runtime.mission.github_pdf_binary_path import (
 from runtime.mission.github_qualification import (
     QUALIFICATION_REQUIRED,
     issue_qualification,
-    validate_qualification,
+    qualification_scope_matches,
 )
 from runtime.mission.git_publish import (
     AIOA_GITHUB_INSTALLATION_ID,
@@ -147,7 +133,7 @@ def _base_snapshot():
 def _selected_plan():
     verified = _verified_patchset()
     base = _base_snapshot()
-    return verified.create_only_plan(
+    return SelectedGitPlan(
         title="Update labels",
         body="Reviewed edit and add.",
         operation_id=OPERATION_ID,
@@ -158,12 +144,15 @@ def _selected_plan():
         source_snapshot_digest="4" * 64,
         recipe_digest="5" * 64,
         openrouter_read_context_sha256="6" * 64,
-        qualification=_qualification(),
+        source_sha=verified.patchset.source_base_sha,
+        base_sha=verified.patchset.source_base_sha,
+        capsule_digest=verified.capsule_digest,
+        patch=verified,
     )
 
 
 def _qualification(**overrides):
-    """Valid owner-issued qualification for the fixture V1 plan (fixed epoch)."""
+    """Consistent legacy scope metadata for this fixture plan."""
     values = {
         "repository": REPOSITORY,
         "repository_id": AIOA_REPOSITORY_ID,
@@ -493,7 +482,7 @@ def test_harness_v1_full_chain_offline_fixture():
     assert base.sha == plan.base_tree_sha
     assert plan.base_sha == "1" * 40
 
-    # 2. EDIT: the qualified join built this plan from a reviewed capsule.
+    # 2. EDIT: construct the plan directly in the offline harness.
     assert type(plan) is SelectedGitPlan
     assert dict(plan.files) == {"docs/note.md": NOTE, "src/textutil.py": NEW}
     assert plan.digest == sha256(canonical(plan.payload()))
@@ -524,34 +513,20 @@ def test_harness_v1_full_chain_offline_fixture():
     review_digest = canonical_sha256(operation)
     assert len(review_digest) == 64
 
-    # 4. WARRANT (owner fixture): opens only with a valid qualification.
+    # The production warrant and LIVE transport remain held.
     host, data, route = _warrant_fakes(plan, OPERATION_CLASS)
-    warrant = _warrant(host, data, route, qualification=_live_qualification())
-    assert warrant.operation_class == OPERATION_CLASS
-    assert warrant.task_id == "github-" + OPERATION_ID
-
-    # 5. GATES (LIVE construction + mint): qualification opens, absence refuses.
-    live = GitHubCreateOnly(
-        plan,
-        base,
-        _credential(plan, "LIVE"),
-        mode="LIVE",
-        clock=lambda: int(time.time()),
-        qualification=_live_qualification(),
-    )
-    assert live.mode == "LIVE" and live.plan is plan
     with pytest.raises(ValueError, match=QUALIFICATION_REQUIRED):
-        GitHubCreateOnly(plan, base, None, mode="LIVE")
+        _warrant(host, data, route, qualification=_live_qualification())
+    with pytest.raises(ValueError, match=QUALIFICATION_REQUIRED):
+        GitHubCreateOnly(plan, base, _credential(plan, "LIVE"), mode="LIVE",
+                         qualification=_live_qualification())
+
     source = GitHubAppCredentialSource(
         "/definitely/missing/app-root", mode="LIVE", clock=lambda: ISSUED_AT
     )
-    with pytest.raises(ValueError, match="GITHUB_PRIVATE_CREDENTIAL_REQUIRED"):
-        source.mint(
-            cancel=CancellationToken(),
-            check=lambda: None,
-            publication_plan=plan,
-            qualification=_qualification(),
-        )
+    with pytest.raises(ValueError, match=QUALIFICATION_REQUIRED):
+        source.mint(cancel=CancellationToken(), check=lambda: None,
+                    publication_plan=plan, qualification=_qualification())
 
     # 6. COMMIT / PUSH / DRAFT PR (fixture transport, no network) +
     #    independent readback by the credential-less reader.
@@ -643,7 +618,7 @@ def test_harness_pdf_full_chain_offline_fixture():
 
     # 3. REVIEW: a PDF has no V1 review envelope by design (outside the
     #    reviewed-patch contract); the plan's own validation is the check.
-    assert validate_qualification(
+    assert qualification_scope_matches(
         _live_pdf_qualification(),
         repository=DEMO_REPOSITORY,
         repository_id=DEMO_REPOSITORY_ID,
@@ -652,24 +627,13 @@ def test_harness_pdf_full_chain_offline_fixture():
         operations=("ADD",),
     )
 
-    # 4. WARRANT (owner fixture): opens only with a valid qualification.
+    # The production warrant and LIVE transport remain held.
     host, data, route = _warrant_fakes(plan, "GITHUB_PDF_ARTIFACT_COMMIT_PR_V1")
-    warrant = _warrant(host, data, route, qualification=_live_pdf_qualification())
-    assert warrant.operation_class == "GITHUB_PDF_ARTIFACT_COMMIT_PR_V1"
-    assert warrant.task_id == "github-" + OPERATION_ID
-
-    # 5. GATES (LIVE construction): qualification opens, absence refuses.
-    live = GitHubCreateOnly(
-        plan,
-        base,
-        _credential(plan, "LIVE"),
-        mode="LIVE",
-        clock=lambda: int(time.time()),
-        qualification=_live_pdf_qualification(),
-    )
-    assert live.mode == "LIVE" and live.plan is plan
     with pytest.raises(ValueError, match=QUALIFICATION_REQUIRED):
-        GitHubCreateOnly(plan, base, None, mode="LIVE")
+        _warrant(host, data, route, qualification=_live_pdf_qualification())
+    with pytest.raises(ValueError, match=QUALIFICATION_REQUIRED):
+        GitHubCreateOnly(plan, base, _credential(plan, "LIVE"), mode="LIVE",
+                         qualification=_live_pdf_qualification())
 
     # 6. COMMIT / PUSH / DRAFT PR (fixture transport, no network) +
     #    independent readback by the credential-less reader.

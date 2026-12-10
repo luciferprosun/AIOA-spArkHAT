@@ -38,10 +38,9 @@ from runtime.mission.git_publish import (
     verify_retained_github_result,
 )
 from runtime.mission.github_qualification import (
-    GitHubActuatorQualification,
-    require_qualified_pdf_plan,
-    require_qualified_selected_plan,
-    validate_qualification,
+    OWNER_AUTHORITY_MISSING,
+    QUALIFICATION_REQUIRED,
+    require_owner_actuator_authority,
 )
 from runtime.mission.governor import ReservationRequest
 from runtime.mission.intent import CoreIntentJournal
@@ -392,42 +391,6 @@ def _consume_budget(host, key, window, method, path):
     _run(host,Capability.COMMIT,reserve)
 
 
-def _qualification_from_data(data):
-    """Owner-issued qualification retained in the proposal row, if any."""
-    raw = data.get('qualification')
-    if raw is None:
-        return None
-    return GitHubActuatorQualification.from_dict(raw)
-
-
-def _selected_plan_scope(plan):
-    """Scope of a stored selected-plan dict, for qualification checks.
-
-    Operations are derived from the base blobs: a path with no base blob
-    is an ADD, any other is a MODIFY.
-    """
-    files = plan['files']
-    before = plan['base_blobs']
-    return {
-        'repository': plan['repository'],
-        'repository_id': plan['repository_id'],
-        'branch': plan['branch'],
-        'paths': tuple(sorted(files)),
-        'operations': tuple(
-            'ADD' if before[path] is None else 'MODIFY' for path in sorted(files)
-        ),
-    }
-
-
-def _valid_qualification_for_plan(raw, plan):
-    """True iff ``raw`` (a stored record dict) qualifies this plan now."""
-    try:
-        record = GitHubActuatorQualification.from_dict(raw)
-    except (TypeError, ValueError):
-        return False
-    return validate_qualification(record, **_selected_plan_scope(plan))
-
-
 def _route(host,data,*,write):
     plan,base=_decode(data)
     if getattr(host,'foundation',None) is not None:
@@ -441,20 +404,20 @@ def _route(host,data,*,write):
                 'GITHUB_CANONICAL_JOURNAL_REQUIRED')
     else:journal=CoreIntentJournal(host.ledger,host.missions._chat_governor)
     budget=_request_budget(host,data)
-    qualification=_qualification_from_data(data)
     def factory(check,cancel):
         # Called only by ServiceGuard AFTER the exact first START ACK.
+        if type(plan) in (SelectedGitPlan, PdfArtifactPlan):
+            require_owner_actuator_authority()
         if plan.aioa_repository:
             credential=_source(host,aioa_repository=True).mint(cancel=cancel,check=check,request_budget=budget,
-                                                               publication_plan=plan,qualification=qualification)
+                                                               publication_plan=plan)
         else:
             credential=_source(host).mint(cancel=cancel,check=check,request_budget=budget)
-        return github_remote.GitHubCreateOnly(plan,base,credential,mode='LIVE',request_budget=budget,
-                                              qualification=qualification)
+        return github_remote.GitHubCreateOnly(plan,base,credential,mode='LIVE',request_budget=budget)
     return CoreRemoteGitRoute(journal,plan=plan,base=base,identity=host.identity,
         api_factory=factory,check=lambda:_check(host,data,write=write),
         target_guard=lambda:host.missions._lock,mode='REVIEW_ONLY' if type(plan) is SelectedGitPlan else 'LIVE',
-        request_budget=budget,qualification=qualification)
+        request_budget=budget)
 
 
 def _proposal_read_context(host,message):
@@ -601,7 +564,7 @@ def _propose(host,value,message,*,cancel=None):
             operation=route.operation(host.instance_id,state['epoch'])
             proposal_blockers = blockers(host, **target_args)
             if type(plan) is SelectedGitPlan:
-                proposal_blockers.append('VERSIONED_MODIFY_ACTUATOR_QUALIFICATION')
+                proposal_blockers.extend((QUALIFICATION_REQUIRED, OWNER_AUTHORITY_MISSING))
             data.update(state='GITHUB_PROPOSED',operation=operation,review_digest=canonical_sha256(operation),
                 policy_decision={'decision':'PROPOSE_ONLY','reasons':proposal_blockers,'observed_at':int(time.time())})
     except (ValueError, RepairBoundaryError) as error:
@@ -644,9 +607,10 @@ def view(host,operation_id):
             from runtime.mission.mission_capabilities import selected_publication_qualification
 
             qualification = selected_publication_qualification()
-            if not _valid_qualification_for_plan(data.get('qualification'), data['plan']):
-                result['blockers'].append(qualification['reason'])
+            result['blockers'].extend((QUALIFICATION_REQUIRED, OWNER_AUTHORITY_MISSING))
             result['review']['actuator_qualification'] = qualification
+        if type(plan) is PdfArtifactPlan:
+            result['blockers'].extend((QUALIFICATION_REQUIRED, OWNER_AUTHORITY_MISSING))
         if plan.openrouter_read_context_sha256 is not None:
             result['review']['openrouter_artifact_sha256']=plan.source_receipt_sha256
             if plan.report is not None:
@@ -697,16 +661,8 @@ def view(host,operation_id):
 
 
 def _warrant(host,data,route,qualification=None):
-    if type(route.plan) is SelectedGitPlan:
-        # V1 warrant opens only with a valid owner-issued qualification
-        # scoped to this exact plan; without one the refusal is the
-        # historical VERSIONED_MODIFY_ACTUATOR_QUALIFICATION.
-        require_qualified_selected_plan(qualification, route.plan,
-                                        now=int(host.ledger.clock().timestamp()))
-    if type(route.plan) is PdfArtifactPlan:
-        # Same rule as V1, for the standalone PDF plan.
-        require_qualified_pdf_plan(qualification, route.plan,
-                                   now=int(host.ledger.clock().timestamp()))
+    if type(route.plan) in (SelectedGitPlan, PdfArtifactPlan):
+        require_owner_actuator_authority()
     operation=data['operation'];now=host.ledger.clock()
     deadline=min(data['expires_at'],time.time()+min(240,host._auth_deadline-time.monotonic()))
     expiry=datetime.fromtimestamp(deadline,UTC)
@@ -826,25 +782,15 @@ def _dispatch(host,owner,value,*,owned=None):
             if host.mobile._get(host.ledger._key(warrant)) is not None:host.ledger.revoke(owner,warrant)
         return view(host,identity)
     with host.missions._lock:
-        native=None;worker_args={'host':host,'data':data}
-        if host.missions._native_foundation is not None:
-            # The closed worker slot is populated by this source path only.
-            native=host.missions._prepare_native_worker('github-'+identity,'GITHUB_PENDING',(worker_args,),
-                cancel=owned.cancel if owned is not None else None)
         if op=='github_write_approve':
             if data.get('state')!='GITHUB_PROPOSED' or value['review_digest']!=data.get('review_digest'):
                 raise wire.MobileError(409)
             _check(host,data,write=True)
             reasons=blockers(host,**({'aioa_repository':True} if data['plan']['repository']==REPOSITORY else {}))
-            qualification=None
-            if data['plan'].get('schema') == 'aioa.github-selected-patch.v1':
-                # The owner presents the owner-issued qualification with the
-                # approval. Absent or invalid, V1 is denied exactly as before.
-                raw=value.get('qualification')
-                if raw is not None and _valid_qualification_for_plan(raw, data['plan']):
-                    qualification=GitHubActuatorQualification.from_dict(raw)
-                else:
-                    reasons = [*reasons, 'VERSIONED_MODIFY_ACTUATOR_QUALIFICATION']
+            if data['plan'].get('schema') in ('aioa.github-selected-patch.v1', 'aioa.github-pdf-artifact-plan.v1'):
+                reasons = [*reasons, QUALIFICATION_REQUIRED, OWNER_AUTHORITY_MISSING]
+            elif 'qualification' in value:
+                raise wire.MobileError(400)
             if reasons:
                 _save(host,identity,{**data,'policy_decision':{'decision':'DENY','reasons':reasons,
                     'review_digest':data['review_digest'],'observed_at':int(time.time())}},expected={'GITHUB_PROPOSED'})
@@ -852,11 +798,16 @@ def _dispatch(host,owner,value,*,owned=None):
                 blocked.update(status='BLOCKED_EXTERNAL',execution_authorized=False)
                 blocked['signature']=host.identity.sign(blocked)
                 return blocked
-            # Retained in the row only on approval, for the worker's route;
-            # a denied proposal never stores a qualification.
-            if qualification is not None:
-                data={**data,'qualification':qualification.to_dict()}
-            route=_route(host,data,write=True);warrant=_warrant(host,data,route,qualification=qualification)
+            route=_route(host,data,write=True);warrant=_warrant(host,data,route)
+        else:
+            if not data.get('warrant') or _worker_active(host,identity):raise wire.MobileError(409)
+            warrant=EffectWarrant.from_dict(data['warrant'])
+        native=None;worker_args={'host':host,'data':data}
+        if host.missions._native_foundation is not None:
+            # The closed worker slot is populated by this source path only.
+            native=host.missions._prepare_native_worker('github-'+identity,'GITHUB_PENDING',(worker_args,),
+                cancel=owned.cancel if owned is not None else None)
+        if op=='github_write_approve':
             # Durable pre-approval marker makes a lost approval ACK non-repeatable.
             data={**data,'state':'GITHUB_APPROVAL_PENDING','candidate_warrant':warrant.to_dict(),
                 'policy_decision':{'decision':'EXACT_OWNER_APPROVAL','review_digest':data['review_digest'],
@@ -866,8 +817,6 @@ def _dispatch(host,owner,value,*,owned=None):
             data={**data,'state':'GITHUB_APPROVED','warrant':warrant.to_dict()}
             _save(host,identity,data,expected={'GITHUB_APPROVAL_PENDING'})
         else:
-            if not data.get('warrant') or _worker_active(host,identity):raise wire.MobileError(409)
-            warrant=EffectWarrant.from_dict(data['warrant'])
             data={**data,'state':'GITHUB_RECONCILING'};_save(host,identity,data)
         if native is not None:
             worker_args.update(host=host,data=data,warrant=warrant,reconcile=op=='github_write_reconcile')

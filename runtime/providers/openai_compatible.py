@@ -4,8 +4,13 @@ import json
 import os
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 from .base import ModelProvider
+
+
+LLAMA_MODEL = 'meta-llama/llama-3.3-70b-instruct'
+LLAMA_SELECTOR = 'openai-compat/' + LLAMA_MODEL
 
 
 class OpenAICompatibleProvider(ModelProvider):
@@ -25,6 +30,32 @@ class OpenAICompatibleProvider(ModelProvider):
         super().__init__(provider=provider, model=model)
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
+
+    @classmethod
+    def from_environment(cls, model):
+        api_key = os.getenv('OPENAI_COMPATIBLE_API_KEY', '').strip()
+        base_url = os.getenv('OPENAI_COMPATIBLE_BASE_URL', '').strip()
+        if not api_key:
+            raise FileNotFoundError('OPENAI_COMPATIBLE_API_KEY not found')
+        if not base_url:
+            raise FileNotFoundError('OPENAI_COMPATIBLE_BASE_URL not found')
+        return cls('openai-compat', api_key, model, base_url)
+
+    @classmethod
+    def modular_connection(cls):
+        """Read the owner-configured direct-chat route without contacting it."""
+        try:
+            adapter = cls.from_environment(LLAMA_MODEL)
+            url = urlsplit(adapter.base_url)
+            if (url.scheme == 'https' and url.hostname and url.username is None
+                    and url.password is None and not url.query and not url.fragment
+                    and (url.port is None or url.port == 443)
+                    and all(32 < ord(char) < 127 for char in adapter.base_url)
+                    and all(32 < ord(char) < 127 for char in adapter.api_key)):
+                return adapter
+        except (FileNotFoundError, ValueError):
+            pass
+        return None
 
     def generate(self, prompt: str) -> str:
         body = {

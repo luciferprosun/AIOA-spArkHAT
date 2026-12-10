@@ -20,7 +20,7 @@ from .base import ModelProvider
 from .exact import NOSANA_MODEL_ID, PAID_QUESTION_MODEL, ExactCallError
 from .gemini_provider import GeminiProvider
 from .nebius import DEFAULT_NEBIUS_BASE_URL, DEFAULT_NEBIUS_MODEL, NebiusProvider
-from .openai_compatible import OpenAICompatibleProvider
+from .openai_compatible import LLAMA_SELECTOR, OpenAICompatibleProvider
 
 if TYPE_CHECKING:
     from .coding_contracts import SelectedCodingProfileV2
@@ -65,7 +65,7 @@ DEFAULT_MODEL_PRESETS: dict[str, str] = {
     # endpoint comes from OPENAI_COMPATIBLE_BASE_URL and the key from
     # OPENAI_COMPATIBLE_API_KEY. Muse has no API to plug in here — it is
     # an application, not an OpenAI-compatible endpoint.
-    "llama-compat": "openai-compat/meta-llama/llama-3.3-70b-instruct",
+    "llama-compat": LLAMA_SELECTOR,
 }
 
 API_FILE_CANDIDATES = [
@@ -886,18 +886,7 @@ class ProviderManager:
                 base_url=os.getenv("XAI_BASE_URL", "https://api.x.ai/v1"),
             )
         if provider == "openai-compat":
-            api_key = os.getenv("OPENAI_COMPATIBLE_API_KEY", "").strip()
-            base_url = os.getenv("OPENAI_COMPATIBLE_BASE_URL", "").strip()
-            if not api_key:
-                raise FileNotFoundError("OPENAI_COMPATIBLE_API_KEY not found")
-            if not base_url:
-                raise FileNotFoundError("OPENAI_COMPATIBLE_BASE_URL not found")
-            return OpenAICompatibleProvider(
-                provider="openai-compat",
-                api_key=api_key,
-                model=model,
-                base_url=base_url,
-            )
+            return OpenAICompatibleProvider.from_environment(model)
         if provider in REMOVED_PROVIDERS:
             raise ValueError(f"Provider removed from terminal app: {provider}")
 

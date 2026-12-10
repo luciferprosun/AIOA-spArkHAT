@@ -66,7 +66,7 @@ from runtime.mission.github_qualification import (
     issue_qualification,
     require_qualified_pdf_plan,
     revoke_qualification,
-    validate_qualification,
+    qualification_scope_matches,
 )
 from runtime.mission.git_recipe import sha256
 from runtime.providers.exact import CancellationToken
@@ -350,7 +350,7 @@ def test_qualification_valid_for_exact_pdf_scope():
         "paths": (PDF_PATH,),
         "operations": ("ADD",),
     }
-    assert validate_qualification(
+    assert qualification_scope_matches(
         _qualification(), now=ISSUED_AT, **pdf_artifact_scope(plan)
     ) is True
 
@@ -358,19 +358,19 @@ def test_qualification_valid_for_exact_pdf_scope():
 def test_qualification_rejects_wrong_scope_and_revoked():
     plan = _plan()
     scope = pdf_artifact_scope(plan)
-    assert validate_qualification(
+    assert qualification_scope_matches(
         _qualification(paths=("docs/",)), now=ISSUED_AT, **scope
     ) is False
-    assert validate_qualification(
+    assert qualification_scope_matches(
         _qualification(operations=("MODIFY",)), now=ISSUED_AT, **scope
     ) is False
-    assert validate_qualification(
+    assert qualification_scope_matches(
         _qualification(branches=("aioa/change-",)), now=ISSUED_AT, **scope
     ) is False
-    assert validate_qualification(
+    assert qualification_scope_matches(
         revoke_qualification(_qualification()), now=ISSUED_AT, **scope
     ) is False
-    assert validate_qualification(
+    assert qualification_scope_matches(
         _qualification(), now=QUAL_EXPIRES, **scope
     ) is False
 
@@ -382,7 +382,8 @@ def test_require_qualified_pdf_plan_refuses_without_qualification():
     with pytest.raises(ValueError, match=QUALIFICATION_REQUIRED):
         require_qualified_pdf_plan(_qualification(paths=("docs/",)), plan,
                                    now=ISSUED_AT)
-    require_qualified_pdf_plan(_qualification(), plan, now=ISSUED_AT)
+    with pytest.raises(ValueError, match=QUALIFICATION_REQUIRED):
+        require_qualified_pdf_plan(_qualification(), plan, now=ISSUED_AT)
 
 
 def test_mint_refuses_pdf_plan_without_qualification():
@@ -398,7 +399,7 @@ def test_mint_refuses_pdf_plan_without_qualification():
         )
 
 
-def test_mint_passes_gate_with_valid_qualification():
+def test_mint_refuses_unsigned_qualification_before_credentials():
     plan = _plan(aioa_repository=True)
     source = GitHubAppCredentialSource(
         "/definitely/missing/app-root", mode="LIVE", clock=lambda: ISSUED_AT
@@ -413,9 +414,7 @@ def test_mint_passes_gate_with_valid_qualification():
         issued_at=QUAL_ISSUED,
         expires_at=QUAL_EXPIRES,
     )
-    # No app credentials exist under the fake root, so mint must fail at
-    # configuration -- past the qualification gate, not at it.
-    with pytest.raises(ValueError, match="GITHUB_PRIVATE_CREDENTIAL_REQUIRED"):
+    with pytest.raises(ValueError, match=QUALIFICATION_REQUIRED):
         source.mint(
             cancel=CancellationToken(),
             check=lambda: None,
@@ -444,20 +443,11 @@ def test_create_only_refuses_live_without_qualification():
         GitHubCreateOnly(plan, _base_snapshot(), None, mode="LIVE")
 
 
-def test_create_only_live_opens_with_valid_qualification():
+def test_create_only_live_rejects_unsigned_qualification_with_scoped_credential():
     plan = _plan()
-    now = int(time.time())
-    port = GitHubCreateOnly(
-        plan,
-        _base_snapshot(),
-        _live_credential(plan, "LIVE"),
-        mode="LIVE",
-        clock=lambda: now,
-        qualification=_live_qualification(),
-    )
-    assert port.mode == "LIVE"
-    assert port.plan is plan
-    assert port.commit_sha == plan.commit_sha_for_tree(port.tree.sha)
+    with pytest.raises(ValueError, match=QUALIFICATION_REQUIRED):
+        GitHubCreateOnly(plan, _base_snapshot(), _live_credential(plan, "LIVE"),
+                         mode="LIVE", qualification=_live_qualification())
 
 
 def test_create_only_offline_fixture_unchanged_without_qualification():
@@ -502,22 +492,12 @@ def test_dispatch_refuses_pdf_plan_without_qualification():
         route.dispatch(None, None, {}, None, cancel=CancellationToken())
 
 
-def test_dispatch_opens_with_valid_qualification():
+def test_dispatch_rejects_unsigned_qualification_before_guard():
     route = _fake_route(_plan())
-    sentinel = object()
     target = "runtime.service_guard.service.CoreServiceGuard.dispatch_registered_remote_git"
-    with patch(target, return_value=sentinel) as stub:
-        result = route.dispatch(
-            None,
-            None,
-            {},
-            None,
-            cancel=CancellationToken(),
-            qualification=_live_qualification(),
-        )
-    assert result is sentinel
-    assert stub.call_count == 1
-    assert stub.call_args.args[0] is route
+    with patch(target) as guard, pytest.raises(ValueError, match=QUALIFICATION_REQUIRED):
+        route.dispatch(None, None, {}, None, cancel=CancellationToken(), qualification=_live_qualification())
+    guard.assert_not_called()
 
 
 def _warrant_fakes(plan):
@@ -546,14 +526,10 @@ def test_warrant_refuses_pdf_plan_without_qualification():
         _warrant(host, data, route)
 
 
-def test_warrant_opens_with_valid_qualification():
+def test_warrant_rejects_unsigned_qualification():
     host, data, route = _warrant_fakes(_plan())
-    warrant = _warrant(host, data, route, qualification=_live_qualification())
-    assert warrant.operation_class == "GITHUB_PDF_ARTIFACT_COMMIT_PR_V1"
-    assert warrant.task_id == "github-" + OPERATION_ID
-    assert warrant.money_reservation_id == "NONE"
-    assert warrant.approval_digest.startswith("sha256:")
-    assert warrant.lease_epoch == 7
+    with pytest.raises(ValueError, match=QUALIFICATION_REQUIRED):
+        _warrant(host, data, route, qualification=_live_qualification())
 
 
 # --- Readback on fixtures ---------------------------------------------------

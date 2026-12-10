@@ -14,8 +14,8 @@ construction — no transport, no credentials, no network, no effect:
   at most ``PDF_MAX_BYTES``.
 * The plan is a ``PdfArtifactPlan`` (Git Data API, create-only,
   ``agent-demo/<name>.pdf``, ADD only). It opens no gate: publication
-  still needs a valid owner-issued qualification scoped to this exact
-  plan (``require_qualified_pdf_plan``) plus the owner's exact go-ahead.
+  remains held pending trusted owner enrollment and one-use review in
+  Guardian (``require_qualified_pdf_plan``).
   The returned preview says so explicitly: ``remote_write_allowed`` is
   always False here.
 

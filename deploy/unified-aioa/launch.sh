@@ -2,10 +2,14 @@
 set -eu
 umask 077
 
-if [ "$#" -ne 2 ]; then
-    echo 'Usage: launch.sh PRIVATE_ROOT EXPECTED_TREE' >&2
-    exit 2
-fi
+case "${#}:${3-}" in
+    2:) port=40917 ;;
+    3:--candidate) port=40920 ;;
+    *)
+        echo 'Usage: launch.sh PRIVATE_ROOT EXPECTED_TREE [--candidate]' >&2
+        exit 2
+        ;;
+esac
 
 release=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd -P)
 cd "$release"
@@ -17,4 +21,4 @@ fi
 
 export AIOA_MODULAR_CODING=1
 exec /usr/bin/python3 -B -m runtime.webapp --modular-question LIVE --modular-web-agent \
-    --host 127.0.0.1 --port 40917 --state-dir "$1/state" --coding-workspace "$1/workspace"
+    --host 127.0.0.1 --port "$port" --state-dir "$1/state" --coding-workspace "$1/workspace"

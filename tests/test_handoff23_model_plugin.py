@@ -18,7 +18,8 @@ class ModelPluginTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.manager = ProviderManager(Path(self.temp.name))
+        with patch("runtime.providers.config.load_api_environment"):
+            self.manager = ProviderManager(Path(self.temp.name), state_dir=Path(self.temp.name))
 
     def test_llama_preset_resolves_to_openrouter(self):
         self.assertEqual(
@@ -63,6 +64,15 @@ class ModelPluginTests(unittest.TestCase):
         with patch.dict(os.environ, env):
             self.assertTrue(
                 self.manager._provider_is_available("openai-compat"))
+
+    def test_unified_chat_requires_an_exact_https_connection(self):
+        for url in ("http://example.invalid/v1", "https://someone@example.invalid/v1",
+                    "https://example.invalid/v1?query=1"):
+            with self.subTest(url=url), patch.dict(os.environ, {
+                "OPENAI_COMPATIBLE_API_KEY": "synthetic-fixture-key",
+                "OPENAI_COMPATIBLE_BASE_URL": url,
+            }, clear=True):
+                self.assertIsNone(OpenAICompatibleProvider.modular_connection())
 
     def test_openai_compat_is_not_a_removed_provider(self):
         env = {"OPENAI_COMPATIBLE_API_KEY": "x",

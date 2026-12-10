@@ -144,7 +144,8 @@ SOURCE_FILES += ('runtime/main.py',)
 SOURCE_FILES += ('runtime/mission/sandbox_bindings.py',)
 SOURCE_FILES += ('runtime/browser_agent/agent_preview_worker.py', 'runtime/mission/modular_chat.py',
                  'runtime/mission/modular_commander.py', 'runtime/mission/modular_web_agent.py',
-                 'runtime/mission/modular_github.py', 'runtime/mission/modular_local_git.py')
+                 'runtime/mission/modular_github.py', 'runtime/mission/modular_local_git.py',
+                 'runtime/mission/github_qualification.py', 'runtime/mission/github_model_tools.py')
 SOURCE_FILES += ('runtime/browser_agent/public_navigation.py', 'runtime/tools/public_web.py',
                  'runtime/mission/modular_connect.py', 'runtime/mission/question.py')
 SOURCE_FILES += ('runtime/memory_patch/persistence/_guardian_store.py',

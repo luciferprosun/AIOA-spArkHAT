@@ -23,7 +23,7 @@ PLATFORM_DECLARATIONS = (
     ),
     dict(
         adapter_id=SQLITE_ADAPTER, family="MEMORY", scope="DESCRIPTIVE", production="LOCAL_EXISTING",
-        implementation_sha256="42e1d1a6a6f07636f6c94418da107f8ed850b5ac6a421d199468af272efb4ead",
+        implementation_sha256="4e55b26d48eee0137e13c1300706767b0f2c91b96fc2c3deed78b0dd998d0609",
         version=2,
         source_files=("runtime/memory_patch/persistence/ports.py", "runtime/meta_hackathon/runtime_adapter.py"),
         capabilities={"sqlite_core_records": "scoped_record_transactions"},
@@ -37,7 +37,7 @@ PLATFORM_DECLARATIONS = (
     ),
     dict(
         adapter_id="memory.json-fixture", family="MEMORY", scope="DESCRIPTIVE", production="DISABLED",
-        implementation_sha256="aaaef9ebe112a4c8e4814ba124b356dab40e6d61097fb371328c4aa61c2b6f4f",
+        implementation_sha256="31b6251dc860e46d1abdc3eab0e123fd0cdf836b8a591b1fca3e570745d86ed0",
         version=2,
         source_files=("runtime/personal_ai_fixture.py", "runtime/meta_hackathon/runtime_adapter.py"),
         capabilities={"fixture_core_records": "retain_disposable_core_records"},
@@ -51,7 +51,7 @@ PLATFORM_DECLARATIONS = (
     ),
     dict(
         adapter_id="interface.muse-planning", family="INTERFACE", scope="DESCRIPTIVE", production="HELD",
-        implementation_sha256="856f7be0f5e4d08bb2821e75b7e1fc0c55987807c6b2e9d5d97d133979a881a6",
+        implementation_sha256="087aaf95ba468f28d0b56780ee00bb742d5126db94df08b9d717baf2dcfc3ac4",
         version=2,
         source_files=("runtime/meta_hackathon/muse_plan.py", "runtime/meta_hackathon/mission_service.py",
                       "runtime/meta_hackathon/runtime_adapter.py", "runtime/webapp.py"),
@@ -66,7 +66,7 @@ PLATFORM_DECLARATIONS = (
     ),
     dict(
         adapter_id=WEB_STATUS_ADAPTER, family="INTERFACE", scope="DESCRIPTIVE", production="LOCAL_EXISTING",
-        implementation_sha256="ab641e26527fcc41dba456fd79c6671d3a88fa3db247a53387387746b0f942be",
+        implementation_sha256="138eb181f20cfc7c320d7755d739ca98f329ad0e111cf1103547c9a8bfbb45ab",
         version=2,
         source_files=("runtime/webapp.py", "runtime/mission/coding_tasks.py", "runtime/mission/coding_mission.py"),
         capabilities={"mission_control_status": "read_authenticated_coding_projection"},
@@ -81,7 +81,7 @@ PLATFORM_DECLARATIONS = (
     ),
     dict(
         adapter_id="interface.mobile-gateway", family="INTERFACE", scope="DESCRIPTIVE", production="HELD",
-        implementation_sha256="6b870a13ebffe01489ad76d11605bebeebdfc9e1be22dd27015ba49ea29aa8e9",
+        implementation_sha256="bae40cbe91e921afb5b2c770c8e9be522b3a75e5609dde1dc3173f12dcdbc48e",
         version=2,
         source_files=("runtime/mobile_gateway/service.py", "runtime/mobile_gateway/pairing.py",
                       "runtime/mobile_gateway/views_v2.py", "runtime/mobile_gateway/wire.py",

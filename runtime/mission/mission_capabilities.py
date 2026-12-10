@@ -92,10 +92,10 @@ _ADAPTER_MANIFESTS = _catalog((
         redaction=("PUBLIC_SOURCE_TEXT_ONLY",), audit=("SIGNED_SOURCE_INSPECTION",),
     ),
     _declare(
-        GITHUB_PUBLICATION_ADAPTER, "f0b668bfbcd7eec780fcbc59bca37b8698d3b9113edc017f3f5a7b36b7a061d7",
+        GITHUB_PUBLICATION_ADAPTER, "140d3333afec17ba1f7c4e6cfadb4ac0293bcba341263d78e16c9fb5db23a4cc",
         ("runtime/mcp_bridge/github_remote.py", "runtime/meta_hackathon/github_write.py",
          "runtime/mission/coding_mission.py", "runtime/mission/coding_publication.py", "runtime/mission/git_publish.py",
-         "runtime/service_guard/service.py"),
+         "runtime/mission/github_qualification.py", "runtime/service_guard/service.py"),
         version=2,
         capabilities={"remote_commit_publication": "create_commit", "branch_creation": "create_ref",
                       "draft_pull_request": "create_draft_pull_request"},
@@ -427,6 +427,7 @@ def _apply_evidence(readiness, status):
 def selected_publication_qualification():
     """Publish the new review contract without registering an effect adapter."""
     from runtime.mission.git_publish import AIOA_REPOSITORY_ID, REPOSITORY
+    from runtime.mission.github_qualification import OWNER_AUTHORITY_MISSING
     from runtime.mission.selected_publication import (
         OPERATION_CLASS, OPERATION_SCHEMA, PLAN_SCHEMA, QUALIFICATION_REQUIRED,
     )
@@ -436,5 +437,6 @@ def selected_publication_qualification():
             "base": "refs/heads/main", "base_access": "READ_ONLY", "branch_prefix": "refs/heads/aioa/change-",
             "draft": True, "merge": False, "path_prefixes": ["src/", "docs/", "examples/"], "path_limit": 3,
             "production": "DISABLED", "scope": "REVIEW_ONLY", "reason": QUALIFICATION_REQUIRED,
+            "authority_blocker": OWNER_AUTHORITY_MISSING,
             "required_evidence": ["APPROVED_SOURCE_AND_ACTUATOR_IDENTITY", "NATIVE_HOST_ADMISSION",
                                   "EXACT_ONE_USE_OWNER_WARRANT", "INDEPENDENT_REMOTE_GET_READBACK"]}

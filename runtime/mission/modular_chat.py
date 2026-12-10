@@ -15,13 +15,14 @@ from importlib.util import find_spec
 from providers.config import FREE_READ_MODEL
 from providers.exact import CancellationToken, ChatMessage, ExactCallError, ExactRequest
 from providers.modular_nosana import MODEL as NOSANA_SELECTOR, PROMPT as NOSANA_PROMPT
+from providers.openai_compatible import LLAMA_MODEL, LLAMA_SELECTOR, OpenAICompatibleProvider
 from runtime.browser_agent.public_navigation import TRANSPORT as HTTPS_DOCUMENT
 from runtime.core_admission import AdmissionError
 from runtime.critical_loop.review import SUPPORTED_ROLES
 from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.memory_patch.errors import MemoryPatchError
 from runtime.mission.modular_connect import ConnectRegistry, GuardedCancellation, PATH as CONNECTIONS
-from runtime.mission.modular_intent import ACTION, DISCUSSION, HTTPS, OUTPUT_TOKENS, Intent, Skill, classify, public_urls
+from runtime.mission.modular_intent import ACTION, DISCUSSION, EFFECT, HTTPS, OUTPUT_TOKENS, Intent, Skill, classify, public_urls
 from runtime.mission.modular_swarm import PATH as MISSION, ModularSwarm
 from runtime.providers.exact import CancellationToken as NativeCancellationToken, ExactCallError as NativeExactCallError
 from runtime.secret_redaction import contains_sensitive_material
@@ -140,6 +141,7 @@ class ModularChat:
         self.lock = threading.RLock()
         self.pending = {}
         self.history = {}
+        self.compat_history = {}
         self.documents = {}
         self.closed = False
         self.operator_secret = operator_secret
@@ -159,8 +161,9 @@ class ModularChat:
             self.connect.prune(sessions)
             if self.swarm:
                 self.swarm.prune(sessions)
-            for identity in self.history.keys() - sessions:
-                del self.history[identity]
+            for history in (self.history, self.compat_history):
+                for identity in history.keys() - sessions:
+                    del history[identity]
             for identity in self.pending.keys() - sessions:
                 self.pending[identity].cancel()
             for workspaces in (self.documents, self.projects):
@@ -194,9 +197,11 @@ class ModularChat:
                                          'durable_memory': 'HELD', 'workspace_commit': 'HELD'}
             status['commander_workspace'] = inventory()
             if self.live is not None:
+                from runtime.mission.mission_capabilities import selected_publication_qualification
                 from runtime.mission.modular_github import OPERATIONS, targets
 
-                status['github_workspace'] = {'targets': targets(), 'tools': OPERATIONS}
+                status['github_workspace'] = {'targets': targets(), 'tools': OPERATIONS,
+                                              'publication': selected_publication_qualification()}
             if current_mode in (RuntimeMode.AGENT, RuntimeMode.SWARM):
                 for module, tool in (('browser_agent', BROWSER), ('mcp_commander', LICENSE)):
                     available = status['commander_workspace'][tool]['selectable']
@@ -241,12 +246,13 @@ class ModularChat:
             models, reason = self.live.catalog()
             status['provider_readiness'] = {
                 'reason': reason,
+                'openai_compat': self._compat_status() if not managed else None,
                 'models': len(models),
                 'tool_models': sum(self.live.supports_agent(row) for row in models) if self.web_agent else 0,
             }
             if self.web_agent:
                 status['mode_requirements'] = {
-                    RuntimeMode.DIRECT_CHAT: 'OpenRouter chat model',
+                    RuntimeMode.DIRECT_CHAT: 'OpenRouter or configured OpenAI-compatible chat model',
                     RuntimeMode.AGENT: 'OpenRouter tool-capable model',
                     RuntimeMode.CODING: 'OpenRouter tool-capable model' if self.coding else 'CODING_PROFILE_REQUIRED',
                     RuntimeMode.SWARM: 'OpenRouter tool-capable model for each role',
@@ -269,12 +275,20 @@ class ModularChat:
             self.projects[session] = CodingProject(self.state)
         return self.projects[session]
 
+    @staticmethod
+    def _compat_status():
+        available = OpenAICompatibleProvider.modular_connection() is not None
+        return {'model': LLAMA_SELECTOR, 'state': 'CONFIGURED' if available else 'HELD',
+                'reason': None if available else 'MOD_COMPAT_ROUTE_UNCONFIGURED'}
+
     def catalog(self):
         if self.live is None:
             raise ExactCallError('MOD_ROUTE_DENIED')
         rows, reason = self.live.catalog(refresh=True)
         result = {'models': [
             {**{key: row[key] for key in ('id', 'name', 'price_class', 'pricing_usd')},
+             **({'aliases': ['llama', 'llama-openrouter']}
+                if row['id'] == LLAMA_MODEL else {}),
              **({'agent_supported': self.live.supports_agent(row)} if self.web_agent else {})} for row in rows
         ], 'reason': reason, 'evidence': getattr(self.live, 'catalog_evidence', None)}
         effects = self.coding_effects
@@ -289,6 +303,14 @@ class ModularChat:
                                  if route['route_sha256'] == enrollment.provider_route_sha256), None)
                 result['coding_route'] = ({'status': 'OBSERVED', 'route': selected}
                                           if selected else {'status': 'HELD', 'reason': 'CODING_ROUTE_NOT_OBSERVED'})
+        if enrollment is None:
+            result['openai_compat'] = self._compat_status()
+            if result['openai_compat']['state'] == 'CONFIGURED':
+                result['models'].append({
+                    'id': LLAMA_SELECTOR, 'name': 'Llama 3.3 70B', 'provider': 'openai-compat',
+                    'price_class': 'UNQUOTED', 'pricing_usd': {'prompt': None, 'completion': None},
+                    'agent_supported': False,
+                })
         if self.nosana is not None:
             row, result['nosana'] = self.nosana.catalog()
             if row is not None:
@@ -351,7 +373,8 @@ class ModularChat:
                                  or name not in {hat.name for hat in DEFAULT_HATS}):
             raise ExactCallError('MOD_HAT_SCOPE_DENIED')
         project = self.projects.get(session)
-        history = self.history.get(session, ())
+        conversations = self.compat_history if body['model'] == LLAMA_SELECTOR else self.history
+        history = conversations.get(session, ())
         intent = Intent(Skill.PDF) if bound_pdf else classify(
             prompt, files='workspace' in body, connector='commander' in body,
             github_grant='github' in body, recent=history[-1][0] if history and name is None else '',
@@ -467,7 +490,8 @@ class ModularChat:
                 from runtime.mission.modular_pdf import requested, validate_download_destination
 
                 prompt = body['prompt']
-                bound_pdf = requested(prompt) and not DISCUSSION.match(ACTION.sub('', prompt.strip(), count=1))
+                prose = ACTION.sub('', HTTPS.sub('', prompt).strip(), count=1)
+                bound_pdf = requested(prompt) and not (DISCUSSION.match(prose) or EFFECT.match(prose))
                 if bound_pdf:
                     if any(key in body for key in ('commander', 'github', 'workspace', 'hat')):
                         raise ExactCallError('MOD_PDF_SCOPE_DENIED')
@@ -512,6 +536,8 @@ class ModularChat:
                                 result['reason'] = 'NEEDS_OWNER_CONNECTION'
                     return 200, result
                 if intent.skill == Skill.MISSION:
+                    if body['model'] == LLAMA_SELECTOR:
+                        raise ExactCallError('MOD_AGENT_MODEL_UNAVAILABLE')
                     if self.swarm is None:
                         raise ExactCallError('MOD_MISSION_HELD')
                     code, record = self.swarm.request(session, body, protected, session_expires, owner, unified=True)
@@ -571,7 +597,15 @@ class ModularChat:
                     session, body['id'], public_urls(body['prompt']), protected_url, document_guard,
                     transport=document_transport)
             nosana = model == NOSANA_SELECTOR and self.nosana is not None
-            if nosana:
+            compatible = None
+            if model == LLAMA_SELECTOR:
+                if self.live is None or managed or body['mode'] != RuntimeMode.DIRECT_CHAT:
+                    raise ExactCallError('MOD_AGENT_MODEL_UNAVAILABLE')
+                compatible = OpenAICompatibleProvider.modular_connection()
+                if compatible is None:
+                    raise ExactCallError('MOD_COMPAT_ROUTE_UNCONFIGURED')
+                protected = (*protected, compatible.api_key)
+            elif nosana:
                 if body['mode'] != RuntimeMode.DIRECT_CHAT:
                     raise ExactCallError('MOD_AGENT_MODEL_UNAVAILABLE')
                 if body['prompt'] != NOSANA_PROMPT:
@@ -607,7 +641,8 @@ class ModularChat:
 
                 commander = CommanderTurn(body['commander'], prompt, body['id'], session_expires,
                                           github=body.get('github'))
-            history = () if nosana or private or coding_mode or commander or hat else self.history.get(session, ())
+            conversations = self.compat_history if compatible else self.history
+            history = () if nosana or private or coding_mode or commander or hat else conversations.get(session, ())
             if bound_pdf:
                 history = ()
             if unified:
@@ -689,7 +724,9 @@ class ModularChat:
                 raise ExactCallError('MOD_PROTECTED_VALUE')
             transport = None
             if not nosana:
-                transport = ExactRequest('openrouter', model, tuple(messages), output, max_input_tokens=16384,
+                transport = ExactRequest('openai-compat' if compatible else 'openrouter',
+                                         compatible.model if compatible else model,
+                                         tuple(messages), output, max_input_tokens=16384,
                                          transport_scope='TEST' if model == TEST_MODEL else 'LIVE',
                                          require_framed_response=self.live is None and model != TEST_MODEL)
                 transport.validate()
@@ -697,7 +734,8 @@ class ModularChat:
                 raise ExactCallError('MOD_EXPLICIT_TOOL_CONSENT_REQUIRED')
             # Native ownership requires the exact runtime.providers token type.
             cancel = (NativeCancellationToken() if managed else
-                      GuardedCancellation(document_guard) if bound_pdf else CancellationToken())
+                      GuardedCancellation(document_guard) if document_guard and (bound_pdf or compatible)
+                      else CancellationToken())
             # Owner-wide durable fence. Never read or dispatch a previous claim.
             if self.live is None and sum(1 for _ in self.state.glob('turn-*.json')) >= 128:
                 raise ExactCallError('MOD_ITERATION_LIMIT')
@@ -769,7 +807,8 @@ class ModularChat:
                             raise
                         pdf_error = error.code
             elif self.live is not None:
-                result = self.live.generate(transport, cancel)
+                result = (compatible.generate_exact(transport, cancel, time.monotonic() + transport.timeout_seconds)
+                          if compatible else self.live.generate(transport, cancel))
                 if result.request_id:
                     generation = hashlib.sha256(result.request_id.encode()).hexdigest()
                 reply, cost, usage, finish = result.content, result.cost_usd, result.usage, result.finish_reason
@@ -798,6 +837,8 @@ class ModularChat:
                 if unified:
                     record.update(skill=intent.skill, requested_output_tokens=output, automatic_retry=False,
                                   events=events)
+                if compatible:
+                    record['provider'] = 'openai-compat'
                 if nosana:
                     record.update(provider='nosana', model=result.reported_model, latency_ms=result.latency_ms)
                 if agent_turn is not None:
@@ -866,7 +907,7 @@ class ModularChat:
                 else:
                     write_atomic(claim, record)
                 if not nosana and not private and not coding_mode and not commander and not hat:
-                    self.history[session] = (*history[-2:], (prompt, reply[:2048]))
+                    conversations[session] = (*history[-2:], (prompt, reply[:2048]))
                 response = {**record, 'reply': reply, 'history_turns': len(history)}
                 if agent_turn is not None and not coding_mode or unified and profile:
                     response['memory_context'] = {
@@ -1276,6 +1317,7 @@ class ModularChat:
                 self._stop_coding(project)
             thread = self.coding_thread
             self.history.clear()
+            self.compat_history.clear()
             for workspaces in (self.documents, self.projects):
                 for session in workspaces.keys() - self.pending.keys():
                     workspaces.pop(session).close()

@@ -90,7 +90,7 @@ DESCRIPTORS = {
     Service.GMAIL: Descriptor('Gmail', None),
     Service.DRIVE: Descriptor('Drive', None),
     Service.CALENDAR: Descriptor('Calendar', None),
-    Service.BROWSER: Descriptor('Browser login', None),
+    Service.BROWSER: Descriptor('Spark Browser · Owner login', None),
     Service.BROWSER_DOCUMENT: Descriptor('Spark Browser · Public documents', public_navigation.TRANSPORT,
         (Operation(public_navigation.OPERATION, 'Read one public HTTPS document', ('origin', 'url')),
          Operation(public_navigation.CHROMIUM_OPERATION, 'Render one broker-fed document', ('origin', 'url')))),
@@ -264,6 +264,8 @@ class ConnectRegistry:
             evidence = None
             enrollment = None
             reason = 'BLOCKED_ENVIRONMENT' if service is Service.NOSANA else 'INTEGRATION_HELD' if not available else None
+            if service is Service.BROWSER:
+                reason = 'SPARK_BROWSER_OWNER_SESSION_REQUIRED'
             if service is Service.BROWSER_DOCUMENT:
                 reason = None if available else 'BROWSER_DOCUMENT_BROKER_UNBOUND'
                 state = State.READY if available else State.HELD

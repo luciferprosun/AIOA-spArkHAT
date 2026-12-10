@@ -1982,6 +1982,7 @@ def main() -> None:
     if args.coding_workspace and not args.modular_web_agent:
         raise SystemExit('CODING_PRIVATE_DESTINATION_REQUIRED')
     if args.modular_question:
+        from runtime.browser_agent.public_navigation import PublicNavigationBroker
         from runtime.mission.question import QuestionMission
 
         flags = {'--modular-question', '--modular-web-agent', '--host', '--port', '--state-dir',
@@ -1994,7 +1995,8 @@ def main() -> None:
             question = QuestionMission(Path(args.state_dir), modular=args.modular_question,
                                        modular_web_agent=args.modular_web_agent,
                                        modular_host_github_app=args.modular_host_github_app,
-                                       modular_coding_workspace=args.coding_workspace)
+                                       modular_coding_workspace=args.coding_workspace,
+                                       modular_browser_broker=PublicNavigationBroker() if args.modular_web_agent else None)
             try:
                 with make_server(args.host, args.port, WebRuntimeService(question=question)) as server:
                     print(f'MOD-01 {args.modular_question} http://127.0.0.1:{server.server_port}/', flush=True)

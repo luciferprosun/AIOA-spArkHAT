@@ -1,36 +1,13 @@
-"""Versioned owner-issued qualification for the V1 GitHub modify actuator.
+"""Legacy GitHub scope records and the fail-closed owner authority gate.
 
-A qualification record is the *only* thing that opens the four HELD gates
-of the ``GITHUB_REVIEWED_PATCH_COMMIT_PR_V1`` chain (credential mint,
-create-only transport, Core dispatch, owner warrant) and the
-``VerifiedPatchSet`` -> ``SelectedGitPlan`` join. Without a valid record
-every gate behaves exactly as it did before this module existed
-(fail-closed, ``VERSIONED_MODIFY_ACTUATOR_QUALIFICATION`` or, for the
-unqualified join, ``GITHUB_PATCH_CONVERSION_NOT_QUALIFIED``).
+The v1 digest detects accidental changes to stored metadata. Anyone can
+recompute it. It carries no authority at the conversion, warrant, dispatch,
+credential or transport boundary.
 
-Rules that keep the mechanism honest:
-
-- Only :func:`issue_qualification` creates a valid record, and it is an
-  explicit owner-issued act: the owner supplies the grant id, the scope
-  and the validity window. No gate, route, transport or plan ever issues
-  a qualification for itself; gates only *validate* a record handed to
-  them.
-- The record is versioned (``QUALIFICATION_VERSION``). A record stamped
-  with any other version never qualifies, even if its digest matches.
-- The decision digest (SHA-256 over the canonical record, excluding the
-  digest field itself) binds every field, including the owner grant id,
-  the scope and the revoked flag. A record loaded from storage whose
-  digest does not recompute is rejected, so a stored record cannot be
-  silently widened.
-- Validation is a pure check (:func:`validate_qualification` returns a
-  bool); gates use :func:`require_qualified_plan`, which raises the same
-  ``VERSIONED_MODIFY_ACTUATOR_QUALIFICATION`` code the gates raised
-  before. ``revoke_qualification`` returns a revoked copy with a
-  recomputed digest; the original record object is unchanged (frozen).
-- Records are plain data (``to_dict`` / ``from_dict``) so an owner can
-  carry one in an approval value and a route can retain one in its
-  durable proposal row. ``from_dict`` never recomputes the digest: a
-  tampered stored record must fail validation, not silently repair.
+The existing ApprovalKeyChallenge proves possession of a submitted key.
+ExactReview and the Guardian snapshot verifier currently support fixtures.
+Production requires independently enrolled owner key provenance and a
+Guardian transaction that binds and consumes the exact review once.
 """
 
 import re
@@ -43,6 +20,7 @@ from runtime.mission.git_recipe import canonical, require, sha256
 QUALIFICATION_SCHEMA = "aioa.github-actuator-qualification.v1"
 QUALIFICATION_VERSION = 1
 QUALIFICATION_REQUIRED = "VERSIONED_MODIFY_ACTUATOR_QUALIFICATION"
+OWNER_AUTHORITY_MISSING = "GITHUB_OWNER_KEY_AND_EXACT_REVIEW_CONSUMPTION_UNBOUND"
 
 _OPERATIONS = ("ADD", "MODIFY", "DELETE")
 _REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
@@ -73,7 +51,7 @@ def _decision_digest(record):
 
 @dataclass(frozen=True, slots=True, repr=False)
 class GitHubActuatorQualification:
-    """One owner grant for the V1 modify actuator, scoped and expiring.
+    """Legacy scope metadata for the V1 modify actuator.
 
     ``branches`` and ``paths`` are *prefixes*: a plan qualifies when its
     branch starts with one of ``branches`` and every file path starts
@@ -216,13 +194,7 @@ def issue_qualification(
     issued_at,
     expires_at,
 ):
-    """Owner-issued creation of a qualification record. The only issuer.
-
-    The caller is the owner (or owner tooling): it supplies the grant id,
-    the exact scope and the validity window. The decision digest is
-    computed here, over the record as issued; nothing else in the codebase
-    may mint a valid digest.
-    """
+    """Build legacy scope metadata for inspection and compatibility."""
     record = GitHubActuatorQualification(
         repository=repository,
         repository_id=repository_id,
@@ -256,7 +228,7 @@ def revoke_qualification(record):
     return replace(revoked, decision_digest=_decision_digest(revoked))
 
 
-def validate_qualification(
+def qualification_scope_matches(
     record,
     *,
     repository,
@@ -266,7 +238,7 @@ def validate_qualification(
     operations,
     now=None,
 ):
-    """Pure check: does ``record`` qualify this exact scope right now?
+    """Check legacy metadata consistency for the supplied scope.
 
     Checks, in order: exact record type, schema, version, not revoked,
     decision digest, validity window (``issued_at <= now < expires_at``),
@@ -301,6 +273,8 @@ def validate_qualification(
             return False
         paths = tuple(paths)
         operations = tuple(operations)
+        if not paths or len(paths) != len(operations):
+            return False
         if not all(
             type(path) is str
             and any(path.startswith(prefix) for prefix in record.paths)
@@ -324,75 +298,20 @@ def require_qualified_plan(
     operations,
     now=None,
 ):
-    """Raise ``VERSIONED_MODIFY_ACTUATOR_QUALIFICATION`` unless qualified.
+    """Hold the actuator until Core can consume a trusted exact owner review."""
+    require_owner_actuator_authority()
 
-    This is the single check every HELD gate calls. ``None`` (or any
-    invalid record) fails exactly like the gates failed before this
-    module existed.
-    """
-    require(
-        validate_qualification(
-            qualification,
-            repository=repository,
-            repository_id=repository_id,
-            branch=branch,
-            paths=paths,
-            operations=operations,
-            now=now,
-        ),
-        QUALIFICATION_REQUIRED,
-    )
+
+def require_owner_actuator_authority():
+    """Fail closed while production owner enrollment and consumption are unbound."""
+    raise ValueError(QUALIFICATION_REQUIRED)
 
 
 def require_qualified_pdf_plan(qualification, plan, *, now=None):
-    """Validate a qualification against a ``PdfArtifactPlan``'s exact scope.
-
-    Duck-typed on purpose, like :func:`require_qualified_selected_plan`:
-    this module must not import the plan class (``runtime.mission.git_publish``
-    imports this module). A PDF artifact is always a single ADD under
-    ``agent-demo/`` on a fresh ``aioa/pdf-<operation_id>`` branch: the plan
-    is create-only (``GitTreeSnapshot.add_files`` refuses a path that already
-    exists in the base tree), so ``MODIFY`` / ``DELETE`` never qualify here.
-    Any shape mismatch fails closed with the qualification code.
-    """
-    try:
-        scope = {
-            "repository": plan.repository,
-            "repository_id": plan.repository_id,
-            "branch": plan.branch,
-            "paths": (plan.pdf.path,),
-            "operations": ("ADD",),
-        }
-    except (AttributeError, TypeError):
-        scope = None
-    require(
-        scope is not None
-        and validate_qualification(qualification, now=now, **scope),
-        QUALIFICATION_REQUIRED,
-    )
+    """Check owner authority for the standalone PDF actuator."""
+    require_owner_actuator_authority()
 
 
 def require_qualified_selected_plan(qualification, plan, *, now=None):
-    """Validate a qualification against a ``SelectedGitPlan``'s exact scope.
-
-    Duck-typed on purpose: this module must not import the plan class
-    (``runtime.mission.git_publish`` imports this module). Any shape
-    mismatch fails closed with the qualification code.
-    """
-    try:
-        scope = {
-            "repository": plan.repository,
-            "repository_id": plan.repository_id,
-            "branch": plan.branch,
-            "paths": tuple(plan.files),
-            "operations": tuple(
-                change.operation for change in plan.patch.patchset.files
-            ),
-        }
-    except (AttributeError, TypeError):
-        scope = None
-    require(
-        scope is not None
-        and validate_qualification(qualification, now=now, **scope),
-        QUALIFICATION_REQUIRED,
-    )
+    """Check owner authority for the selected patch actuator."""
+    require_owner_actuator_authority()

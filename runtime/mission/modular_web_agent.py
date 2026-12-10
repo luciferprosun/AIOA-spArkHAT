@@ -71,9 +71,9 @@ class WebAgentTurn:
             return (any(secret and secret in value for secret in protected_values)
                     or detect_common and contains_sensitive_material(value))
 
-        definitions = DEFINITIONS if self.documents is None else self.documents.definitions()
+        definitions = ([] if self.commander else DEFINITIONS) if self.documents is None else self.documents.definitions()
         limit = (MAX_TOOL_CALLS if self.documents is None else getattr(self.documents, 'tool_limit', 3)) if definitions else 0
-        registered = _TOOLS if self.documents is None else self.documents.specs
+        registered = ({} if self.commander else _TOOLS) if self.documents is None else self.documents.specs
         commander_specs = self.commander.specs if self.commander else {}
         if self.commander:
             definitions = [*definitions, *self.commander.definitions()]
@@ -116,8 +116,8 @@ class WebAgentTurn:
                     raise ExactCallError('MOD_AGENT_MODEL_ACK_UNKNOWN')
                 if index == 0 and (call is None or finish != 'tool_calls'):
                     raise ExactCallError('MOD_PDF_SOURCE_REQUIRED')
-                if index == limit and call is not None:
-                    raise ExactCallError('MOD_AGENT_TOOL_LIMIT')
+            if call is not None and index == limit:
+                raise ExactCallError('MOD_AGENT_TOOL_LIMIT')
             if call is None:
                 if self.commander and self.commander.attempted:
                     return reply, finish, 'COMMANDER_TURN'

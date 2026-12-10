@@ -72,7 +72,7 @@ EXECUTION_DECLARATIONS = (
     },
     {
         "adapter_id": CHROMIUM_READ_ADAPTER,
-        "implementation_sha256": "9837545fdac5ef1b539a7b22aaf70ef8104abb16df95fba8f0dc9756c015af90",
+        "implementation_sha256": "a35c445e96af40d9483f74cb49effbcc576865ff732e2830b26adfb15808f15a",
         "version": 2,
         "source_files": (
             "runtime/core_admission.py",
@@ -143,7 +143,7 @@ EXECUTION_DECLARATIONS = (
     },
     {
         "adapter_id": "mcp.core-mission-read",
-        "implementation_sha256": "b47388e269452ce7609c08534147cb5828a285673b3e434c4a847173a2c97603",
+        "implementation_sha256": "dc46cffebe6a1cffdce878b30bccf78b71e7da263372da59b4389760955ddc5e",
         "version": 2,
         "source_files": (
             "runtime/mcp_bridge/adapter.py",
@@ -205,7 +205,7 @@ EXECUTION_DECLARATIONS = (
     },
     {
         "adapter_id": FIXED_PROCESS_ADAPTER,
-        "implementation_sha256": "75351d809476e7256af884312cab459beee8b3fb0414aa2238707f91e41e1f9b",
+        "implementation_sha256": "60e6f9afd0ea540967be1be999fce3c4c8ffe9f629a29e17960f611e871ad3ee",
         "version": 2,
         "source_files": (
             "runtime/meta_hackathon/agent_operations.py",

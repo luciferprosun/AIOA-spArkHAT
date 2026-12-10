@@ -35,7 +35,7 @@ from runtime.mission.github_qualification import (
     GitHubActuatorQualification,
     issue_qualification,
     revoke_qualification,
-    validate_qualification,
+    qualification_scope_matches,
 )
 from runtime.mission.git_publish import (
     AIOA_GITHUB_INSTALLATION_ID,
@@ -246,10 +246,10 @@ def _join_kwargs(**overrides):
 def test_issue_produces_valid_record_for_exact_scope_and_round_trips():
     record = _qualification()
     assert record.version == 1
-    assert validate_qualification(record, now=ISSUED_AT, **_scope()) is True
+    assert qualification_scope_matches(record, now=ISSUED_AT, **_scope()) is True
     restored = GitHubActuatorQualification.from_dict(record.to_dict())
     assert restored == record
-    assert validate_qualification(restored, now=ISSUED_AT, **_scope()) is True
+    assert qualification_scope_matches(restored, now=ISSUED_AT, **_scope()) is True
 
 
 def test_validate_rejects_wrong_version_even_with_matching_digest():
@@ -260,64 +260,64 @@ def test_validate_rejects_wrong_version_even_with_matching_digest():
         canonical({key: raw[key] for key in raw if key != "decision_digest"})
     )
     wrong_version = GitHubActuatorQualification.from_dict(raw)
-    assert validate_qualification(wrong_version, now=ISSUED_AT, **_scope()) is False
-    assert validate_qualification(
+    assert qualification_scope_matches(wrong_version, now=ISSUED_AT, **_scope()) is False
+    assert qualification_scope_matches(
         replace(record, version=2), now=ISSUED_AT, **_scope()
     ) is False
 
 
 def test_validate_rejects_expired_and_not_yet_issued():
     record = _qualification()
-    assert validate_qualification(record, now=QUAL_EXPIRES, **_scope()) is False
-    assert validate_qualification(record, now=QUAL_ISSUED - 1, **_scope()) is False
-    assert validate_qualification(record, now=QUAL_ISSUED, **_scope()) is True
+    assert qualification_scope_matches(record, now=QUAL_EXPIRES, **_scope()) is False
+    assert qualification_scope_matches(record, now=QUAL_ISSUED - 1, **_scope()) is False
+    assert qualification_scope_matches(record, now=QUAL_ISSUED, **_scope()) is True
 
 
 def test_validate_rejects_wrong_scope():
     record = _qualification()
     scope = _scope()
     assert (
-        validate_qualification(record, now=ISSUED_AT, **{**scope, "repository": "other/repo"})
+        qualification_scope_matches(record, now=ISSUED_AT, **{**scope, "repository": "other/repo"})
         is False
     )
     assert (
-        validate_qualification(record, now=ISSUED_AT, **{**scope, "branch": "aioa/demo-" + OPERATION_ID})
+        qualification_scope_matches(record, now=ISSUED_AT, **{**scope, "branch": "aioa/demo-" + OPERATION_ID})
         is False
     )
     assert (
-        validate_qualification(
+        qualification_scope_matches(
             record, now=ISSUED_AT, **{**scope, "paths": ("agent-demo/x.py",)}
         )
         is False
     )
     assert (
-        validate_qualification(record, now=ISSUED_AT, **{**scope, "operations": ("DELETE",)})
+        qualification_scope_matches(record, now=ISSUED_AT, **{**scope, "operations": ("DELETE",)})
         is False
     )
     narrow = _qualification(paths=("src/",))
-    assert validate_qualification(narrow, now=ISSUED_AT, **_scope()) is False
+    assert qualification_scope_matches(narrow, now=ISSUED_AT, **_scope()) is False
 
 
 def test_validate_rejects_tampered_record():
     record = _qualification()
     assert (
-        validate_qualification(
+        qualification_scope_matches(
             replace(record, repository="other/repo"), now=ISSUED_AT, **_scope()
         )
         is False
     )
-    assert validate_qualification(None, now=ISSUED_AT, **_scope()) is False
-    assert validate_qualification("not-a-record", now=ISSUED_AT, **_scope()) is False
+    assert qualification_scope_matches(None, now=ISSUED_AT, **_scope()) is False
+    assert qualification_scope_matches("not-a-record", now=ISSUED_AT, **_scope()) is False
 
 
 def test_revoke_makes_record_invalid_and_is_idempotent():
     record = _qualification()
     revoked = revoke_qualification(record)
     assert revoked.revoked is True
-    assert validate_qualification(revoked, now=ISSUED_AT, **_scope()) is False
+    assert qualification_scope_matches(revoked, now=ISSUED_AT, **_scope()) is False
     # The original record object is unchanged (frozen) and still valid.
     assert record.revoked is False
-    assert validate_qualification(record, now=ISSUED_AT, **_scope()) is True
+    assert qualification_scope_matches(record, now=ISSUED_AT, **_scope()) is True
     assert revoke_qualification(revoked) is revoked
     with pytest.raises(ValueError, match=QUALIFICATION_REQUIRED):
         revoke_qualification("not-a-record")
@@ -344,18 +344,13 @@ def test_join_without_qualification_raises_historical_error():
         verified.create_only_plan(**_join_kwargs())
 
 
-def test_join_with_valid_qualification_returns_selected_plan():
+def test_join_rejects_recomputed_scope_metadata_and_replay():
     verified = _verified_patchset()
-    plan = verified.create_only_plan(
-        **_join_kwargs(), qualification=_qualification()
-    )
-    assert type(plan) is SelectedGitPlan
-    assert plan.patch is verified
-    assert plan.repository == REPOSITORY
-    assert plan.branch == "aioa/change-" + OPERATION_ID
-    assert dict(plan.files) == {"docs/note.md": NOTE, "src/textutil.py": NEW}
-    assert plan.payload()["schema"] == "aioa.github-selected-patch.v1"
-    assert plan.digest == plan.digest
+    record = _qualification(owner_grant_id="self-issued")
+    assert qualification_scope_matches(record, now=ISSUED_AT, **_scope())
+    for attempted in (record, GitHubActuatorQualification.from_dict(record.to_dict())):
+        with pytest.raises(ValueError, match=QUALIFICATION_REQUIRED):
+            verified.create_only_plan(**_join_kwargs(), qualification=attempted)
 
 
 def test_join_with_expired_qualification_raises():
@@ -382,7 +377,7 @@ def test_join_with_wrong_version_or_scope_raises():
         )
 
 
-def test_join_with_delete_patchset_still_refused_by_plan_contract():
+def test_join_refuses_self_issued_delete_scope():
     verified = _delete_patchset()
     qualified = issue_qualification(
         repository=REPOSITORY,
@@ -394,7 +389,7 @@ def test_join_with_delete_patchset_still_refused_by_plan_contract():
         issued_at=QUAL_ISSUED,
         expires_at=QUAL_EXPIRES,
     )
-    with pytest.raises(ValueError, match="GITHUB_SELECTION_CANDIDATE_CHANGED"):
+    with pytest.raises(ValueError, match=QUALIFICATION_REQUIRED):
         verified.create_only_plan(
             **_join_kwargs(),
             qualification=qualified,
@@ -416,13 +411,11 @@ def test_mint_refuses_selected_plan_without_qualification():
         )
 
 
-def test_mint_passes_gate_with_valid_qualification():
-    # No app credentials exist under the fake root, so mint must fail at
-    # configuration — past the qualification gate, not at it.
+def test_mint_refuses_unsigned_qualification_before_credentials():
     source = GitHubAppCredentialSource(
         "/definitely/missing/app-root", mode="LIVE", clock=lambda: ISSUED_AT
     )
-    with pytest.raises(ValueError, match="GITHUB_PRIVATE_CREDENTIAL_REQUIRED"):
+    with pytest.raises(ValueError, match=QUALIFICATION_REQUIRED):
         source.mint(
             cancel=CancellationToken(),
             check=lambda: None,
@@ -454,20 +447,11 @@ def test_create_only_refuses_live_without_qualification():
         GitHubCreateOnly(plan, _base_snapshot(), None, mode="LIVE")
 
 
-def test_create_only_live_opens_with_valid_qualification():
+def test_create_only_live_rejects_unsigned_qualification_with_scoped_credential():
     plan = _selected_plan()
-    now = int(time.time())
-    port = GitHubCreateOnly(
-        plan,
-        _base_snapshot(),
-        _live_credential(plan),
-        mode="LIVE",
-        clock=lambda: now,
-        qualification=_live_qualification(),
-    )
-    assert port.mode == "LIVE"
-    assert port.plan is plan
-    assert port.commit_sha == plan.commit_sha_for_tree(port.tree.sha)
+    with pytest.raises(ValueError, match=QUALIFICATION_REQUIRED):
+        GitHubCreateOnly(plan, _base_snapshot(), _live_credential(plan), mode="LIVE",
+                         qualification=_live_qualification())
 
 
 def test_create_only_offline_fixture_unchanged_without_qualification():
@@ -497,34 +481,26 @@ def test_dispatch_refuses_selected_plan_without_qualification():
         route.dispatch(None, None, {}, None, cancel=CancellationToken())
 
 
-def test_dispatch_opens_with_valid_qualification_argument():
-    route = _fake_route(_selected_plan())
-    sentinel = object()
+@pytest.mark.parametrize("retained", [False, True])
+def test_dispatch_rejects_unsigned_qualification_before_guard(retained):
+    record = _live_qualification()
+    route = _fake_route(_selected_plan(), qualification=record if retained else None)
     target = "runtime.service_guard.service.CoreServiceGuard.dispatch_registered_remote_git"
-    with patch(target, return_value=sentinel) as stub:
-        result = route.dispatch(
-            None,
-            None,
-            {},
-            None,
-            cancel=CancellationToken(),
-            qualification=_live_qualification(),
-        )
-    assert result is sentinel
-    assert stub.call_count == 1
-    assert stub.call_args.args[0] is route
+    with patch(target) as guard, pytest.raises(ValueError, match=QUALIFICATION_REQUIRED):
+        route.dispatch(None, None, {}, None, cancel=CancellationToken(),
+                       qualification=None if retained else record)
+    guard.assert_not_called()
 
 
-def test_dispatch_opens_with_qualification_retained_on_route():
+def test_direct_guard_entry_rejects_selected_plan_before_start():
+    from runtime.service_guard.service import CoreServiceGuard
+
     route = _fake_route(_selected_plan(), qualification=_live_qualification())
-    sentinel = object()
-    target = "runtime.service_guard.service.CoreServiceGuard.dispatch_registered_remote_git"
-    with patch(target, return_value=sentinel) as stub:
-        assert (
-            route.dispatch(None, None, {}, None, cancel=CancellationToken())
-            is sentinel
-        )
-    assert stub.call_count == 1
+    route.core = SimpleNamespace(require=lambda *args, **kwargs: None)
+    route.scope = "fixture"
+    with pytest.raises(ValueError, match=QUALIFICATION_REQUIRED):
+        CoreServiceGuard.dispatch_registered_remote_git(
+            route, None, None, {}, None, cancel=CancellationToken())
 
 
 # --- Gate 4: owner warrant --------------------------------------------------
@@ -556,11 +532,43 @@ def test_warrant_refuses_selected_plan_without_qualification():
         _warrant(host, data, route)
 
 
-def test_warrant_opens_with_valid_qualification():
+def test_warrant_rejects_unsigned_qualification():
     host, data, route = _warrant_fakes(_selected_plan())
-    warrant = _warrant(host, data, route, qualification=_live_qualification())
-    assert warrant.operation_class == "GITHUB_REVIEWED_PATCH_COMMIT_PR_V1"
-    assert warrant.task_id == "github-" + OPERATION_ID
-    assert warrant.money_reservation_id == "NONE"
-    assert warrant.approval_digest.startswith("sha256:")
-    assert warrant.lease_epoch == 7
+    with pytest.raises(ValueError, match=QUALIFICATION_REQUIRED):
+        _warrant(host, data, route, qualification=_live_qualification())
+
+
+@pytest.mark.parametrize("plan_schema", ["aioa.github-selected-patch.v1", "aioa.github-pdf-artifact-plan.v1"])
+def test_native_approval_denies_before_reserving_worker(monkeypatch, plan_schema):
+    from threading import RLock
+
+    from runtime.meta_hackathon import github_write
+    from runtime.mission.github_qualification import OWNER_AUTHORITY_MISSING
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A held approval reached the worker or publication route")
+
+    host = SimpleNamespace(
+        core=SimpleNamespace(require=lambda *args, **kwargs: None),
+        _require_qualified_operator=lambda: None,
+        missions=SimpleNamespace(scope="fixture", _lock=RLock(), _native_foundation=object(),
+                                 _prepare_native_worker=unexpected),
+        identity=SimpleNamespace(sign=lambda data: "fixture-signature"),
+    )
+    operation = {"state": "GITHUB_PROPOSED", "review_digest": "a" * 64,
+                 "plan": {"schema": plan_schema, "repository": REPOSITORY}}
+    monkeypatch.setattr(github_write, "_get", lambda *args: SimpleNamespace(payload=operation))
+    monkeypatch.setattr(github_write, "_check", lambda *args, **kwargs: None)
+    monkeypatch.setattr(github_write, "_route", unexpected)
+    monkeypatch.setattr(github_write, "blockers", lambda *args, **kwargs: [])
+    monkeypatch.setattr(github_write, "view", lambda *args: {"signature": "fixture-signature"})
+    decisions = []
+    monkeypatch.setattr(github_write, "_save",
+                        lambda host, identity, data, **kwargs: decisions.append(data["policy_decision"]))
+    value = {"op": "github_write_approve", "operation_id": OPERATION_ID,
+             "review_digest": operation["review_digest"], "qualification": _live_qualification().to_dict()}
+    for _ in range(2):
+        result = github_write._dispatch(host, None, value)
+        assert result["status"] == "BLOCKED_EXTERNAL" and result["execution_authorized"] is False
+    assert all(decision["decision"] == "DENY" and
+               decision["reasons"] == [QUALIFICATION_REQUIRED, OWNER_AUTHORITY_MISSING] for decision in decisions)

@@ -153,7 +153,7 @@ class ExactRequest:
         if any(type(value) is not bool for value in (self.bound_reasoning_tokens, self.require_framed_response,
                                                      self.direct_chat)):
             raise ExactCallError('INVALID_REQUEST_LIMIT')
-        if self.provider_connection_id not in {'openrouter', 'nebius', 'nosana'}:
+        if self.provider_connection_id not in {'openrouter', 'nebius', 'nosana', 'openai-compat'}:
             raise ExactCallError('UNSUPPORTED_STRICT_CPL')
         if (not isinstance(self.requested_model, str)
                 or len(self.requested_model) > 180
@@ -161,6 +161,12 @@ class ExactRequest:
                 or (self.provider_connection_id == 'openrouter'
                     and self.requested_model.lower() in {'openrouter/auto', 'openrouter/free', 'openrouter/router', 'free/router'})):
             raise ExactCallError('EXACT_MODEL_REQUIRED')
+        if self.provider_connection_id == 'openai-compat':
+            from .openai_compatible import LLAMA_MODEL
+
+            if (self.requested_model != LLAMA_MODEL or self.response_schema_json is not None
+                    or self.bound_reasoning_tokens):
+                raise ExactCallError('MOD_COMPAT_DIRECT_CHAT_REQUIRED')
         if self.provider_connection_id == 'nosana':
             if self.requested_model != NOSANA_MODEL_ID:
                 raise ExactCallError('NOSANA_MODEL_NOT_PINNED')
@@ -493,6 +499,9 @@ def generate_http_exact(adapter, request: ExactRequest, cancel: CancellationToke
         raise ExactCallError('CONNECTION_BINDING_MISMATCH')
     if request.provider_connection_id == 'nosana' and not fixture:
         raise ExactCallError('NOSANA_LIVE_QUALIFICATION_REQUIRED')
+    compat = request.provider_connection_id == 'openai-compat'
+    if compat and (not adapter.api_key or any(adapter.api_key in message.content for message in request.messages)):
+        raise ExactCallError('MOD_PROTECTED_VALUE')
     parsed = urlsplit(adapter.base_url)
     if fixture:
         if (request.transport_scope != 'TEST' or parsed.scheme != 'http'
@@ -617,13 +626,16 @@ def generate_http_exact(adapter, request: ExactRequest, cancel: CancellationToke
             if request.require_framed_response:
                 check_call(error.safe_metadata)
             raise
+        if compat and any(adapter.api_key in value for value in (result.content, result.request_id or '')):
+            raise ExactCallError('MOD_SENSITIVE_RESPONSE')
         if request.require_framed_response:
             # A complete, independently framed response can identify the
             # original request. A stopped call cannot deliver its result.
             check_call({'request_id': result.request_id})
         return replace(result, latency_ms=max(0, int((time.monotonic() - started) * 1000)))
     except ExactCallError as error:
-        raise ExactCallError(error.code, safe_metadata={**error.safe_metadata,
+        metadata = {} if compat else error.safe_metadata
+        raise ExactCallError(error.code, safe_metadata={**metadata,
             'latency_ms': max(0, int((time.monotonic() - started) * 1000)),
             'http_status': http_status}) from None
     except (TimeoutError, socket.timeout):

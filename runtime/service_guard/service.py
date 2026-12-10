@@ -41,10 +41,14 @@ class CoreServiceGuard:
     @native_producer
     def dispatch_registered_remote_git(route,principal,warrant,operation,reservation,*,cancel):
         """Same-Core, USD0 remote START; no credential/effect before its ACK."""
-        from runtime.mission.git_publish import CoreRemoteGitRoute
+        from runtime.mission.git_publish import CoreRemoteGitRoute, PdfArtifactPlan, SelectedGitPlan
         from runtime.mission.warrant import WarrantError, require
         require(type(route) is CoreRemoteGitRoute,'GITHUB_REGISTERED_ROUTE_REQUIRED')
         route.core.require(principal,Capability.COMMIT,scope=route.scope)
+        if type(route.plan) in (SelectedGitPlan, PdfArtifactPlan):
+            from runtime.mission.github_qualification import require_owner_actuator_authority
+
+            require_owner_actuator_authority()
         local_patch=route.mode=='LOCAL_PATCH_FIXTURE'
         publication=getattr(route,'publication',None)
         local_coding=getattr(route,'local_coding',None)

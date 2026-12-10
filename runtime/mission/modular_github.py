@@ -70,6 +70,8 @@ def file_diff(path, before, after):
 
 def publication_preview(files, candidate, title, body, protected):
     """Prepare a synthetic add-file proposal for review without creating a Core warrant."""
+    from runtime.mission.github_qualification import OWNER_AUTHORITY_MISSING
+
     require(type(title) is str and title.strip() and len(title.encode()) <= 160
             and all(char.isprintable() for char in title)
             and type(body) is str and body.strip() and len(body.encode()) <= 4000
@@ -94,6 +96,7 @@ def publication_preview(files, candidate, title, body, protected):
             'branch': 'aioa/muse-' + operation_id, 'ref': 'refs/heads/aioa/muse-' + operation_id, 'draft': True,
             'files': {path: hashlib.sha256(text.encode()).hexdigest() for path, text in proposed['files'].items()},
             'target_confirmed_disposable': False, 'mode': 'PROPOSAL_ONLY',
+            'owner_authority_blocker': OWNER_AUTHORITY_MISSING,
             'commit_message': title + '\n\nAIOA operation: ' + operation_id + '\n',
             'title': title, 'body': body,
             'diff': ''.join(file_diff(path, None, text) for path, text in proposed['files'].items()),

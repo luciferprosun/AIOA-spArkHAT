@@ -12,8 +12,8 @@ Zasady tego modulu (twarde, nie do obejscia przez model):
 * Model pisze kod i plan, nie wykonuje efektow sam. Kazde dzialanie
   GitHubowe przechodzi przez bramki w kolejnosci:
   STOP -> warrant -> Guardian -> budzet -> audyt -> dopiero lancuch V1.
-* ``github_commit_push_pr`` BEZ waznego warrantu i BEZ waznej kwalifikacji
-  V1 zwraca HELD i NIGDY nie probuje sieci.
+* ``github_commit_push_pr`` zwraca HELD. Wdrożenie wymaga zaufanego
+  klucza właściciela oraz jednorazowego zatwierdzenia w Guardian.
 * Operacja o nieznanym wyniku (UNKNOWN) nie jest nigdy ponawiana
   automatycznie: dyspozytor zwraca UNKNOWN modelowi, zapisuje
   ``operation_id`` na liscie nie-do-ponowienia i kazda kolejna proba
@@ -521,24 +521,14 @@ def bind_v1_chain():
     must confirm each mapping before any LIVE use; until then the
     dispatcher answers HELD (``CHAIN_NOT_BOUND`` / ``QUALIFICATION_REQUIRED``).
     """
-    from runtime.mcp_bridge.github_remote import GitHubCreateOnly, read_demo_base
-    from runtime.mission.git_publish import (
-        GitTreeSnapshot,
-        SelectedGitPlan,
-        verify_retained_github_result,
-    )
+    from runtime.mcp_bridge.github_remote import read_demo_base
+    from runtime.mission.git_publish import GitTreeSnapshot, verify_retained_github_result
     from runtime.mission.selected_publication import require_review_operation
     from runtime.meta_hackathon.github_write import (
         propose,
         reviewed_remote_warrant,
     )
     from runtime.providers.managed_coding_route import check_cumulative_spend
-
-    # Kept as explicit references so a rename in the V1 chain breaks loudly
-    # here instead of silently changing behaviour.
-    _selected_plan_class = SelectedGitPlan
-    _create_only_class = GitHubCreateOnly
-    _ = (_selected_plan_class, _create_only_class)
 
     return V1Chain(
         read_demo_base=read_demo_base,
@@ -591,13 +581,7 @@ class ModelToolSession:
     # dispatcher's own stop.
     stopped: bool = False
     stop_reason: str = ""
-    # V1 production qualification. Defaults to False and NOTHING in this
-    # module can set it True: the V1 chain opens only with a valid
-    # owner-issued qualification record (VERSIONED_MODIFY_ACTUATOR_
-    # QUALIFICATION gates), and the capsule-to-route join
-    # (VerifiedPatchSet.create_only_plan) needs a reviewed capsule plus
-    # that same qualification. Only the owner/V1 worker may flip it, with
-    # evidence, outside this module.
+    # Legacy caller flag. Production authority cannot come from a session field.
     v1_qualified: bool = False
     # Warrants issued by the owner (warrant_id -> Warrant).
     warrants: dict = field(default_factory=dict)
@@ -801,8 +785,7 @@ def dispatch(session, tool_name, arguments):
 
     Returns a ``ToolResult`` (never raises for model errors; chain
     exceptions become HELD/UNKNOWN, never a retry). Network is attempted
-    ONLY by ``github_commit_push_pr`` after all its gates pass, and only
-    through the injected V1 chain.
+    only for reads through the supplied chain. The write tool returns HELD.
     """
     if tool_name not in TOOL_SCHEMAS:
         return ToolResult(
@@ -857,13 +840,9 @@ def dispatch(session, tool_name, arguments):
         elif gate == "budget":
             ok, reason, detail = _gate_budget(session)
         elif gate == "qualification":
-            ok = bool(session.v1_qualified)
-            reason = "" if ok else "QUALIFICATION_REQUIRED"
-            detail = "" if ok else (
-                "V1 production qualification is HELD "
-                "(VERSIONED_MODIFY_ACTUATOR_QUALIFICATION; no valid "
-                "owner-issued qualification record for this plan)"
-            )
+            from runtime.mission.github_qualification import OWNER_AUTHORITY_MISSING
+
+            ok, reason, detail = False, "QUALIFICATION_REQUIRED", OWNER_AUTHORITY_MISSING
         else:  # pragma: no cover - gate table is fixed above
             ok, reason, detail = True, "", ""
         gates[gate] = "pass" if ok else "fail:%s" % reason
@@ -879,7 +858,6 @@ def dispatch(session, tool_name, arguments):
         "github_read": _do_read,
         "github_edit_create": _do_edit_create,
         "github_review": _do_review,
-        "github_commit_push_pr": _do_commit_push_pr,
         "github_readback": _do_readback,
     }[tool_name]
     try:
@@ -1095,73 +1073,6 @@ def _do_review(session, arguments):
             "operation_id": operation_id,
             "plan_digest": arguments["plan_digest"],
             "review": {"passed": True, "review_digest": review_digest},
-        },
-    )
-
-
-def _do_commit_push_pr(session, arguments):
-    # Hard rule (checked again here, defence in depth): without a valid
-    # warrant AND a valid V1 qualification this tool NEVER touches the network.
-    operation_id = arguments["operation_id"]
-    ok, reason, _detail = _gate_warrant(
-        session, operation_id, arguments["plan_digest"], arguments["warrant_id"])
-    if not ok:
-        return _held(session, "github_commit_push_pr", operation_id,
-                     {"warrant": "fail:%s" % reason}, reason,
-                     "No valid warrant: commit/push/PR refused without touching the network.")
-    if not session.v1_qualified:
-        return _held(session, "github_commit_push_pr", operation_id,
-                     {"qualification": "fail:QUALIFICATION_REQUIRED"}, "QUALIFICATION_REQUIRED",
-                     "V1 production qualification is HELD. Commit/push/PR refused without touching the network.")
-    chain = session.chain
-    if chain.execute_create_only is None:
-        return ToolResult(
-            tool="github_commit_push_pr", status="HELD", reason="CHAIN_NOT_BOUND",
-            message="The commit chain (GitHubCreateOnly.execute) is not bound. "
-                    "No network was attempted. Stop and report to the human.",
-            data={"operation_id": operation_id, "plan_digest": arguments["plan_digest"]},
-        )
-    stored = session.plans.get(operation_id, {})
-    if stored.get("plan_digest") and stored["plan_digest"] != arguments["plan_digest"]:
-        return ToolResult(
-            tool="github_commit_push_pr", status="HELD", reason="PLAN_DIGEST_MISMATCH",
-            message="plan_digest does not match the reviewed plan. Refused without touching the network.",
-            data={"operation_id": operation_id, "plan_digest": arguments["plan_digest"]},
-        )
-    outcome = chain.execute_create_only(
-        operation_id=operation_id,
-        plan_digest=arguments["plan_digest"],
-        warrant_id=arguments["warrant_id"],
-    )
-    outcome = _scrub(outcome if isinstance(outcome, dict) else {})
-    state = outcome.get("state", "")
-    if outcome.get("remote_effect_verified") is True and state in (
-        "COMMIT_AND_DRAFT_PR_VERIFIED", "COMMIT_VERIFIED_PR_MISSING",
-    ):
-        return ToolResult(
-            tool="github_commit_push_pr", status="ok", reason="",
-            message="Committed and draft PR opened on branch %s. Run github_readback next." % outcome.get("branch", ""),
-            data={
-                "operation_id": operation_id,
-                "plan_digest": arguments["plan_digest"],
-                "commit_sha": outcome.get("commit_sha", ""),
-                "branch": outcome.get("branch", ""),
-                "pr_url": outcome.get("pr_url", ""),
-                "state": state,
-                "remote_effect_verified": True,
-            },
-        )
-    # Unknown outcome: record it, never retry automatically.
-    session.unknown_operation_ids.add(operation_id)
-    return ToolResult(
-        tool="github_commit_push_pr", status="UNKNOWN", reason="OUTCOME_UNKNOWN",
-        message="The commit/push/PR outcome is UNKNOWN (state: %s). It will NOT be "
-                "retried automatically. Stop and report to the human." % (state or "?"),
-        data={
-            "operation_id": operation_id,
-            "plan_digest": arguments["plan_digest"],
-            "state": state,
-            "unknown_outcome": True,
         },
     )
 

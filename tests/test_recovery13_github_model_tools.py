@@ -287,17 +287,15 @@ def test_commit_push_with_warrant_but_no_qualification_is_held():
     assert not [c for c in fake.calls if c[0] == "execute_create_only"]
 
 
-def test_commit_push_with_warrant_and_qualification_calls_chain_once():
+def test_caller_qualification_flag_cannot_open_write_chain():
     session, fake = _session(qualified=True)
     session.register_warrant(_warrant())
     session.plans[OP] = {"plan_digest": PLAN_DIGEST}
     result = gmt.dispatch(session, "github_commit_push_pr", {
         "operation_id": OP, "plan_digest": PLAN_DIGEST, "warrant_id": "w-1",
     })
-    assert result.status == "ok"
-    assert result.data["commit_sha"] == "f" * 40
-    assert result.data["branch"] == "aioa/change-" + OP
-    assert len([c for c in fake.calls if c[0] == "execute_create_only"]) == 1
+    assert result.status == "HELD" and result.reason == "QUALIFICATION_REQUIRED"
+    assert not [c for c in fake.calls if c[0] == "execute_create_only"]
 
 
 def test_guardian_denied_blocks_edit():
@@ -336,15 +334,12 @@ def test_unknown_outcome_is_never_retried():
     session, fake = _session(qualified=True)
     session.register_warrant(_warrant())
     session.plans[OP] = {"plan_digest": PLAN_DIGEST}
-    fake.execute_result = {"state": "UNRESOLVED", "remote_effect_verified": False}
+    session.unknown_operation_ids.add(OP)
     args = {"operation_id": OP, "plan_digest": PLAN_DIGEST, "warrant_id": "w-1"}
-    first = gmt.dispatch(session, "github_commit_push_pr", args)
-    assert first.status == "UNKNOWN"
-    assert first.reason == "OUTCOME_UNKNOWN"
     second = gmt.dispatch(session, "github_commit_push_pr", args)
     assert second.status == "HELD"
     assert second.reason == "UNKNOWN_NOT_RETRIED"
-    assert len([c for c in fake.calls if c[0] == "execute_create_only"]) == 1
+    assert not [c for c in fake.calls if c[0] == "execute_create_only"]
 
 
 def test_readback_unknown_is_never_retried():
@@ -422,12 +417,12 @@ def test_results_never_leak_secrets():
     session2, _ = _session(qualified=True)
     session2.register_warrant(_warrant())
     session2.plans[OP] = {"plan_digest": PLAN_DIGEST}
-    # reuse the leaky fake chain on the qualified session
+    # A leaky fake transport is never reached through the model write tool.
     session2.chain = fake.chain()
     result = gmt.dispatch(session2, "github_commit_push_pr", {
         "operation_id": OP, "plan_digest": PLAN_DIGEST, "warrant_id": "w-1",
     })
-    assert result.status == "ok"
+    assert result.status == "HELD"
     blob = json.dumps(result.to_dict())
     assert "ghp_" not in blob
     assert "ghs_" not in blob

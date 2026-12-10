@@ -1,5 +1,10 @@
 # Ścieżka binarna PDF przez Git Data API (RECOVERY-13)
 
+> AIOA Unified Live 24 holds the remote PDF actuator pending trusted owner key
+> enrollment and one-use exact review in Guardian. The digest record discussed
+> below is legacy scope metadata. Current deployment steps are in
+> [the Unified Live 24 runbook](../../deploy/unified-aioa/LIVE24.md).
+
 **Decyzja:** samodzielny artefakt PDF publikowany przez **Git Data API**
 (`PdfArtifactPlan`), jako **osobny, wąsko zdefiniowany plan poza
 kontraktem V1**, z tymi samymi bramkami co V1. Implementacja:

@@ -2497,7 +2497,7 @@ function mountCommanderWorkspace(inventory, githubWorkspace) {
   panel.className = 'review-card agent-workspace commander-workspace';
   panel.hidden = true;
   const heading = document.createElement('h2');
-  heading.textContent = 'Browser and MCP';
+  heading.textContent = 'Spark Browser and MCP';
   const options = document.createElement('fieldset');
   const legend = document.createElement('legend');
   legend.textContent = 'Allow for this message';
@@ -2543,7 +2543,7 @@ function mountCommanderWorkspace(inventory, githubWorkspace) {
   }
   if (githubWorkspace) {
     const legend = document.createElement('legend');
-    legend.textContent = 'GitHub workspace';
+    legend.textContent = 'GitHub Agent';
     const hint = document.createElement('p');
     hint.textContent = 'Choose a public repository and up to two reads for this message. File and diff reads use the exact path entered below.';
     repository.append(new Option('Select repository', ''), ...githubWorkspace.targets.map(
@@ -2558,6 +2558,11 @@ function mountCommanderWorkspace(inventory, githubWorkspace) {
     path.maxLength = 160;
     github.append(legend, hint, labeled('Repository', repository), labeled('Branch', branch),
       labeled('File path', path));
+    if (githubWorkspace.publication?.authority_blocker) {
+      const publication = document.createElement('p');
+      publication.textContent = 'Publication held pending trusted owner enrollment and one-use review.';
+      github.append(publication);
+    }
     const githubNames = {
       github_repository: 'Repository and files',
       github_source: 'File contents',
@@ -3061,6 +3066,7 @@ async function mountModularChat() {
   let selected = live ? '' : catalog[0]?.id || '';
   let catalogReason = view.provider_readiness?.reason;
   let nosanaReadiness;
+  let compatReadiness = view.provider_readiness?.openai_compat;
   let sending = false;
   let loading = false;
   let stopping = false;
@@ -3327,7 +3333,7 @@ async function mountModularChat() {
   function showModels() {
     const term = search.value.toLowerCase().trim();
     const matches = catalog.filter(model => model.id === selected ||
-      (model.name + ' ' + model.id + ' ' + model.price_class).toLowerCase().includes(term));
+      [model.name, model.id, model.price_class, ...(model.aliases || [])].join(' ').toLowerCase().includes(term));
     const placeholder = new Option(matches.length ? 'Select a model' : 'No matching models', '');
     placeholder.disabled = true;
     models.replaceChildren(placeholder);
@@ -3335,6 +3341,7 @@ async function mountModularChat() {
       let label = model.name === model.id ? model.id : model.name + ' (' + model.id + ')';
       label += ' · ' + model.price_class;
       if (model.agent_supported) label += ' · Tools';
+      if (model.provider === 'openai-compat') label += ' · Direct Chat';
       if (live) {
         const {prompt: input, completion: output} = model.pricing_usd;
         const rate = value => value == null ? 'unknown' : String(Number((Number(value) * 1e6).toPrecision(10)));
@@ -3347,7 +3354,7 @@ async function mountModularChat() {
   }
   async function loadModels() {
     loading = true;
-    readiness.textContent = 'Loading OpenRouter catalog…';
+    readiness.textContent = 'Loading model catalog…';
     controls();
     try {
       const result = await jsonFetch('/api/mod/models');
@@ -3356,11 +3363,13 @@ async function mountModularChat() {
         : result.models;
       catalogReason = result.reason;
       nosanaReadiness = result.nosana;
+      compatReadiness = result.openai_compat;
       autonomous?.setModels(catalog);
     } catch (error) {
       catalog = [];
       catalogReason = error.message;
       nosanaReadiness = undefined;
+      compatReadiness = undefined;
     } finally {
       loading = false;
       showModels();
@@ -3369,14 +3378,17 @@ async function mountModularChat() {
     }
   }
   function showCatalogStatus() {
-    const openrouter = catalog.filter(model => model.provider !== 'nosana');
+    const openrouter = catalog.filter(model => !model.provider || model.provider === 'openrouter');
     const toolCount = openrouter.filter(model => model.agent_supported).length;
     const openrouterStatus = catalogReason ? 'OpenRouter · ' + explain(catalogReason)
       : openrouter.length + ' OpenRouter models · ' + toolCount + ' support tools';
     const nosanaSelected = isNosanaModel(selected);
     const nosanaStatus = nosanaReadiness?.state === 'HELD' ? 'Nosana qualification held'
       : nosanaSelected ? 'Nosana qualification prompt — Reply with the single word Juniper.' : '';
-    readiness.textContent = [openrouterStatus, nosanaStatus].filter(Boolean).join(' · ');
+    const compatStatus = compatReadiness?.state === 'CONFIGURED'
+      ? 'OpenAI-compatible Llama configured for Direct Chat'
+      : compatReadiness?.state === 'HELD' ? 'OpenAI-compatible Llama held until configured' : '';
+    readiness.textContent = [openrouterStatus, compatStatus, nosanaStatus].filter(Boolean).join(' · ');
   }
   search.addEventListener('input', showModels);
   prompt.addEventListener('input', () => { clearProposal(); controls(); });
@@ -3510,13 +3522,15 @@ async function mountModularChat() {
       MOD_MISSION_HELD: 'Missions are held in this runtime.',
       MOD_MODEL_UNAVAILABLE: 'Refresh models and choose an available model.',
       MOD_AGENT_MODEL_UNAVAILABLE: 'Choose a model with OpenRouter tool calling support.',
+      MOD_COMPAT_ROUTE_UNCONFIGURED: 'The configured OpenAI-compatible Llama route is unavailable.',
+      SPARK_BROWSER_OWNER_SESSION_REQUIRED: 'Owner login requires a separate private Spark Browser profile and explicit handover.',
       MOD_AGENT_TOOL_CALL_UNSUPPORTED: 'The model returned an unsupported tool call. Choose another tool-capable model.',
       DEADLINE_EXCEEDED: 'The agent reached its time limit. The generation outcome may be unknown.',
-      MODEL_IDENTITY_MISMATCH: 'OpenRouter returned a different model ID. The reply was withheld.',
+      MODEL_IDENTITY_MISMATCH: 'The provider returned a different model ID. The reply was withheld.',
       MOD_NO_TEXT_REPLY: 'The model returned no usable text. Choose another model or shorten the prompt.',
       INCOMPLETE_COMPLETION: 'The model did not return a conversational reply.',
-      TRANSPORT_TIMEOUT: 'OpenRouter timed out. The generation outcome is unknown.',
-      TRANSPORT_ERROR: 'OpenRouter connection failed. Check connectivity before sending again.',
+      TRANSPORT_TIMEOUT: 'The provider timed out. The generation outcome is unknown.',
+      TRANSPORT_ERROR: 'The provider connection failed. Check connectivity before sending again.',
       MOD_DOCUMENT_UPLOAD_LIMIT: 'Choose a nonempty file up to 16 KiB.',
       MOD_DOCUMENT_TEXT_LIMIT: 'Readable text must fit within 8 KiB.',
       MOD_DOCUMENT_NAME_DENIED: 'Use a supported file type and a simple filename without credential labels.',
@@ -3673,7 +3687,7 @@ async function mountModularChat() {
         .filter(Boolean).join(' · ');
     } catch (error) {
       const code = error.message;
-      const beforeDispatch = ['MOD_AGENT_MODEL_UNAVAILABLE', 'MOD_MODEL_UNAVAILABLE', 'MOD_SKILL_HELD',
+      const beforeDispatch = ['MOD_AGENT_MODEL_UNAVAILABLE', 'MOD_MODEL_UNAVAILABLE', 'MOD_COMPAT_ROUTE_UNCONFIGURED', 'MOD_SKILL_HELD',
         'MOD_MISSION_HELD', 'MOD_MISSION_CONTEXT_UNSUPPORTED', 'MOD_GITHUB_SCOPE_DENIED',
         'MOD_COMMANDER_SCOPE_DENIED', 'MOD_HAT_SCOPE_DENIED', 'MOD_BUSY', 'MOD_INVALID_PROMPT', 'WEB_URL_DENIED',
         'MOD_EXACT_SOURCE_REQUIRED', 'MOD_PDF_SCOPE_DENIED', 'MOD_PDF_DESTINATION_DENIED'].includes(code);
