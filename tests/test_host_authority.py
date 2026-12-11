@@ -6,7 +6,10 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
+import tempfile
 import unittest
+from unittest.mock import patch
 from xml.etree import ElementTree
 
 from runtime import host_authority as host
@@ -622,6 +625,23 @@ class StoreEncodingTest(unittest.TestCase):
                 host.private_store_binding_digest(**{**self.values, field: value})
 
     def test_runner_home_scratch_and_existing_canonical_path_rejection(self):
+        if os.environ.get("AIOA_CI_EXPECTED_PROFILE"):
+            parent = ROOT.parent / "scratch"
+            self.assertTrue(parent.is_relative_to(Path("/home")))
+            self.assertNotEqual(os.getuid(), 0)
+            try:
+                parent.mkdir(mode=0o700)
+            except FileExistsError:
+                pass
+            else:
+                self.addCleanup(parent.rmdir)
+            info = parent.lstat()
+            self.assertTrue(stat.S_ISDIR(info.st_mode))
+            self.assertEqual(info.st_uid, os.getuid())
+            self.assertEqual(stat.S_IMODE(info.st_mode), 0o700)
+            directory = self.enterContext(tempfile.TemporaryDirectory(prefix="aioa-ci-", dir=parent))
+            self.enterContext(patch.dict(os.environ, {"A02P_SCRATCH": directory, "TMPDIR": directory}))
+
         scratch = Path(os.environ["A02P_SCRATCH"])
         self.assertEqual(scratch, Path(os.environ["TMPDIR"]))
         self.assertTrue(scratch.is_dir() and scratch.is_relative_to(Path("/home")))

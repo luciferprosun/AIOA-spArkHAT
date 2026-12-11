@@ -1,9 +1,13 @@
 """Offline GitHub protocol faults. A fixture result is never LIVE evidence."""
 import base64
 import json
+import os
+from pathlib import Path
+import subprocess
 import time
 import unittest
 from dataclasses import replace
+from textwrap import dedent
 from unittest.mock import patch
 
 from runtime.mission.git_publish import (
@@ -209,9 +213,34 @@ class RemoteExecutionTests(unittest.TestCase):
 
     def test_spark_pdf_is_one_reviewed_binary_blob_and_independently_read_back(self):
         from runtime.mission.git_publish import REPORT_PATH, SparkReportBlob, sha256
-        from runtime.mission.modular_pdf import render_pdf
+        document = 'Spark Browser contract fixture'
+        if os.environ.get('AIOA_CI_EXPECTED_PROFILE'):
+            # Noble's Cairo/GI extension modules belong to /usr/bin/python3.
+            # Keep the publication and GET readback assertions in the matrix interpreter.
+            render = dedent('''\
+                import sys
+                import cairo
+                import gi
 
-        raw = render_pdf('Spark Browser contract fixture', lambda: None)
+                gi.require_foreign('cairo')
+                gi.require_version('Pango', '1.0')
+                gi.require_version('PangoCairo', '1.0')
+                from gi.repository import Pango, PangoCairo
+
+                sys.path.insert(0, sys.argv[1])
+                from runtime.mission.modular_pdf import render_pdf
+
+                sys.stdout.buffer.write(render_pdf(sys.argv[2], lambda: None))
+            ''')
+            raw = subprocess.run(
+                ['/usr/bin/python3', '-I', '-B', '-c', render,
+                 str(Path(__file__).resolve().parents[1]), document],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True, timeout=10,
+            ).stdout
+        else:
+            from runtime.mission.modular_pdf import render_pdf
+
+            raw = render_pdf(document, lambda: None)
         report = SparkReportBlob(raw, '7' * 64)
         files = {'agent-demo/duration_ms.py': b'pass\n', 'agent-demo/duration_cases.py': b'# examples\n'}
         self.plan = replace(self.plan, files=files, report=report, aioa_repository=True,
