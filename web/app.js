@@ -1936,7 +1936,7 @@ elements.personalAIReplayButton.addEventListener("click", async () => {
   catch (error) { elements.personalAIMessage.textContent = `Replay stopped: ${error}`; }
 });
 
-function mountAgentWorkspace(post, explain) {
+function mountAgentWorkspace(post, explain, selectVerifiedPdf) {
   function element(tag, text = '') {
     const node = document.createElement(tag);
     node.textContent = text;
@@ -1958,6 +1958,8 @@ function mountAgentWorkspace(post, explain) {
   const panel = element('details');
   const controls = element('fieldset');
   const files = element('ul');
+  const downloads = element('ul');
+  downloads.setAttribute('aria-label', 'Verified session downloads');
   const entries = element('ul');
   const memoryStatus = element('p');
   const feedback = element('p');
@@ -1990,7 +1992,7 @@ function mountAgentWorkspace(post, explain) {
   controls.append(
     element('h3', 'Files'),
     element('p', 'Files stay in this session. Select up to three to share with the chosen model on the next message.'),
-    label('Choose file', file), enroll, files,
+    label('Choose file', file), enroll, files, downloads,
     label('Allow a downloadable report draft on the next message', draft), memoryControls,
   );
   memoryControls.append(
@@ -2032,6 +2034,11 @@ function mountAgentWorkspace(post, explain) {
       row.append(label(item.name, share), button('Remove ' + item.name, () => void run(async () => {
         renderFiles(await post('files', {name: item.name}));
       })));
+      return row;
+    }));
+    downloads.replaceChildren(...(result.downloads || []).map(artifact => {
+      const row = element('li');
+      renderArtifact(row, artifact);
       return row;
     }));
   }
@@ -2081,6 +2088,23 @@ function mountAgentWorkspace(post, explain) {
       renderMemory(memoryView);
     });
   }
+  function renderArtifact(parent, artifact) {
+    const feedback = element('p', (artifact.origin === 'broker' ? 'Public file · HTTPS broker' :
+      artifact.media_type === 'application/pdf' ? 'PDF report' : 'Downloadable draft')
+      + ' · ' + artifact.bytes + ' bytes · SHA-256 ' + artifact.sha256);
+    feedback.setAttribute('role', 'status');
+    parent.append(feedback, button('Download ' + artifact.name, async () => {
+      try {
+        await downloadWorkspaceArtifact(artifact, post);
+      } catch (_error) {
+        feedback.textContent = 'Artifact verification failed. Download withheld.';
+      }
+    }));
+    if (artifact.origin === 'broker' && artifact.media_type === 'application/pdf') {
+      parent.append(button('Analyze PDF', () => selectVerifiedPdf('Analyze', artifact.operation_id)),
+        button('Prepare excerpt report', () => selectVerifiedPdf('Export', artifact.operation_id)));
+    }
+  }
   function showResult(answer, result) {
     if (result.memory_context) {
       const info = result.memory_context;
@@ -2100,17 +2124,7 @@ function mountAgentWorkspace(post, explain) {
       answer.append(sources);
     }
     for (const artifact of [result.artifact_draft, result.report_draft].filter(Boolean)) {
-      const feedback = element('p', (artifact.origin === 'broker' ? 'Public file · HTTPS broker' :
-        artifact.media_type === 'application/pdf' ? 'PDF report' : 'Downloadable draft')
-        + ' · ' + artifact.bytes + ' bytes · SHA-256 ' + artifact.sha256);
-      feedback.setAttribute('role', 'status');
-      answer.append(feedback, button('Download ' + artifact.name, async () => {
-        try {
-          await downloadWorkspaceArtifact(artifact, post);
-        } catch (_error) {
-          feedback.textContent = 'Artifact verification failed. Download withheld.';
-        }
-      }));
+      renderArtifact(answer, artifact);
     }
     if (result.download_error) {
       answer.append(element('p', explain(result.download_error)));
@@ -2516,20 +2530,19 @@ function mountCommanderWorkspace(inventory, githubWorkspace) {
   panel.className = 'review-card agent-workspace commander-workspace';
   panel.hidden = true;
   const heading = document.createElement('h2');
-  heading.textContent = 'Spark Browser and MCP';
+  heading.textContent = 'Offline Browser Lab and MCP diagnostics';
   const options = document.createElement('fieldset');
   const legend = document.createElement('legend');
-  legend.textContent = 'Allow for this message';
+  legend.textContent = 'Run a diagnostic with the next message';
   options.append(legend);
   const names = {
-    browser_preview: 'Browser Lab (offline)',
+    browser_preview: 'Browser Lab (synthetic, offline)',
     browser_public: 'Public Chromium',
     mcp_git_status: 'MCP Git status',
     mcp_public_license: 'MCP public license',
     'github.official_mcp_license': 'Official GitHub MCP',
   };
   const inputs = [];
-  const githubInputs = [];
   const availability = document.createElement('ul');
   for (const [id, tool] of Object.entries(inventory)) {
     const name = names[id] || id;
@@ -2554,7 +2567,7 @@ function mountCommanderWorkspace(inventory, githubWorkspace) {
   const github = document.createElement('fieldset');
   const repository = document.createElement('select');
   const branch = document.createElement('select');
-  const path = document.createElement('input');
+  let updateBranches = () => {};
   function labeled(text, field) {
     const label = document.createElement('label');
     label.append(text + ' ', field);
@@ -2562,21 +2575,29 @@ function mountCommanderWorkspace(inventory, githubWorkspace) {
   }
   if (githubWorkspace) {
     const legend = document.createElement('legend');
-    legend.textContent = 'GitHub Agent';
-    const hint = document.createElement('p');
-    hint.textContent = 'Choose a public repository and up to two reads for this message. File and diff reads use the exact path entered below.';
-    repository.append(new Option('Select repository', ''), ...githubWorkspace.targets.map(
+    legend.textContent = 'GitHub working context';
+    repository.append(new Option('Choose in your message', ''), ...githubWorkspace.targets.map(
       target => new Option(target.repository, target.repository)));
-    const updateBranches = () => {
+    updateBranches = () => {
       const target = githubWorkspace.targets.find(target => target.repository === repository.value);
       branch.replaceChildren(...(target?.branches || []).map(ref => new Option(ref, ref)));
     };
-    repository.addEventListener('change', updateBranches);
-    updateBranches();
-    path.type = 'text';
-    path.maxLength = 160;
-    github.append(legend, hint, labeled('Repository', repository), labeled('Branch', branch),
-      labeled('File path', path));
+    const saveContext = () => {
+      if (repository.value && branch.value) {
+        modularSessionStorage?.setItem('aioa-github-context', JSON.stringify([repository.value, branch.value]));
+      } else {
+        modularSessionStorage?.removeItem('aioa-github-context');
+      }
+    };
+    repository.addEventListener('change', () => { updateBranches(); saveContext(); });
+    branch.addEventListener('change', saveContext);
+    try {
+      const saved = JSON.parse(modularSessionStorage?.getItem('aioa-github-context') || '[]');
+      if (githubWorkspace.targets.some(target => target.repository === saved[0])) repository.value = saved[0];
+      updateBranches();
+      if ([...branch.options].some(option => option.value === saved[1])) branch.value = saved[1];
+    } catch { updateBranches(); }
+    github.append(legend, labeled('Repository', repository), labeled('Branch', branch));
     if (githubWorkspace.publication?.authority_blocker) {
       const publication = document.createElement('p');
       publication.textContent = 'Publication held pending trusted owner enrollment and one-use review.';
@@ -2592,17 +2613,7 @@ function mountCommanderWorkspace(inventory, githubWorkspace) {
       github_pull_requests: 'Latest pull request',
       github_ci: 'Latest Actions run',
     };
-    for (const id of Object.keys(githubWorkspace.tools)) {
-      const input = document.createElement('input');
-      input.type = 'checkbox';
-      input.value = id;
-      names[id] = githubNames[id] || id;
-      githubInputs.push(input);
-      const label = document.createElement('label');
-      label.append(input, ' ' + names[id]);
-      github.append(label);
-    }
-    panel.insertBefore(github, result);
+    Object.assign(names, githubNames);
   }
   function showResult(turn) {
     for (const receipt of turn.tool_receipts || []) {
@@ -2655,26 +2666,18 @@ function mountCommanderWorkspace(inventory, githubWorkspace) {
     }
   }
   return {
-    panel, showResult,
+    panel, showResult, contextPanel: githubWorkspace ? github : null,
     prefill(scope) {
       repository.value = scope.repository;
-      repository.dispatchEvent(new Event('change'));
+      updateBranches();
       branch.value = scope.branch;
-      path.value = scope.path;
+      branch.dispatchEvent(new Event('change'));
     },
-    selection: () => {
-      const githubTools = githubInputs.filter(input => input.checked).map(input => input.value);
-      const tools = [...inputs.filter(input => input.checked).map(input => input.value), ...githubTools];
-      if (githubTools.length === 0) return {tools};
-      if (!repository.value || !branch.value || githubTools.length > 2
-          || (githubTools.some(tool => ['github_source', 'github_diff'].includes(tool)) && !path.value.trim())) {
-        throw new Error('Choose a repository, up to two GitHub reads, and a file path for file or diff reads.');
-      }
-      return {tools, github: {repository: repository.value, branch: branch.value, path: path.value.trim()}};
-    },
+    context: () => repository.value && branch.value ? {repository: repository.value, branch: branch.value} : undefined,
+    selection: () => inputs.filter(input => input.checked).map(input => input.value),
     setSending: (value, reset = true) => {
       options.disabled = github.disabled = value;
-      if (!value && reset) for (const input of [...inputs, ...githubInputs]) input.checked = false;
+      if (!value && reset) for (const input of inputs) input.checked = false;
     },
   };
 }
@@ -3005,7 +3008,16 @@ async function mountModularChat() {
   const live = view.transport === 'LIVE';
   const managedCodingModel = view.managed_coding_model;
   const muse = live && !managedCodingModel && ['/', '/index.html'].includes(location.pathname);
-  const workspace = view.agent_workspace ? mountAgentWorkspace(post, explain) : null;
+  const workspace = view.agent_workspace ? mountAgentWorkspace(post, explain, (action, operation) => {
+    const command = action + ' verified PDF ' + operation;
+    if (prompt.value.trim() && prompt.value !== command) {
+      status.textContent = 'Your draft is still in the composer. Finish it before selecting a PDF action.';
+      return;
+    }
+    prompt.value = command;
+    controls();
+    prompt.focus();
+  }) : null;
   const coding = view.coding_workspace ? mountCodingWorkspace(post, explain) : null;
   const commander = view.commander_workspace ? mountCommanderWorkspace(view.commander_workspace, view.github_workspace) : null;
   const autonomous = view.modes.SWARM === 'READY' ? mountAutonomousMission(
@@ -3078,9 +3090,10 @@ async function mountModularChat() {
     commander.panel.hidden = false;
     // Transitional compatibility controls: public research does not use this panel.
     // Remove the remaining manual scoped-read controls after automatic GitHub binding is qualified.
-    const permissions = details('Advanced scoped diagnostics');
+    const permissions = details('Diagnostics');
     permissions.append(commander.panel);
     settings.append(permissions);
+    if (commander.contextPanel) settings.append(commander.contextPanel);
   }
 
   let catalog = Object.entries(view.models || {}).filter(([, scope]) => scope !== 'HELD')
@@ -3341,8 +3354,9 @@ async function mountModularChat() {
   function controls() {
     const active = Boolean(autonomous?.isActive());
     const nosanaTurn = isNosanaModel(models.value);
-    const githubPrompt = view.github_workspace && /\bgithub\b|\b[\w.-]+\/[\w.-]+\b/i.test(prompt.value);
-    send.disabled = sending || connectBusy || active || (!models.value && !githubPrompt);
+    const githubPrompt = view.github_workspace && (commander?.context() || /\bgithub\b|\b[\w.-]+\/[\w.-]+\b/i.test(prompt.value));
+    const localPrompt = view.modes.AGENT === 'READY' && /\bzenodo\b|\b(?:download|pobierz) https:\/\/|\b(?:verified|zweryfikowany) PDF [a-f0-9]{32}/i.test(prompt.value);
+    send.disabled = sending || connectBusy || active || (!models.value && !githubPrompt && !localPrompt);
     stop.disabled = stopping || !(sending || connectBusy || active || proposal || documentActions);
     approveRead.disabled = sending || connectBusy || active;
     models.disabled = search.disabled = sending || active;
@@ -3517,6 +3531,8 @@ async function mountModularChat() {
       NOSANA_SYNTHETIC_PROMPT_REQUIRED: 'Enter the exact qualification prompt shown above the composer.',
       NOSANA_LIVE_QUALIFICATION_REQUIRED: 'Nosana qualification requires an owner-bound provider permit.',
       MOD_EXACT_REPOSITORY_PATH_REQUIRED: 'Specify one repository as owner/repo and the exact file path if needed.',
+      MOD_GITHUB_READ_SELECTION_REQUIRED: 'Name one GitHub read, or two reads for the same repository and branch.',
+      ZENODO_QUERY_SELECTION_REQUIRED: 'Enter one specific title or search term for Zenodo.',
       MOD_EXACT_SOURCE_REQUIRED: 'Specify the exact public HTTPS page to read.',
       DOWNLOAD_SCOPE: 'Request one exact public HTTPS file without unrelated mission, file, profile or tool selections.',
       DOWNLOAD_TYPE: 'The file did not pass the supported type checks. Download withheld.',
@@ -3613,6 +3629,7 @@ async function mountModularChat() {
     brand.alt = '';
     brand.width = brand.height = 30;
     const consoleLink = node('a', 'Full console');
+    consoleLink.className = 'muse-console-link';
     consoleLink.href = '/console';
     const site = node('a', 'sparkhat.eu');
     site.href = 'https://sparkhat.eu/';
@@ -3704,10 +3721,11 @@ async function mountModularChat() {
     // Omit only the empty Swarm selection; never discard an actual conflicting selection.
     const action = message.trim().replace(/^(?:(?:please|prosz[eę])[ ,]+)?(?:can you |could you |(?:czy )?mo[zż]esz )?/i, '');
     const publicDownload = /^(?:download|pobierz)\b/i.test(action);
+    const artifactRequest = /^(?:analyze|analyse|export|przeanalizuj|wyeksportuj) (?:verified|zweryfikowany) PDF [a-f0-9]{32}[.!?]?$/i.test(action);
     const missionSelection = !nosanaTurn && autonomous && autonomous.selection();
     const emptyMission = missionSelection && !Object.keys(missionSelection.roles).length
       && !missionSelection.coding && !missionSelection.destination;
-    const mission = missionSelection && !(publicDownload && emptyMission) ? {
+    const mission = missionSelection && !((publicDownload || artifactRequest) && emptyMission) ? {
       recovery: crypto.randomUUID().replaceAll('-', '') + crypto.randomUUID().replaceAll('-', ''),
       ...missionSelection} : undefined;
     const saved = modularSessionStorage?.getItem('aioa-mission-recovery');
@@ -3740,7 +3758,8 @@ async function mountModularChat() {
       const request = {id, prompt: message, model,
         mode: managedCodingModel ? 'CODING' : nosanaTurn ? 'DIRECT_CHAT' : 'AUTO'};
       if (!managedCodingModel && !nosanaTurn) Object.assign(request, {workspace: selection,
-        commander: toolSelection?.tools.length ? toolSelection.tools : undefined, github: toolSelection?.github,
+        commander: toolSelection?.length ? toolSelection : undefined,
+        repository_context: publicDownload || artifactRequest ? undefined : commander?.context(),
         mission, hat: profile.value || undefined});
       const result = await post('chat', request);
       if (result.state === 'NEEDS_SCOPE') {
@@ -3771,10 +3790,11 @@ async function mountModularChat() {
       }
       restoreRecovery();
       const skill = result.skill || (managedCodingModel ? 'coding_draft' : 'conversation');
-      const answer = answerMessage(labels[skill] + ' · ' + result.model, result.reply);
+      const answer = answerMessage(labels[skill] + ' · ' + (result.model || 'AIOA Core'), result.reply);
       appendSources(answer, result.sources);
       workspace?.showResult(answer, result);
       commander?.showResult(result);
+      if (result.tool_receipts?.some(receipt => receipt.transport === 'LIVE_GITHUB_PUBLIC_GET')) activity.open = true;
       if (result.coding) {
         answer.append(coding.panel);
         coding.panel.hidden = false;
@@ -3791,14 +3811,16 @@ async function mountModularChat() {
         result.provider === 'nosana' ? 'Nosana' : '',
         result.cost_usd != null ? result.cost_usd + ' USD' : (result.state === 'LIVE' ? 'cost unknown' : ''),
         result.finish_reason === 'length' ? 'Output truncated at the model limit' : '',
-        result.page_reads?.some(page => page.truncated) ? 'Source excerpt reached the read limit' : '', result.agent_state]
+        result.page_reads?.some(page => page.truncated) ? 'Source excerpt reached the read limit' : '',
+        result.agent_state !== result.state ? result.agent_state : '']
         .filter(Boolean).join(' · ');
     } catch (error) {
       const code = error.message;
       const beforeDispatch = ['MOD_AGENT_MODEL_UNAVAILABLE', 'MOD_MODEL_UNAVAILABLE', 'MOD_COMPAT_ROUTE_UNCONFIGURED', 'MOD_SKILL_HELD',
         'MOD_MISSION_HELD', 'MOD_MISSION_CONTEXT_UNSUPPORTED', 'MOD_GITHUB_SCOPE_DENIED',
         'MOD_COMMANDER_SCOPE_DENIED', 'MOD_HAT_SCOPE_DENIED', 'MOD_BUSY', 'MOD_INVALID_PROMPT', 'WEB_URL_DENIED',
-        'MOD_EXACT_SOURCE_REQUIRED', 'MOD_PDF_SCOPE_DENIED', 'MOD_PDF_DESTINATION_DENIED', 'DOWNLOAD_SCOPE'].includes(code);
+        'MOD_EXACT_SOURCE_REQUIRED', 'MOD_PDF_SCOPE_DENIED', 'MOD_PDF_DESTINATION_DENIED',
+        'DOWNLOAD_SCOPE', 'DOWNLOAD_RECEIPT_UNAVAILABLE'].includes(code);
       if (beforeDispatch) {
         restoreRecovery();
         submitted.remove();

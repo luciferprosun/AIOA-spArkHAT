@@ -97,6 +97,24 @@ REPO_FILE = re.compile(r'(?:`([^\x60\n]+)`|(?<![\w/.-])([\w./-]+\.(?:py|md|txt|j
 BARE_README = re.compile(r'(?<![\w/.-])README(?![\w/.-])', re.I)
 EXPLICIT_REPO_FILE = re.compile(r'\b(?:file|plik)\w*\s+`([^`\n]+)`', re.I)
 REPO_BRANCH = re.compile(r'\b(?:branch|gałąź|gałęzi)\s+`?([\w./-]+)`?', re.I)
+INTEGRATION_BRANCH = 'integration/one-aioa-core-muse-mobile-20261101'
+GITHUB_READ = re.compile(r'^(?:list|show|poka[zż]|wymie[nń])\b', re.I)
+GITHUB_READ_KINDS = {
+    'github_diff': r'\bdiff\b',
+    'github_commits': r'\b(?:commits?|histori[aeę]|history)\b',
+    'github_branches': r'\b(?:branches|ga[lł][eę]zie)\b',
+    'github_issues': r'\b(?:issues?|tickets?|zg[lł]oszenia)\b',
+    'github_pull_requests': r'\b(?:pull requests?|PR)\b',
+    'github_ci': r'\b(?:ci|actions|workflows?|pipeline)\b',
+}
+GITHUB_EFFECT = re.compile(
+    r'\b(?:then|and|also|i|oraz|potem)\s+(?:publish|push|merge|delete|deploy|run|execute|write|update|'
+    r'commit|opublikuj|wdro[zż]|usu[nń]|uruchom|zapisz|zmie[nń])\b', re.I)
+EXACT_REPLACEMENT = re.compile(
+    r'(?P<target>(?:prepare|propose|przygotuj|zaproponuj) (?:a )?(?:patch|poprawk[ęe])[^\r\n]{1,300})\n'
+    r'(?:replace|zamie[nń]) `(?P<before>[^`\r\n]{1,240})` (?:with|na) `(?P<after>[^`\r\n]{0,240})`[.!]?',
+    re.I,
+)
 CONNECTOR = re.compile(r'\b(?:browser lab|mcp)\b', re.I)
 EFFECT = re.compile(
     r'^(?:(?:send(?!\s+me\b)|publish|push|merge|delete|deploy|install|execute|commit|wyślij|opublikuj|'
@@ -111,6 +129,8 @@ class Intent:
     github: tuple[str, str, str] | None = None
     python_execution: bool = False
     zenodo_query: str | None = None
+    github_tools: tuple[str, ...] = ()
+    github_replacement: tuple[str, str] | None = None
 
 
 def public_urls(text):
@@ -124,7 +144,7 @@ def public_download_scope(prompt):
     return match.groups() if match else None
 
 
-def zenodo_download_request(prompt):
+def zenodo_download_request(prompt, *, followup_only=False):
     """Recognize the owner's instruction to download a specific or just-observed record."""
     action = ACTION.sub('', prompt.strip(), count=1)
     target = r'https://zenodo\.org/records/[1-9][0-9]{0,18}'
@@ -137,8 +157,20 @@ def zenodo_download_request(prompt):
         r'i (?:zrób streszczenie PDF|(?:streść|podsumuj)(?: ją)? jako PDF)))?[.!?]?',
         action, re.IGNORECASE,
     )
-    if match:
+    if match and not (followup_only and match['url']):
         return match['url'] or match['reference'], match['file'], bool(match['summary'])
+    return None
+
+
+def verified_pdf_request(prompt):
+    """Select an existing receipt by its exact session-scoped operation ID."""
+    action = ACTION.sub('', prompt.strip(), count=1)
+    match = re.fullmatch(
+        r'(analyze|analyse|export|przeanalizuj|wyeksportuj) (?:verified|zweryfikowany) PDF '
+        r'([a-f0-9]{32})[.!?]?', action, re.I,
+    )
+    if match:
+        return match[2].lower(), match[1].lower() in ('export', 'wyeksportuj')
     return None
 
 
@@ -155,11 +187,14 @@ def repository_targets(prompt):
     names = {name.rstrip('.') for name in REPO_URL.findall(prompt)} | {
         name.rstrip('.') for name in REPO_NAME.findall(body) if name not in paths
     }
-    github_paths = re.findall(r'https://github\.com/[^/\s]+/[^/\s]+/blob/([^/\s]+)/([^\s`<>]+)', prompt)
+    github_paths = re.findall(
+        rf'https://github\.com/[^/\s]+/[^/\s]+/blob/({re.escape(INTEGRATION_BRANCH)}|[^/\s]+)/([^\s`<>]+)',
+        prompt,
+    )
     paths -= names
     paths.update(path.rstrip('.,;)]') for _, path in github_paths)
     branches.update(branch for branch, _ in github_paths)
-    branches.update(re.findall(r'(?i)https://github\.com/[^/\s]+/[^/\s]+/tree/([^/\s]+)', prompt))
+    branches.update(re.findall(r'https://github\.com/[^/\s]+/[^/\s]+/tree/([^\s`<>]+)', prompt, re.I))
     return names, {branch.rstrip('.,;)]') for branch in branches}, paths
 
 
@@ -174,7 +209,19 @@ def github_connect_read(prompt):
                          prose, re.I)
 
 
-def classify(prompt, *, files=False, connector=False, github_grant=False, recent='', has_draft=False):
+def github_read_operations(prose, paths):
+    """Use a closed menu of typed reads for a clear owner request."""
+    text = REPO_BRANCH.sub('', REPO_FILE.sub('', prose))
+    operations = tuple(name for name, pattern in GITHUB_READ_KINDS.items() if re.search(pattern, text, re.I))
+    if paths and 'github_diff' not in operations:
+        operations = ('github_source', *operations)
+    if len(operations) > 2 or GITHUB_EFFECT.search(text):
+        return ()
+    return operations or ('github_repository',)
+
+
+def classify(prompt, *, files=False, connector=False, github_grant=False, recent='', has_draft=False,
+             repository_context=None):
     action = ACTION.sub('', prompt.strip(), count=1)
     urls = public_urls(action)
     prose = HTTPS.sub('', action)
@@ -182,17 +229,38 @@ def classify(prompt, *, files=False, connector=False, github_grant=False, recent
         return Intent(Skill.CHAT, 'MOD_UNIFIED_EFFECT_HELD')
     if public_download_scope(prompt) or zenodo_download_request(prompt):
         return Intent(Skill.WEB, 'DOWNLOAD_SCOPE' if files or connector else None)
+    if patch := EXACT_REPLACEMENT.fullmatch(action):
+        if GITHUB_EFFECT.search(patch['target']):
+            return Intent(Skill.CHAT, 'MOD_UNIFIED_EFFECT_HELD')
+        names, branches, paths = repository_targets(patch['target'])
+        if not names and repository_context:
+            names.add(repository_context[0])
+        if len(names) != 1 or len(branches) > 1 or len(paths) != 1:
+            return Intent(Skill.CONNECTOR, 'MOD_EXACT_REPOSITORY_PATH_REQUIRED')
+        name, = names
+        ref = repository_context[1] if repository_context and name == repository_context[0] else 'main'
+        return Intent(Skill.CONNECTOR, 'MOD_EXPLICIT_TOOL_CONSENT_REQUIRED',
+                      github=(name, next(iter(branches), ref), next(iter(paths))),
+                      github_tools=('github_source',), github_replacement=(patch['before'], patch['after']))
     drafting = DRAFT.match(prose) and (CODE.search(prose) or has_draft and REVISE.search(prose))
     repo = (REPO.search(prose) or REPO_URL.search(action)
             or READ.match(prose) and not urls and REPO_NAME.search(prose)
-            and (BARE_README.search(prose) or REPO_FILE.search(prose)))
+            and (BARE_README.search(prose) or REPO_FILE.search(prose))
+            or repository_context and (READ.match(prose) or GITHUB_READ.match(prose))
+            and (BARE_README.search(prose) or REPO_FILE.search(prose)
+                                       or any(re.search(pattern, prose, re.I)
+                                              for pattern in GITHUB_READ_KINDS.values())))
     target = None
     ambiguous = False
     if repo:
         names, branches, paths = repository_targets(action)
         ambiguous = max(len(names), len(branches), len(paths)) > 1
+        if not names and repository_context:
+            names.add(repository_context[0])
         if len(names) == 1 and not ambiguous:
-            target = next(iter(names)), next(iter(branches), 'main'), next(iter(paths), '')
+            name, = names
+            default_branch = (repository_context[1] if repository_context and name == repository_context[0] else 'main')
+            target = name, next(iter(branches), default_branch), next(iter(paths), '')
     if drafting and repo:
         return Intent(Skill.CODING, 'MOD_REPOSITORY_EDIT_HELD' if target and target[2]
                       else 'MOD_EXACT_REPOSITORY_PATH_REQUIRED', github=target)
@@ -203,12 +271,14 @@ def classify(prompt, *, files=False, connector=False, github_grant=False, recent
         return Intent(Skill.WEB, None if query else 'ZENODO_QUERY_SELECTION_REQUIRED', zenodo_query=query)
     if CONNECTOR.search(prose) and not DISCUSSION.match(prose) and not connector:
         return Intent(Skill.CONNECTOR, 'MOD_EXPLICIT_TOOL_CONSENT_REQUIRED')
-    github_read = repo and (READ.match(prose) or re.match(r'^list\b|^pokaż\b', prose, re.I))
+    github_read = repo and (READ.match(prose) or GITHUB_READ.match(prose))
     if github_read:
         if ambiguous or not github_grant and (
                 not target or re.search(r'\b(?:file|diff|plik)\w*\b', prose, re.I) and not target[2]):
             return Intent(Skill.CONNECTOR, 'MOD_EXACT_REPOSITORY_PATH_REQUIRED')
-        return Intent(Skill.CONNECTOR, None if github_grant else 'MOD_EXPLICIT_TOOL_CONSENT_REQUIRED', github=target)
+        operations = github_read_operations(prose, (target[2],) if target and target[2] else ())
+        return Intent(Skill.CONNECTOR, None if github_grant else 'MOD_EXPLICIT_TOOL_CONSENT_REQUIRED',
+                      github=target, github_tools=() if github_grant else operations)
     if drafting:
         if files or connector:
             return Intent(Skill.CODING, 'MOD_CODING_SCOPE_CONFLICT')

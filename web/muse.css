@@ -126,11 +126,20 @@
 }
 
 @media (max-width: 440px) {
+  .muse-chat { padding-top: 0; }
+
   .muse-topbar {
+    position: sticky;
+    display: grid;
+    grid-template-columns: 24px minmax(0, 1fr) max-content;
     gap: .45rem;
     padding-inline: .75rem;
     font-size: .8rem;
   }
+
+  .muse-topbar .muse-console-link { grid-area: 2 / 1 / 3 / 3; }
+  .muse-topbar button { grid-area: 1 / 3; }
+  .muse-topbar .muse-site-badge { grid-area: 2 / 3; }
 
   .muse-topbar strong {
     font-size: .85rem;

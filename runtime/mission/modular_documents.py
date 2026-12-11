@@ -134,7 +134,14 @@ class AgentDocuments:
         self.directory.cleanup()
 
     def view(self):
-        return {'files': list(self.files.values())}
+        view = {'files': list(self.files.values())}
+        if self.downloads:
+            view['downloads'] = [
+                {'origin': receipt.origin, 'operation_id': receipt.operation_id, 'name': receipt.name,
+                 'bytes': receipt.size, 'sha256': receipt.sha256, 'media_type': receipt.mime}
+                for receipt in self.downloads.values()
+            ]
+        return view
 
     def download_ports(self):
         if self.broker_sink is None:
@@ -147,7 +154,7 @@ class AgentDocuments:
                 raise ExactCallError('DOWNLOAD_DESTINATION') from None
         return self.broker_sink, self.broker_budget
 
-    def download_artifact(self, operation_id, protected):
+    def verified_download(self, operation_id, protected):
         if type(operation_id) is not str or operation_id not in self.downloads:
             raise ExactCallError('DOWNLOAD_RECEIPT_UNAVAILABLE')
         receipt = self.downloads[operation_id]
@@ -158,6 +165,10 @@ class AgentDocuments:
             raise ExactCallError(str(error)) from None
         if not safe_text(receipt.name, 96, protected):
             raise ExactCallError('DOWNLOAD_PROTECTED_VALUE')
+        return receipt, raw
+
+    def download_artifact(self, operation_id, protected):
+        receipt, raw = self.verified_download(operation_id, protected)
         return {
             'origin': receipt.origin, 'operation_id': operation_id, 'name': receipt.name,
             'bytes': receipt.size, 'sha256': receipt.sha256, 'media_type': receipt.mime,

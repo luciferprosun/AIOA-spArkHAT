@@ -12,7 +12,9 @@ from runtime.mcp_bridge import github_ci, github_remote, native_read
 from runtime.mcp_bridge.github_collaboration import CollaborationRead, GitHubCollaborationReader
 from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.mission.git_publish import DEMO_REPOSITORY, DEMO_REPOSITORY_ID
+from runtime.mission.modular_intent import INTEGRATION_BRANCH
 from runtime.mobile_gateway.wire import RESPONSE_LIMIT, strict_json
+from runtime.secret_redaction import redact_sensitive_text
 
 REPOSITORIES = dict(native_read.CONTEXT_REPOSITORIES.values())
 BRANCH = 'main'
@@ -37,14 +39,20 @@ def require(condition, code='MOD_GITHUB_READ_UNVERIFIED'):
 
 
 def targets():
-    return [{'repository': name, 'branches': [BRANCH]} for name in REPOSITORIES]
+    return [{'repository': name, 'branches': [BRANCH, INTEGRATION_BRANCH]
+             if name == native_read.REPOSITORY else [BRANCH]} for name in REPOSITORIES]
+
+
+def allowed_branch(repository, branch):
+    return repository in REPOSITORIES and (
+        branch == BRANCH or repository == native_read.REPOSITORY and branch == INTEGRATION_BRANCH)
 
 
 def selection(value, tool_names):
     require(type(value) is dict and set(value) == {'repository', 'branch', 'path'},
             'MOD_GITHUB_SCOPE_DENIED')
     repository, branch, path = (value[key] for key in ('repository', 'branch', 'path'))
-    require(type(repository) is str and repository in REPOSITORIES and branch == BRANCH
+    require(type(repository) is str and type(branch) is str and allowed_branch(repository, branch)
             and type(path) is str and (path == '' or len(path) <= 160 and PATH.fullmatch(path))
             and (not FILE_OPERATIONS.intersection(tool_names) or path),
             'MOD_GITHUB_SCOPE_DENIED')
@@ -190,14 +198,23 @@ class PublicGitHubWorkspace:
                 require(row.get('type') == 'blob' and row.get('mode') in ('100644', '100755'),
                         'MOD_GITHUB_FILE_TYPE_DENIED')
         blob = self._get('/git/blobs/' + tree)
+        # The integration README exceeds the ordinary source limit. Verify its
+        # complete blob under the existing HTTP cap, then project a bounded excerpt.
+        excerpt = (self.visibility == 'public' and self.repository == native_read.REPOSITORY
+                   and self.branch == INTEGRATION_BRANCH and self.path == 'README.md')
         require(blob.get('sha') == tree and blob.get('encoding') == 'base64'
-                and type(blob.get('size')) is int and 0 <= blob['size'] <= 4096,
+                and type(blob.get('size')) is int and 0 <= blob['size'] <= (16384 if excerpt else 4096),
                 'MOD_GITHUB_FILE_LIMIT')
         raw = base64.b64decode(blob['content'].replace('\n', ''), validate=True)
         require(len(raw) == blob['size'] and hashlib.sha1(f'blob {len(raw)}\0'.encode() + raw).hexdigest() == tree)
         text = raw.decode('utf-8')
         require('\0' not in text and '\r' not in text, 'MOD_GITHUB_FILE_TYPE_DENIED')
-        return {'path': self.path, 'blob_sha': tree, 'sha256': hashlib.sha256(raw).hexdigest(), 'text': text}
+        result = {'path': self.path, 'blob_sha': tree, 'sha256': hashlib.sha256(raw).hexdigest(), 'text': text}
+        if excerpt and len(raw) > 4096:
+            chunk = raw[:4096].decode('utf-8', 'ignore')
+            projected = redact_sensitive_text(chunk)
+            result.update(text=projected, truncated=True, redacted=projected != chunk, total_bytes=len(raw))
+        return result
 
     def read(self, tool, protected):
         repo = self._get()
@@ -264,6 +281,8 @@ class PublicGitHubWorkspace:
                     else:
                         parent = next(iter(commit['parent_shas']), None)
                         before = self._file(self._collaboration('commit', sha=parent)['items'][0]['tree_sha']) if parent else None
+                        require(not any(row and row.get('truncated') for row in (before, file)),
+                                'MOD_GITHUB_FILE_LIMIT')
                         require(before is not None or file is not None, 'MOD_GITHUB_FILE_NOT_FOUND')
                         data.update(parent_sha=parent, before_sha256=before and before['sha256'],
                                     after_sha256=file and file['sha256'],

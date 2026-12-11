@@ -189,3 +189,34 @@ def test_zenodo_search_requires_an_explicit_action():
     assert zenodo_search_query('Please find the Cosmic Web on Zenodo.') == 'Cosmic Web'
     assert zenodo_search_query('Find LSC on Zenodo and download the first result') is None
     assert classify('Find an article on Zenodo.').issue == 'ZENODO_QUERY_SELECTION_REQUIRED'
+
+
+def test_github_replacement_uses_exact_readback_and_proposes_only(tmp_path, monkeypatch):
+    from runtime.mission import modular_github
+    from runtime.mission.modular_intent import INTEGRATION_BRANCH
+
+    calls = []
+
+    def read(workspace, operation, protected):
+        calls.append(operation)
+        assert workspace.branch == INTEGRATION_BRANCH
+        return {'repository': workspace.repository, 'branch': workspace.branch, 'path': 'LICENSE',
+                'head_sha': 'a' * 40, 'tree_sha': 'b' * 40, 'blob_sha': 'c' * 40,
+                'text': 'Original heading\nSecond line\n', 'url': 'https://github.com/' + workspace.repository}
+
+    monkeypatch.setattr(modular_github.PublicGitHubWorkspace, 'read', read)
+    chat = ModularChat(tmp_path, manager=None, live=object(), web_agent=True)
+    try:
+        _, response = chat.request('owner', '/api/mod/chat', {
+            'mode': 'AUTO', 'id': 'e' * 32, 'model': '',
+            'prompt': 'Prepare patch for file `LICENSE`\nReplace `Original heading` with `Proposed heading`',
+            'repository_context': {'repository': 'luciferprosun/AIOA-spArkHAT', 'branch': INTEGRATION_BRANCH},
+        })
+    finally:
+        chat.close()
+    assert calls == ['github_source']
+    assert response['state'] == 'PATCH_PROPOSED'
+    assert response['generation_state'] == 'NOT_REQUESTED'
+    assert '-Original heading\n+Proposed heading' in response['reply']
+    assert response['execution']['proposal']['authority'] == 'NONE'
+    assert response['execution']['proposal']['blob_sha'] == 'c' * 40

@@ -66,6 +66,17 @@ class WebAgentTurn:
         self.download_excerpt_sha256 = None
         self.summary_error = None
 
+    def operation_names(self):
+        if self.download:
+            return (DOWNLOAD_TOOL,)
+        if self.bound_document:
+            return ('web_fetch',)
+        if self.commander:
+            return tuple(self.commander.specs)
+        if self.documents is not None:
+            return tuple(self.documents.specs)
+        return tuple(_TOOLS)
+
     def _observe(self, request_id, cost, usage):
         self.generations.append({'generation_sha256': hashlib.sha256(request_id.encode()).hexdigest()
                                  if request_id else None, 'cost_usd': cost, 'usage': usage})
@@ -114,6 +125,164 @@ class WebAgentTurn:
                             + ('\nDOI ' + row['doi'] if 'doi' in row else '') for row in rows)
         return reply or 'Zenodo returned no matching records.', None, state
 
+    def run_github_reads(self, cancel, protected_values, progress, *, replacement=None):
+        deadline = time.monotonic() + 15
+        scope = self.commander.github
+        operations = tuple(self.commander.specs)
+        self.execution = {
+            'operation_id': self.commander.request_id, 'adapter': 'CommanderTurn.PublicGitHubWorkspace',
+            'scope': scope, 'invoked': True,
+            'plan_sha256': canonical_sha256({'scope': scope, 'operations': operations, 'replacement': replacement}),
+            'status': 'STARTED',
+        }
+
+        def protected(value):
+            return (any(secret and secret in value for secret in protected_values)
+                    or contains_sensitive_material(value))
+
+        answers = []
+        for operation in operations:
+            cancel.check(deadline)
+            progress('RUNNING_TOOL', operation)
+            try:
+                result = self.commander.dispatch(operation, {}, protected, cancel, deadline)
+            except ExactCallError as error:
+                cancel.check(deadline)
+                progress('TOOL_UNAVAILABLE', operation, error.code)
+                continue
+            data = result['observation']['metadata']['data']
+            url = data.get('file_url') or data.get('commit_url') or data['url']
+            if url not in self.sources:
+                self.sources.append(url)
+            if replacement:
+                from runtime.mission.modular_github import file_diff
+
+                before, after = replacement
+                source = data['text']
+                if (data.get('truncated') or data.get('redacted') or source.count(before) != 1
+                        or before == after or not before.isprintable() or after and not after.isprintable()):
+                    self.execution['proposal'] = {'state': 'HELD', 'reason': 'MOD_PATCH_EXACT_PREIMAGE_REQUIRED'}
+                    answer = 'Patch preparation requires a complete source file and one exact match.'
+                else:
+                    diff = file_diff(data['path'], source, source.replace(before, after, 1))
+                    if len(diff.encode()) > 8192 or protected(diff):
+                        raise ExactCallError('MOD_GITHUB_PR_FILES_DENIED')
+                    self.execution['proposal'] = {
+                        'state': 'PROPOSED', 'authority': 'NONE', 'repository': data['repository'],
+                        'branch': data['branch'], 'path': data['path'], 'head_sha': data['head_sha'],
+                        'tree_sha': data['tree_sha'], 'blob_sha': data['blob_sha'],
+                        'diff_sha256': hashlib.sha256(diff.encode()).hexdigest(),
+                    }
+                    answer = 'Patch prepared for review.\n\n' + diff
+            elif 'text' in data:
+                answer = data['path'] + (' · verified excerpt' if data.get('truncated') else '') + '\n' + data['text']
+            elif 'items' in data:
+                answer = '\n'.join(str(row.get('sha') or row.get('title') or row.get('name') or row.get('url') or row)
+                                   for row in data['items']) or 'GitHub returned no items.'
+            elif 'diff' in data:
+                answer = data['diff'] or 'GitHub returned no differences.'
+            else:
+                answer = data['repository'] + ' · ' + data['branch'] + '\n' + data['head_sha']
+            answers.append(answer)
+            progress('TOOL_RESULT', operation, result['receipt']['transport'])
+        state = ('GITHUB_OBSERVED' if len(answers) == len(operations) else
+                 'GITHUB_PARTIAL' if answers else 'GITHUB_UNAVAILABLE')
+        if 'proposal' in self.execution:
+            state = 'PATCH_' + self.execution['proposal']['state']
+        self.execution.update(status=state, evidence_origin='LIVE_GITHUB_PUBLIC_GET',
+                              result_sha256=canonical_sha256(self.commander.receipts),
+                              readback=self.commander.receipts)
+        return '\n\n'.join(answers) or 'The requested GitHub data was unavailable.', None, state
+
+    def _download_target(self, cancel, deadline, protected):
+        url, filename, _, _ = self.download
+        if self.zenodo_download:
+            record, selected_file, _ = self.zenodo_download
+            url, size = public_web.resolve_zenodo_pdf(record, selected_file, cancel, deadline, protected=protected)
+            return url, filename, size
+        return url, filename, None
+
+    def _retain_download(self, target, cancel, deadline, protected):
+        url, filename, size = target
+        _, _, operation, ports = self.download
+        sink, budget = ports()
+        receipt = public_web.download_public(
+            url, filename, operation, sink, budget, cancel, deadline,
+            allowed_urls={url}, protected=protected,
+            **({'expected_zenodo_size': size} if self.zenodo_download else {}))
+        self.download_receipt = receipt
+        self.sources.append(receipt.source_url)
+        return receipt, sink
+
+    def run_public_download(self, cancel, protected_values, progress):
+        scope, filename, operation_id, _ = self.download
+        deadline = time.monotonic() + 55
+        self.execution = {
+            'operation_id': operation_id, 'adapter': 'public_web.download_public', 'scope': scope,
+            'plan_sha256': canonical_sha256({'source': scope, 'name': filename, 'record': self.zenodo_download}),
+            'invoked': False, 'status': 'NOT_STARTED',
+        }
+
+        def protected(value, *, detect_common=True):
+            return (any(secret and secret in value for secret in protected_values)
+                    or detect_common and contains_sensitive_material(value))
+
+        try:
+            progress('RUNNING_TOOL', DOWNLOAD_TOOL)
+            target = self._download_target(cancel, deadline, protected)
+            cancel.check(deadline)
+            self.execution.update(invoked=True, status='STARTED')
+            receipt, _ = self._retain_download(target, cancel, deadline, protected)
+            cancel.check(deadline)
+        except ExactCallError as error:
+            if self.download_receipt is not None:
+                # The outer turn owns rollback of a receipt if cancellation wins.
+                raise
+            self.download_error = error.code
+            self.execution.update(status='FAILED', reason=error.code)
+            progress('TOOL_UNAVAILABLE', DOWNLOAD_TOOL, error.code)
+            return 'The selected public file is unavailable.', None, 'BROKER_DOWNLOAD_UNAVAILABLE'
+        state = 'BROKER_DOWNLOAD_VERIFIED'
+        self.execution.update(status=state, evidence_origin=receipt.origin,
+                              result_sha256=receipt.sha256, readback=asdict(receipt))
+        progress('TOOL_RESULT', DOWNLOAD_TOOL, receipt.origin)
+        return 'The verified public file is available in this session.', None, state
+
+    def analyze_verified_pdf(self, workspace, selection, operation_id, cancel, protected, progress):
+        from runtime.mission.modular_documents import TEXT_LIMIT, pdf_text, safe_text
+        from runtime.mission.modular_pdf import report_artifact
+
+        source_id, export = selection
+        deadline = time.monotonic() + 10
+        self.execution = {
+            'operation_id': operation_id, 'adapter': 'AgentDocuments.verified_download', 'scope': source_id,
+            'plan_sha256': canonical_sha256({'source_operation': source_id, 'export': export}),
+            'invoked': True, 'status': 'STARTED',
+        }
+        progress('RUNNING_TOOL', 'pdf_extract')
+        cancel.check(deadline)
+        receipt, raw = workspace.verified_download(source_id, protected)
+        if receipt.mime != 'application/pdf':
+            raise ExactCallError('MOD_PDF_INVALID')
+        extracted = pdf_text(raw, allow_excerpt=True).decode('utf-8')
+        excerpt = ''.join(char if char.isprintable() or char in '\n\r\t' else ' ' for char in extracted).strip()
+        if not safe_text(excerpt, TEXT_LIMIT, protected):
+            raise ExactCallError('MOD_DOCUMENT_UNSAFE_TEXT')
+        excerpt_sha256 = hashlib.sha256(excerpt.encode()).hexdigest()
+        report_body = ('# Verified PDF excerpt\n' + receipt.name + '\nSHA-256 ' + receipt.sha256
+                       + '\nUp to ' + str(TEXT_LIMIT) + ' bytes of locally extracted text.\n\n' + excerpt)
+        artifact = (report_artifact(report_body, 'stop', [{'url': receipt.source_url}], protected, cancel)
+                    if export else None)
+        cancel.check(deadline)
+        self.sources.append(receipt.source_url)
+        source_receipt_sha256 = canonical_sha256(asdict(receipt))
+        self.execution.update(status='PDF_EXCERPT_VERIFIED', evidence_origin='SESSION_BROKER_RECEIPT',
+                              result_sha256=excerpt_sha256,
+                              readback={'source_receipt_sha256': source_receipt_sha256,
+                                        'source_sha256': receipt.sha256, 'excerpt_bytes': len(excerpt.encode())})
+        progress('TOOL_RESULT', 'pdf_extract', 'SESSION_BROKER_RECEIPT')
+        return report_body, 'PDF_EXCERPT_VERIFIED', artifact
+
     def run(self, provider, request, cancel, protected_values, progress, *, step=None, generation_guard=None,
             serial_tools=False, route_sha256=None):
         deadline = min(time.monotonic() + 55, step.deadline) if step else time.monotonic() + 55
@@ -155,19 +324,15 @@ class WebAgentTurn:
             }}]
             limit = 1
         if self.download:
-            download_url, filename, operation_id, download_ports = self.download
-            expected_size = None
-            if self.zenodo_download:
-                record, selected_file, _ = self.zenodo_download
-                try:
-                    download_url, expected_size = public_web.resolve_zenodo_pdf(
-                        record, selected_file, cancel, deadline, protected=protected)
-                except ExactCallError as error:
-                    cancel.check(deadline)
-                    self.download_error = error.code
-                    self.sources.append(record)
-                    progress('TOOL_UNAVAILABLE', DOWNLOAD_TOOL, error.code)
-                    return 'The selected public PDF is unavailable.', 'stop', 'BROKER_DOWNLOAD_UNAVAILABLE'
+            try:
+                download_target = self._download_target(cancel, deadline, protected)
+            except ExactCallError as error:
+                cancel.check(deadline)
+                self.download_error = error.code
+                self.sources.append(self.download[0])
+                progress('TOOL_UNAVAILABLE', DOWNLOAD_TOOL, error.code)
+                return 'The selected public PDF is unavailable.', 'stop', 'BROKER_DOWNLOAD_UNAVAILABLE'
+            download_url, filename, _ = download_target
             definitions = [{'type': 'function', 'function': {
                 'name': DOWNLOAD_TOOL, 'description': 'Retain the exact owner-scoped public HTTPS file.',
                 'parameters': {'type': 'object', 'properties': {
@@ -245,14 +410,8 @@ class WebAgentTurn:
                 if self.download:
                     if name != DOWNLOAD_TOOL or fields != {'url': download_url, 'filename': filename}:
                         raise ExactCallError('DOWNLOAD_SCOPE')
-                    sink, budget = download_ports()
-                    receipt = public_web.download_public(
-                        download_url, filename, operation_id, sink, budget, cancel, deadline,
-                        allowed_urls={download_url}, protected=protected,
-                        **({'expected_zenodo_size': expected_size} if self.zenodo_download else {}))
-                    self.download_receipt = receipt
+                    receipt, sink = self._retain_download(download_target, cancel, deadline, protected)
                     result = {'receipt': asdict(receipt)}
-                    self.sources.append(receipt.source_url)
                     progress('TOOL_RESULT', name, receipt.origin)
                     if self.zenodo_download and self.zenodo_download[2]:
                         from runtime.browser_agent.sparkhat_browser.download_sink import DownloadRejected
