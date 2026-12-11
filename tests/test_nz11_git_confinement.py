@@ -17,7 +17,7 @@ from runtime.mission.git_publish import (
     _bounded_git,
     _git_target_identity,
 )
-from runtime.mission.git_recipe import git_object
+from runtime.mission.git_objects import git_object
 from runtime.providers.exact import CancellationToken
 
 

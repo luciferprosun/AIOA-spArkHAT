@@ -44,7 +44,8 @@ from runtime.mission.git_publish import (
     PdfArtifactBlob,
     PdfArtifactPlan,
 )
-from runtime.mission.git_recipe import git_object, require, sha256
+from runtime.mission.git_objects import git_object
+from runtime.mission.git_recipe import require, sha256
 
 #: The Contents-API binary plan is a rejected publication route. On this
 #: line the class does not exist (the R12 Contents-API plan was dropped);

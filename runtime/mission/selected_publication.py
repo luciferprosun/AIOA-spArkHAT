@@ -1,7 +1,8 @@
 """Host-selected publication scope for the enrolled public AIOA repository."""
 import re
 
-from runtime.mission.git_recipe import git_object, require
+from runtime.mission.git_objects import git_object
+from runtime.mission.git_recipe import require
 from runtime.mission.patchset import _protected_change, normalize_patch_relative_path
 
 

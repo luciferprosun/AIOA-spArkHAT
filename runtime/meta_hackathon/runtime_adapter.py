@@ -88,7 +88,7 @@ SOURCE_FILES += ('LICENSE', 'runtime/meta_hackathon/agent_operations.py',
         'runtime/mission/sandbox_linux.py', 'runtime/mission/sandbox_worker.py',
         'runtime/mission/sandbox_contracts.py', 'runtime/mission/native/worker_gate.c',
         'runtime/mission/native/bootstrap.c', 'runtime/mission/git_publish.py',
-        'runtime/mission/git_publish_worker.py', 'runtime/mission/git_recipe.py',
+        'runtime/mission/git_publish_worker.py', 'runtime/mission/git_objects.py', 'runtime/mission/git_recipe.py',
         'runtime/mission/git_worker.py', 'runtime/mission/install_plan.py')
 SOURCE_FILES += ('runtime/mcp_bridge/adapter.py','runtime/mcp_bridge/policy.py',
         'runtime/mcp_bridge/read_ops.py','runtime/mcp_bridge/contracts.py','runtime/mcp_bridge/task_bus.py',

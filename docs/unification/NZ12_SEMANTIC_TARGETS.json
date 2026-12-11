@@ -11826,604 +11826,604 @@
     },
     "runtime/mission/git_publish.py": {
       "path": "runtime/mission/git_publish.py",
-      "git_blob": "a2c1d2720935124d6c63f31ef57dd8e33de9dc80",
-      "sha256": "886b929de94c7fa2c91d8457989418464a78d63ce89e9cad87907abdfe8ed0b9",
+      "git_blob": "7fd916e2ad6e813e3a89562a05dcad49428cdf1e",
+      "sha256": "50a033296eb634c18a47bc6ab242606bbccd9bce500cdfdec306da897fd2f81e",
       "definitions": [
         {
           "name": "LocalGitPlan",
-          "line": 44
+          "line": 45
         },
         {
           "name": "_tree_hashes",
-          "line": 214
+          "line": 215
         },
         {
           "name": "GitTreeSnapshot",
-          "line": 250
+          "line": 251
         },
         {
           "name": "PdfArtifactBlob",
-          "line": 395
+          "line": 396
         },
         {
           "name": "SparkReportBlob",
-          "line": 421
+          "line": 422
         },
         {
           "name": "RemoteGitPlan",
-          "line": 440
+          "line": 441
         },
         {
           "name": "SelectedGitPlan",
-          "line": 774
+          "line": 775
         },
         {
           "name": "ArtifactGitPlan",
-          "line": 837
+          "line": 838
         },
         {
           "name": "PdfArtifactPlan",
-          "line": 914
+          "line": 915
         },
         {
           "name": "RemotePublishBoundary",
-          "line": 982
+          "line": 983
         },
         {
           "name": "verify_retained_github_result",
-          "line": 1009
+          "line": 1010
         },
         {
           "name": "_save_github_record",
-          "line": 1051
+          "line": 1052
         },
         {
           "name": "CoreRemoteGitRoute",
-          "line": 1083
+          "line": 1084
         },
         {
           "name": "VerifiedPatchSet",
-          "line": 2555
+          "line": 2556
         },
         {
           "name": "_bounded_git",
-          "line": 2739
+          "line": 2740
         },
         {
           "name": "GitSourceSnapshot",
-          "line": 2797
+          "line": 2798
         },
         {
           "name": "_git_target_identity_fd",
-          "line": 3099
+          "line": 3100
         },
         {
           "name": "_git_target_identity",
-          "line": 3164
+          "line": 3165
         },
         {
           "name": "local_patch_target_fingerprint",
-          "line": 3186
+          "line": 3187
         },
         {
           "name": "LocalPatchGitPlan",
-          "line": 3195
+          "line": 3196
         },
         {
           "name": "__post_init__",
-          "line": 49
+          "line": 50
         },
         {
           "name": "branch",
-          "line": 77
+          "line": 78
         },
         {
           "name": "message",
-          "line": 81
+          "line": 82
         },
         {
           "name": "tree_sha",
-          "line": 87
+          "line": 88
         },
         {
           "name": "commit_sha",
-          "line": 100
+          "line": 101
         },
         {
           "name": "diff_bytes",
-          "line": 113
+          "line": 114
         },
         {
           "name": "manifest",
-          "line": 138
+          "line": 139
         },
         {
           "name": "plan_bytes",
-          "line": 143
+          "line": 144
         },
         {
           "name": "digest",
-          "line": 161
+          "line": 162
         },
         {
           "name": "preview",
-          "line": 164
+          "line": 165
         },
         {
           "name": "result_bytes",
-          "line": 179
+          "line": 180
         },
         {
           "name": "recipe_spec",
-          "line": 195
+          "line": 196
         },
         {
           "name": "__post_init__",
-          "line": 256
+          "line": 257
         },
         {
           "name": "from_github",
-          "line": 301
+          "line": 302
         },
         {
           "name": "add_files",
-          "line": 325
+          "line": 326
         },
         {
           "name": "_with_postimages",
-          "line": 336
+          "line": 337
         },
         {
           "name": "from_regular_blobs",
-          "line": 357
+          "line": 358
         },
         {
           "name": "__post_init__",
-          "line": 407
+          "line": 408
         },
         {
           "name": "metadata",
-          "line": 414
+          "line": 415
         },
         {
           "name": "__post_init__",
-          "line": 427
+          "line": 428
         },
         {
           "name": "metadata",
-          "line": 433
+          "line": 434
         },
         {
           "name": "_require_metadata",
-          "line": 463
+          "line": 464
         },
         {
           "name": "__post_init__",
-          "line": 498
+          "line": 499
         },
         {
           "name": "from_model",
-          "line": 560
+          "line": 561
         },
         {
           "name": "require_public_content",
-          "line": 588
+          "line": 589
         },
         {
           "name": "branch",
-          "line": 600
+          "line": 601
         },
         {
           "name": "repository",
-          "line": 605
+          "line": 606
         },
         {
           "name": "repository_id",
-          "line": 609
+          "line": 610
         },
         {
           "name": "tree_for",
-          "line": 612
+          "line": 613
         },
         {
           "name": "_all_files",
-          "line": 615
+          "line": 616
         },
         {
           "name": "tree_updates",
-          "line": 618
+          "line": 619
         },
         {
           "name": "steps",
-          "line": 626
+          "line": 627
         },
         {
           "name": "message",
-          "line": 642
+          "line": 643
         },
         {
           "name": "commit_payload",
-          "line": 645
+          "line": 646
         },
         {
           "name": "commit_sha_for_tree",
-          "line": 667
+          "line": 668
         },
         {
           "name": "manifest",
-          "line": 688
+          "line": 689
         },
         {
           "name": "diff_bytes",
-          "line": 699
+          "line": 700
         },
         {
           "name": "payload",
-          "line": 722
+          "line": 723
         },
         {
           "name": "digest",
-          "line": 760
+          "line": 761
         },
         {
           "name": "preview",
-          "line": 763
+          "line": 764
         },
         {
           "name": "__post_init__",
-          "line": 784
+          "line": 785
         },
         {
           "name": "branch",
-          "line": 807
+          "line": 808
         },
         {
           "name": "tree_for",
-          "line": 810
+          "line": 811
         },
         {
           "name": "diff_bytes",
-          "line": 824
+          "line": 825
         },
         {
           "name": "payload",
-          "line": 827
+          "line": 828
         },
         {
           "name": "__post_init__",
-          "line": 852
+          "line": 853
         },
         {
           "name": "branch",
-          "line": 875
+          "line": 876
         },
         {
           "name": "tree_for",
-          "line": 878
+          "line": 879
         },
         {
           "name": "tree_updates",
-          "line": 895
+          "line": 896
         },
         {
           "name": "diff_bytes",
-          "line": 900
+          "line": 901
         },
         {
           "name": "payload",
-          "line": 903
+          "line": 904
         },
         {
           "name": "__post_init__",
-          "line": 944
+          "line": 945
         },
         {
           "name": "branch",
-          "line": 954
+          "line": 955
         },
         {
           "name": "tree_for",
-          "line": 957
+          "line": 958
         },
         {
           "name": "_all_files",
-          "line": 962
+          "line": 963
         },
         {
           "name": "tree_updates",
-          "line": 965
+          "line": 966
         },
         {
           "name": "diff_bytes",
-          "line": 969
+          "line": 970
         },
         {
           "name": "payload",
-          "line": 973
+          "line": 974
         },
         {
           "name": "dispatch",
-          "line": 989
+          "line": 990
         },
         {
           "name": "classify_observation",
-          "line": 993
+          "line": 994
         },
         {
           "name": "_require_native_binding",
-          "line": 1090
+          "line": 1091
         },
         {
           "name": "_run",
-          "line": 1112
+          "line": 1113
         },
         {
           "name": "prepare_patchset",
-          "line": 1145
+          "line": 1146
         },
         {
           "name": "for_local_patch",
-          "line": 1192
+          "line": 1193
         },
         {
           "name": "_local_proofs",
-          "line": 1424
+          "line": 1425
         },
         {
           "name": "_local_history",
-          "line": 1538
+          "line": 1539
         },
         {
           "name": "_historical_local_check",
-          "line": 1580
+          "line": 1581
         },
         {
           "name": "_prospective_local",
-          "line": 1587
+          "line": 1588
         },
         {
           "name": "_local_check",
-          "line": 1593
+          "line": 1594
         },
         {
           "name": "approve_local_patch",
-          "line": 1611
+          "line": 1612
         },
         {
           "name": "_local_warrant",
-          "line": 1662
+          "line": 1663
         },
         {
           "name": "_dispatch_local_patch",
-          "line": 1683
+          "line": 1684
         },
         {
           "name": "_complete_local_patch",
-          "line": 1785
+          "line": 1786
         },
         {
           "name": "__init__",
-          "line": 1915
+          "line": 1916
         },
         {
           "name": "_require_native_local_plan",
-          "line": 1966
+          "line": 1967
         },
         {
           "name": "_require_native_local_source",
-          "line": 1973
+          "line": 1974
         },
         {
           "name": "_local_patch_dependency_root",
-          "line": 1978
+          "line": 1979
         },
         {
           "name": "dependency_root",
-          "line": 1994
+          "line": 1995
         },
         {
           "name": "_local_patch_operation",
-          "line": 2032
+          "line": 2033
         },
         {
           "name": "_native_physical_ref_binding",
-          "line": 2071
+          "line": 2072
         },
         {
           "name": "operation",
-          "line": 2110
+          "line": 2111
         },
         {
           "name": "validate",
-          "line": 2144
+          "line": 2145
         },
         {
           "name": "_save",
-          "line": 2187
+          "line": 2188
         },
         {
           "name": "begin_step",
-          "line": 2196
+          "line": 2197
         },
         {
           "name": "bind_api",
-          "line": 2255
+          "line": 2256
         },
         {
           "name": "record_credential_scope",
-          "line": 2274
+          "line": 2275
         },
         {
           "name": "result",
-          "line": 2299
+          "line": 2300
         },
         {
           "name": "complete",
-          "line": 2318
+          "line": 2319
         },
         {
           "name": "_complete_remote",
-          "line": 2323
+          "line": 2324
         },
         {
           "name": "dispatch",
-          "line": 2479
+          "line": 2480
         },
         {
           "name": "reconcile",
-          "line": 2501
+          "line": 2502
         },
         {
           "name": "__post_init__",
-          "line": 2567
+          "line": 2568
         },
         {
           "name": "authority",
-          "line": 2655
+          "line": 2656
         },
         {
           "name": "digest",
-          "line": 2659
+          "line": 2660
         },
         {
           "name": "preview",
-          "line": 2673
+          "line": 2674
         },
         {
           "name": "create_only_plan",
-          "line": 2689
+          "line": 2690
         },
         {
           "name": "__post_init__",
-          "line": 2809
+          "line": 2810
         },
         {
           "name": "digest",
-          "line": 2869
+          "line": 2870
         },
         {
           "name": "capture",
-          "line": 2886
+          "line": 2887
         },
         {
           "name": "verify",
-          "line": 2977
+          "line": 2978
         },
         {
           "name": "capture_publication",
-          "line": 2994
+          "line": 2995
         },
         {
           "name": "export_tree_sha256",
-          "line": 3066
+          "line": 3067
         },
         {
           "name": "verify_export",
-          "line": 3071
+          "line": 3072
         },
         {
           "name": "export",
-          "line": 3080
+          "line": 3081
         },
         {
           "name": "__post_init__",
-          "line": 3205
+          "line": 3206
         },
         {
           "name": "files",
-          "line": 3240
+          "line": 3241
         },
         {
           "name": "operation_id",
-          "line": 3250
+          "line": 3251
         },
         {
           "name": "ref",
-          "line": 3254
+          "line": 3255
         },
         {
           "name": "target_fingerprint",
-          "line": 3258
+          "line": 3259
         },
         {
           "name": "tree_objects",
-          "line": 3263
+          "line": 3264
         },
         {
           "name": "tree_sha",
-          "line": 3296
+          "line": 3297
         },
         {
           "name": "commit_data",
-          "line": 3300
+          "line": 3301
         },
         {
           "name": "commit_sha",
-          "line": 3321
+          "line": 3322
         },
         {
           "name": "objects",
-          "line": 3325
+          "line": 3326
         },
         {
           "name": "digest",
-          "line": 3333
+          "line": 3334
         },
         {
           "name": "load",
-          "line": 1273
+          "line": 1274
         },
         {
           "name": "proofs",
-          "line": 1404
+          "line": 1405
         },
         {
           "name": "mark",
-          "line": 1714
+          "line": 1715
         },
         {
           "name": "save",
-          "line": 1847
+          "line": 1848
         },
         {
           "name": "start",
-          "line": 2218
+          "line": 2219
         },
         {
           "name": "save",
-          "line": 2279
+          "line": 2280
         },
         {
           "name": "save",
-          "line": 2405
+          "line": 2406
         },
         {
           "name": "binding_check",
-          "line": 2760
+          "line": 2761
         },
         {
           "name": "git",
-          "line": 2908
+          "line": 2909
         },
         {
           "name": "current",
-          "line": 2918
+          "line": 2919
         },
         {
           "name": "read",
-          "line": 3008
+          "line": 3009
         },
         {
           "name": "lookup",
-          "line": 3036
+          "line": 3037
         },
         {
           "name": "pure",
-          "line": 1127
+          "line": 1128
         },
         {
           "name": "approve",
-          "line": 1634
+          "line": 1635
         }
       ],
       "symbolic_callees": [
@@ -12782,7 +12782,7 @@
         "zip"
       ],
       "call_site_count": 1366,
-      "call_sites_sha256": "ce2cf51fbe41d1bda699429427bdde80b150c774ea12f9922e306a7be7d4ab22"
+      "call_sites_sha256": "07c40dd0852707a3a79fcab8decba7938fd2ed53294af2d4c09370cfa7641606"
     },
     "runtime/core_admission.py": {
       "path": "runtime/core_admission.py",
@@ -17198,8 +17198,8 @@
     },
     "runtime/meta_hackathon/runtime_adapter.py": {
       "path": "runtime/meta_hackathon/runtime_adapter.py",
-      "git_blob": "1b4eef18c2025fe4dedc5062c5d4e6df6ee4e3e7",
-      "sha256": "643a62622cb0bb7e0b91320c9ce9a9e677743285255c4349f3469ad07598cbc6",
+      "git_blob": "4e765a9042b71836f2f5ea68822848f329393739",
+      "sha256": "f2afc2fd045458f43cfd912587fb6735d44f13ad25155f4686373c6841501386",
       "definitions": [
         {
           "name": "__getattr__",
@@ -18573,8 +18573,8 @@
     },
     "runtime/mcp_bridge/native_read.py": {
       "path": "runtime/mcp_bridge/native_read.py",
-      "git_blob": "c9805101a3b6519a9e331394c9c9a83292eaa722",
-      "sha256": "8ecb7c3d327479c4e0909001c1c42857f4c32e9a5125c7feb1ce4e85dfef00cb",
+      "git_blob": "b3fc099ed7aed38b58ade1872b02c4b970c702a4",
+      "sha256": "e29090c6e611232847085b7adbdc05df69a8381606358644097724b3cd3b9e88",
       "definitions": [
         {
           "name": "_require",

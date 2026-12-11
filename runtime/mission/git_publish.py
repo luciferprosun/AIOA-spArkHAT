@@ -19,7 +19,8 @@ from runtime.mission.github_qualification import (
     require_qualified_plan,
     require_qualified_selected_plan,
 )
-from runtime.mission.git_recipe import IDENT, canonical, git_object, require, sha256
+from runtime.mission.git_objects import git_object
+from runtime.mission.git_recipe import IDENT, canonical, require, sha256
 from runtime.mission.warrant import WarrantError
 from runtime.mission.warrant import require as core_require
 

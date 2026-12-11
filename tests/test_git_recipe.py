@@ -1,5 +1,6 @@
 """Inert U09 plans; Git executes only in separately reviewed U06 fixtures."""
 from dataclasses import FrozenInstanceError, replace
+import hashlib
 import json
 import unittest
 from runtime.mission.git_recipe import SyntheticGitPlan, SyntheticGitSeed
@@ -36,6 +37,17 @@ class SyntheticGitRecipeTests(unittest.TestCase):
         self.assertNotEqual(plan.digest, changed_branch.digest)
         self.assertEqual(40, len(plan.base_head))
         self.assertEqual(40, len(plan.commit_head))
+
+    def test_v1_object_and_review_vectors_are_preserved(self):
+        plan = self.plan()
+        self.assertEqual('f0ab1666bc8fd02a9840ff26bbc71424cfc7436d', plan.base_head)
+        self.assertEqual('de275213ff95d090b2097073c6ef5c40706bdbe0', plan.commit_head)
+        self.assertEqual('9dfa06307efc81b74a5ec96e4b37e2bb49c05681', plan.commit_tree)
+        self.assertEqual('5461668d5421d818d73e2b58183414683d4b51b68f7feed5faeac5663850dd16', plan.digest)
+        self.assertEqual('sha256:3d148acfe4f0bcfb26b401e042508861d0fb28434fb214a7f49f9d66baede4bc',
+                         plan.target_fingerprint)
+        self.assertEqual('74a25a8cb886f0b514683d0a69e5e2e5df7495a00e7ad68a652714bd0114825d',
+                         hashlib.sha256(plan.result_bytes()).hexdigest())
 
     def test_only_fresh_synthetic_repository_and_branch_are_allowed(self):
         for repo in ('luciferprosun/AIOA-spArkHAT', '/tmp/repo', 'synthetic:../x', 'synthetic:a/b', True):

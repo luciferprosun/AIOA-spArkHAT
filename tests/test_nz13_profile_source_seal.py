@@ -94,6 +94,7 @@ PRE_G08_SOURCE_FILES = {
     'runtime/mission/native/bootstrap.c',
     'runtime/mission/git_publish.py',
     'runtime/mission/git_publish_worker.py',
+    'runtime/mission/git_objects.py',
     'runtime/mission/git_recipe.py',
     'runtime/mission/git_worker.py',
     'runtime/mission/install_plan.py',

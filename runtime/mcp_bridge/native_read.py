@@ -380,13 +380,13 @@ def validate_context_data(operation, data):
         and file['truncated'] == (len(raw) < file['bytes']) and '\0' not in file['excerpt']
         and not contains_sensitive_material(file['excerpt']), code)
     if not file['truncated']:
-        from runtime.mission.git_recipe import git_object
+        from runtime.mission.git_objects import git_object
         _require(hashlib.sha256(raw).hexdigest() == file['sha256']
             and git_object('blob', raw) == file['git_blob_sha'], code)
 
 
 def _verified_tree(get, oid):
-    from runtime.mission.git_recipe import git_object
+    from runtime.mission.git_objects import git_object
     tree = get('/git/trees/'+oid);entries = tree.get('tree')
     _require(tree.get('sha') == oid and tree.get('truncated') is False
         and type(entries) is list and len(entries) <= 256, 'GITHUB_CONTEXT_TREE_INVALID')
@@ -406,7 +406,7 @@ def _verified_tree(get, oid):
 
 
 def _verified_text_blob(get, blob_sha, *, minimum=1, maximum=32768):
-    from runtime.mission.git_recipe import git_object
+    from runtime.mission.git_objects import git_object
     blob = get('/git/blobs/'+blob_sha)
     _require(blob.get('sha') == blob_sha and blob.get('encoding') == 'base64' and type(blob.get('content')) is str
         and type(blob.get('size')) is int and minimum <= blob['size'] <= maximum, 'GITHUB_CONTEXT_BLOB_INVALID')

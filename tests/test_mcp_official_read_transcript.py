@@ -17,7 +17,7 @@ from runtime.mcp_bridge.native_read import (
     validate_context_data,
 )
 from runtime.mobile_gateway.wire import RESPONSE_LIMIT, canonical, digest, strict_json
-from runtime.mission.git_recipe import git_object
+from runtime.mission.git_objects import git_object
 
 PROTOCOL = '2025-06-18'
 PINNED_HEAD = '8bd2fe14033f1b49609092a353cd7e6fd6b8d3ef'

@@ -25,7 +25,7 @@ from runtime.memory_patch.persistence.ports import LocalCoreRecordFactory, Local
 from runtime.mission import _guardian_sandbox
 from runtime.mission.completion import TaskCompletionBinding
 from runtime.mission.git_publish import GitSourceSnapshot, GitTreeSnapshot
-from runtime.mission.git_recipe import git_object
+from runtime.mission.git_objects import git_object
 from runtime.mission.governor import ReservationRequest
 from runtime.mission.job_contracts import JobEnvelope, OFFLINE_HOST_MODEL
 from runtime.mission.project_recipe import PythonFunctionCase, PythonRepositoryRecipe

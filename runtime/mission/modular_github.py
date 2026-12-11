@@ -11,6 +11,7 @@ from providers.exact import ExactCallError
 from runtime.mcp_bridge import github_ci, github_remote, native_read
 from runtime.mcp_bridge.github_collaboration import CollaborationRead, GitHubCollaborationReader
 from runtime.memory_patch.contracts.serialization import canonical_sha256
+from runtime.mission.git_objects import git_object
 from runtime.mission.git_publish import DEMO_REPOSITORY, DEMO_REPOSITORY_ID
 from runtime.mission.modular_intent import INTEGRATION_BRANCH
 from runtime.mobile_gateway.wire import RESPONSE_LIMIT, strict_json
@@ -206,7 +207,7 @@ class PublicGitHubWorkspace:
                 and type(blob.get('size')) is int and 0 <= blob['size'] <= (16384 if excerpt else 4096),
                 'MOD_GITHUB_FILE_LIMIT')
         raw = base64.b64decode(blob['content'].replace('\n', ''), validate=True)
-        require(len(raw) == blob['size'] and hashlib.sha1(f'blob {len(raw)}\0'.encode() + raw).hexdigest() == tree)
+        require(len(raw) == blob['size'] and git_object('blob', raw) == tree)
         text = raw.decode('utf-8')
         require('\0' not in text and '\r' not in text, 'MOD_GITHUB_FILE_TYPE_DENIED')
         result = {'path': self.path, 'blob_sha': tree, 'sha256': hashlib.sha256(raw).hexdigest(), 'text': text}

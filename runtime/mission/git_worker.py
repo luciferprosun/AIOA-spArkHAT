@@ -12,7 +12,7 @@ import tempfile
 if __name__ == '__main__':
     sys.path.insert(0, '/inputs')
     from contract import (SyntheticGitPlan, BASE_BRANCH, BASE_MESSAGE, COMMIT_MESSAGE,
-                          GIT_BINARY, GIT_SHA256, require, canonical, sha256, objects)
+                          GIT_BINARY, GIT_SHA256, require, canonical, sha256)
 
 
 def environment():
@@ -127,7 +127,7 @@ def main():
     # committed boundary: ACK loss or interruption never grants another commit.
     inspect_tree(root); regular(source)
     require(source.read_bytes() == after and git('rev-parse', 'HEAD') == (plan.commit_head + '\n').encode() and
-            git('rev-parse', 'HEAD^{tree}') == (objects(after, COMMIT_MESSAGE, plan.base_head)['tree'] + '\n').encode(),
+            git('rev-parse', 'HEAD^{tree}') == (plan.commit_tree + '\n').encode(),
             'GIT_COMMIT_READBACK_DENIED')
     require(git('status', '--porcelain=v1', '-z', '--untracked-files=all') == b'' and
             git('branch', '--show-current') == (plan.branch + '\n').encode(), 'GIT_COMMIT_READBACK_DENIED')

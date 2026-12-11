@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from providers.exact import ExactCallError
 from runtime.mcp_bridge.github_app_read import GitHubAppReadProvider, READ_PERMISSIONS
+from runtime.mission import git_recipe, modular_github
 from runtime.mission.modular_chat import CONNECTIONS
 from runtime.mission.question import QuestionMission
 
@@ -208,6 +209,37 @@ def test_public_repository_uses_enrolled_transport_and_pins_visibility(runtime):
     upstream.responses[ROOT][1].update(private=True, visibility='private')
     with pytest.raises(ExactCallError, match='GITHUB_INSTALLATION_BINDING'):
         approve(question, owner, proposal)
+
+
+def test_account_data_is_isolated_from_synthetic_git_and_receipt_uses_sha256(runtime, monkeypatch):
+    question, upstream, owner, _ = runtime
+    raw_source = b'value=23\n'  # Valid fixture syntax, but supplied by an enrolled repository.
+    blob = upstream.set_source(raw_source)
+    wire_inputs = []
+    wire_object = modular_github.git_object
+
+    def record_wire_object(kind, raw):
+        wire_inputs.append((kind, raw))
+        return wire_object(kind, raw)
+
+    def reject_fixture_object(*args):
+        pytest.fail('An account operation entered the synthetic Git fixture')
+
+    monkeypatch.setattr(modular_github, 'git_object', record_wire_object)
+    monkeypatch.setattr(git_recipe, '_fixture_object_id', reject_fixture_object)
+
+    for result in (enroll(question, owner),
+                   approve(question, owner, prepare(question, owner, prompt())['connect_proposal'])):
+        assert not wire_inputs
+        assert result['receipt']['data_sha256'] == hashlib.sha256(
+            json.dumps(result['data'], sort_keys=True).encode()).hexdigest()
+
+    result = approve(question, owner, prepare(question, owner, prompt(PATH))['connect_proposal'])
+    assert wire_inputs == [('blob', raw_source)]
+    assert result['data']['blob_sha'] == blob
+    assert result['receipt']['provenance']['sha256'] == hashlib.sha256(raw_source).hexdigest()
+    assert result['receipt']['data_sha256'] == hashlib.sha256(
+        json.dumps(result['data'], sort_keys=True).encode()).hexdigest()
 
 
 def test_denied_scope_and_disconnect_revoke_pending_proposal(runtime):

@@ -26,21 +26,21 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def git_object(kind, data):
-    # SHA1 is Git object identity only; canonical plan/profile authority uses SHA256.
+def _fixture_object_id(kind, data):
+    # The v1 offline worker initializes a SHA-1 repository. Plan binding uses SHA-256.
     header = kind.encode('ascii') + b' ' + str(len(data)).encode('ascii') + b'\0'
     return hashlib.sha1(header + data, usedforsecurity=False).hexdigest()
 
 
-def objects(content, message, parent=None):
-    blob = git_object('blob', content)
-    source_tree = git_object('tree', b'100644 app.py\0' + bytes.fromhex(blob))
-    tree = git_object('tree', b'40000 src\0' + bytes.fromhex(source_tree))
-    commit = b'tree ' + tree.encode() + b'\n'
-    if parent is not None:
-        commit += b'parent ' + parent.encode() + b'\n'
-    commit += b'author ' + IDENT + b'\ncommitter ' + IDENT + b'\n\n' + message
-    return {'blob': blob, 'tree': tree, 'commit': git_object('commit', commit)}
+def _fixture_blob(content):
+    validate_content(content)
+    return _fixture_object_id('blob', content)
+
+
+def _fixture_tree(content):
+    blob = _fixture_blob(content)
+    source_tree = _fixture_object_id('tree', b'100644 app.py\0' + bytes.fromhex(blob))
+    return _fixture_object_id('tree', b'40000 src\0' + bytes.fromhex(source_tree))
 
 
 def validate_ref(value):
@@ -84,11 +84,19 @@ class SyntheticGitPlan:
 
     @property
     def base_head(self):
-        return objects(self.base, BASE_MESSAGE)['commit']
+        commit = (b'tree ' + _fixture_tree(self.base).encode() + b'\n'
+                  + b'author ' + IDENT + b'\ncommitter ' + IDENT + b'\n\n' + BASE_MESSAGE)
+        return _fixture_object_id('commit', commit)
+
+    @property
+    def commit_tree(self):
+        return _fixture_tree(self.replacement)
 
     @property
     def commit_head(self):
-        return objects(self.replacement, COMMIT_MESSAGE, self.base_head)['commit']
+        commit = (b'tree ' + self.commit_tree.encode() + b'\nparent ' + self.base_head.encode() + b'\n'
+                  + b'author ' + IDENT + b'\ncommitter ' + IDENT + b'\n\n' + COMMIT_MESSAGE)
+        return _fixture_object_id('commit', commit)
 
     def plan_bytes(self):
         return canonical({'schema': 'aioa.synthetic-git-plan.v1', 'repo_ref': self.repo_ref,
@@ -107,7 +115,7 @@ class SyntheticGitPlan:
             'branch': BASE_BRANCH, 'head': self.base_head, 'source_sha256': sha256(self.base)}))
 
     def diff_bytes(self):
-        old, new = objects(self.base, BASE_MESSAGE)['blob'], objects(self.replacement, COMMIT_MESSAGE)['blob']
+        old, new = _fixture_blob(self.base), _fixture_blob(self.replacement)
         return (b'diff --git a/src/app.py b/src/app.py\nindex ' + old.encode() + b'..' + new.encode() +
                 b' 100644\n--- a/src/app.py\n+++ b/src/app.py\n@@ -1 +1 @@\n-' + self.base + b'+' + self.replacement)
 
@@ -126,7 +134,7 @@ class SyntheticGitPlan:
     def result_bytes(self):
         return canonical({'schema': 'aioa.synthetic-git-result.v1', 'repo_ref': self.repo_ref,
                 'revision': 2, 'plan_digest': self.digest, 'base_head': self.base_head, 'head': self.commit_head,
-                'tree': objects(self.replacement, COMMIT_MESSAGE, self.base_head)['tree'], 'branch': self.branch,
+                'tree': self.commit_tree, 'branch': self.branch,
                 'status': 'CLEAN', 'branches': sorted((BASE_BRANCH, self.branch)),
                 'log': [self.commit_head, self.base_head], 'diff_sha256': sha256(self.diff_bytes()),
                 'source_sha256': sha256(self.replacement)})

@@ -9,7 +9,7 @@ from providers.exact import CancellationToken
 from runtime.core_admission import Capability
 from runtime.mission import github_model_tools as tools
 from runtime.mission.git_publish import AIOA_REPOSITORY_ID, GitTreeSnapshot
-from runtime.mission.git_recipe import git_object
+from runtime.mission.git_objects import git_object
 from runtime.service_guard.service import CoreServiceGuard
 from runtime.service_guard.contracts import ServicePolicy
 from test_guardian_protected_store import SCOPE, new_core

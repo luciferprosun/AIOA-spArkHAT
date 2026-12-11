@@ -13,7 +13,7 @@ from runtime.mission.agent_task_loop import (
     run_fetch_pdf_publish_task,
 )
 from runtime.mission.git_publish import GitTreeSnapshot
-from runtime.mission.git_recipe import git_object
+from runtime.mission.git_objects import git_object
 
 
 def _base_snapshot():
