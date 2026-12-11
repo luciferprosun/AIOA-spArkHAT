@@ -115,7 +115,7 @@ def test_real_projection_distinguishes_app_and_this_turn(core, monkeypatch):
     assert hello['task_execution_state'] == 'NO_EXTERNAL_TASK'
     system = provider.requests[0].messages[0].content
     assert 'public_https READY' in system and 'native_chrome HELD' in system
-    assert 'Admitted operations this turn: none' in system
+    assert 'Admitted operations this invocation: none' in system
 
 
 def test_read_without_tools_keeps_bound_url_and_ignores_stale_diagnostics(core, monkeypatch):

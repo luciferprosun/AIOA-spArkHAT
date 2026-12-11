@@ -61,6 +61,16 @@ def test_nosana_selector_keeps_history_and_tool_roles_local(tmp_path):
         chat.close()
 
 
+def test_prior_permit_does_not_expand_the_reviewed_input_bound(tmp_path):
+    adapter = ModularNosana(tmp_path)
+    with patch.object(adapter, '_gate'), patch('providers.modular_nosana.read_key') as credential:
+        row, state = adapter.catalog()
+        assert row is None and state['reason'] == 'NOSANA_AGENT_CONTEXT_UNQUALIFIED'
+        with pytest.raises(ExactCallError, match=state['reason']):
+            adapter.generate(PROMPT, CancellationToken())
+        credential.assert_not_called()
+
+
 @pytest.mark.parametrize('fault', [
     {'model': 'wrong/model'},
     {'usage': {'prompt_tokens': 17, 'completion_tokens': 3, 'total_tokens': 19}},

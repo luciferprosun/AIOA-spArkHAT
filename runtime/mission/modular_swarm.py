@@ -15,6 +15,9 @@ from providers.exact import CancellationToken, ChatMessage, ExactCallError, Exac
 from providers.tool_calling import strict_json
 from runtime.core_admission import AdmissionError
 from runtime.memory_patch.contracts.serialization import canonical_sha256
+from runtime.mission.agent_identity import InvocationRole
+from runtime.mission.model_entrypoint import ModelEntrypoint
+from runtime.mission.modular_capabilities import runtime_inventory
 from runtime.mission.modular_coding import CodingDraft, draft_candidate
 from runtime.mission.modular_commander import LICENSE, CommanderTurn, inventory
 from runtime.mission.modular_documents import DocumentTools
@@ -193,13 +196,14 @@ class Mission:
         self.save = None
         catalog, reason = self.chat.live.catalog()
         require(not reason, reason)
-        available = {row['id'] for row in catalog if self.chat.live.supports_agent(row)}
+        available = {row['id']: row for row in catalog}
         roles = body['roles']
         require(type(roles) is dict and roles.keys() <= set(ROLES) and type(body['model']) is str
                 and body['model'] in available and all(type(model) is str and model in available
                                                        for model in roles.values()),
                 'MOD_AGENT_MODEL_UNAVAILABLE')
         models = {role: roles.get(role, body['model']) for role in ROLES}
+        require(self.chat.live.supports_agent(available[models['Executor']]), 'MOD_AGENT_MODEL_UNAVAILABLE')
 
         workspace = self.chat.documents.get(session)
         require(workspace is not None or not body['files'], 'MOD_DOCUMENT_SCOPE_DENIED')
@@ -286,7 +290,13 @@ class Mission:
         request = ExactRequest('openrouter', self.record['models'][role], messages, output,
                                max_input_tokens=30000,
                                timeout_seconds=min(25, max(.001, self.deadline - time.monotonic())))
-        request.validate()
+        invocations = []
+        request = ModelEntrypoint.prepare(
+            request, InvocationRole['SWARM_' + role.upper()],
+            inventory=runtime_inventory(self.chat, model=request.requested_model,
+                                        model_tools=bool(tools), route='openrouter'),
+            skill='mission', turn_id=self.record['id'], session=self.session, sink=invocations.append,
+        )
         turn = tools or WebAgentTurn()
         with self.chat.lock:
             entry = {'role': role, 'model': request.requested_model, 'step': step, 'repair': repair,
@@ -313,6 +323,8 @@ class Mission:
         finally:
             with self.chat.lock:
                 entry['generations'] = turn.generations
+                if invocations:
+                    entry['invocations'] = invocations
                 calls = self.record['calls']
                 if all(call['generations'] and all(row['cost_usd'] is not None for row in call['generations'])
                        for call in calls):

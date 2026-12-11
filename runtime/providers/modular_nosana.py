@@ -1,7 +1,6 @@
 """One private, synthetic Nosana qualification turn through the Modular profile."""
 import hashlib
 import http.client
-import json
 from dataclasses import replace
 from pathlib import Path
 import re
@@ -117,9 +116,27 @@ class ModularNosana:
         except (OSError, ValueError, sqlite3.Error):
             raise ExactCallError('NOSANA_PERMIT_INVALID') from None
 
+    @staticmethod
+    def _prepare(prompt):
+        from runtime.mission.agent_identity import InvocationRole
+        from runtime.mission.model_entrypoint import ModelEntrypoint
+
+        try:
+            return ModelEntrypoint.prepare_json({
+                'model': NOSANA_MODEL_ID, 'messages': [{'role': 'user', 'content': prompt}],
+                'max_tokens': MAX_OUTPUT, 'stream': False,
+            }, provider='nosana', role=InvocationRole.TRANSPORT_QUALIFICATION, transport_scope='LIVE',
+                output_limit=MAX_OUTPUT, input_limit=MAX_INPUT, response_limit=RESPONSE_BYTES,
+                timeout=TIMEOUT)
+        except ExactCallError as error:
+            if error.code == 'INPUT_LIMIT_EXCEEDED':
+                raise ExactCallError('NOSANA_AGENT_CONTEXT_UNQUALIFIED') from None
+            raise
+
     def catalog(self):
         try:
             self._gate()
+            self._prepare(PROMPT)
         except ExactCallError as error:
             return None, {'state': 'HELD', 'reason': error.code}
         return {
@@ -133,12 +150,11 @@ class ModularNosana:
         deadline = time.monotonic() + TIMEOUT
         cancel.check(deadline)
         gate = self._gate()
+        prepared = self._prepare(prompt)
+        body = prepared.canonical_body
+        prepared.validate(body)
         key = read_key()
         check_tariff_and_balance(key, deadline)
-        body = json.dumps({
-            'model': NOSANA_MODEL_ID, 'messages': [{'role': 'user', 'content': PROMPT}],
-            'max_tokens': MAX_OUTPUT, 'stream': False,
-        }).encode()
         if key.encode() in body or contains_sensitive_material(body.decode()):
             raise ExactCallError('MOD_PROTECTED_VALUE')
 

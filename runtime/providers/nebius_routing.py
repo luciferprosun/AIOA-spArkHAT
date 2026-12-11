@@ -436,7 +436,11 @@ class NebiusProviderPort:
             timeout_seconds=float(request.request_timeout), transport_scope=self._transport_scope,
         )
         try:
-            exact.validate()
+            from runtime.mission.agent_identity import InvocationRole
+            from runtime.mission.model_entrypoint import ModelEntrypoint
+
+            exact = ModelEntrypoint.prepare(exact, InvocationRole.MANAGED_ADVISOR,
+                                            turn_id=request.request_id)
         except ExactCallError as error:
             raise ProviderError(error.code) from None
         return exact

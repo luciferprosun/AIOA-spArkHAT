@@ -3004,6 +3004,7 @@ async function mountModularChat() {
     method: 'POST', body: JSON.stringify(data)
   });
   const view = await jsonFetch('/api/mod/status');
+  const activeRelease = view.unified?.release_identity;
   const live = view.transport === 'LIVE';
   const managedCodingModel = view.managed_coding_model;
   const muse = live && !managedCodingModel && ['/', '/index.html'].includes(location.pathname);
@@ -3032,6 +3033,9 @@ async function mountModularChat() {
   const modelControls = node('div');
   modelControls.className = 'modular-model-controls';
   modelControls.append(labeled('Model', models));
+  if (/^[a-f0-9]{40}$/.test(activeRelease || '')) {
+    modelControls.append(node('span', 'Release ' + activeRelease.slice(0, 7)));
+  }
   const readiness = node('p');
   readiness.setAttribute('role', 'status');
   const settings = details('Settings');

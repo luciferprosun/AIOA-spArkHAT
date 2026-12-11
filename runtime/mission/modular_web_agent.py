@@ -437,7 +437,9 @@ class WebAgentTurn:
                 raise ExactCallError('MOD_PROTECTED_VALUE')
             call_ids.add(call.call_id)
             registered = {definition['function']['name'] for definition in active}
-            name = call.name if call.name in registered else 'unregistered'
+            name = call.name
+            if name not in registered:
+                raise ExactCallError('MOD_AGENT_TOOL_DENIED')
             if index == 0:
                 if self.zenodo and name != 'web_search':
                     raise ExactCallError('MOD_AGENT_TOOL_DENIED')
@@ -501,8 +503,6 @@ class WebAgentTurn:
                     progress('TOOL_RESULT' if sources else 'NO_RESULTS', name,
                              'Zenodo' if self.zenodo and name == 'web_search' else None)
                 else:
-                    if name == 'unregistered':
-                        raise ExactCallError('MOD_AGENT_TOOL_DENIED')
                     result = self.documents.dispatch(name, fields, protected)
                     state = 'HELD' if result.get('state') == 'HELD' else (
                         'NO_RESULTS' if result.get('matches') == [] else 'TOOL_RESULT')

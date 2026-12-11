@@ -276,13 +276,17 @@ def test_actual_wire_output_is_bounded_by_context_catalog_and_tool_history(monke
         return json.dumps(result).encode()
 
     from providers.exact import CancellationToken
+    from runtime.mission.agent_identity import InvocationRole
+    from runtime.mission.model_entrypoint import ModelEntrypoint
 
     monkeypatch.setattr(modular_openrouter, 'read_openrouter_api_key', lambda: 'runtime-test-credential')
     monkeypatch.setattr(modular_openrouter, '_complete', respond)
     request = ExactRequest('openrouter', model['id'], (ChatMessage('user', 'Test'),), 4096)
+    request = ModelEntrypoint.prepare(request, InvocationRole.PRIMARY_AGENT)
     assert adapter.generate(request, CancellationToken()).content == 'Test'
     payload = adapter._body(request, model)
-    adapter._bound_output(payload, request, {**model, 'context_length': 500}, turns=[{'content': 'x' * 200}])
-    assert 0 < payload['max_completion_tokens'] < 500 - request.input_bound()
+    context_length = request.input_bound() + 500
+    adapter._bound_output(payload, request, {**model, 'context_length': context_length}, turns=[{'content': 'x' * 200}])
+    assert 0 < payload['max_completion_tokens'] < context_length - request.input_bound()
     with pytest.raises(ExactCallError, match='MOD_MODEL_CONTEXT_LIMIT'):
         adapter._bound_output(payload, request, {**model, 'context_length': 100}, turns=[{'content': 'x' * 200}])

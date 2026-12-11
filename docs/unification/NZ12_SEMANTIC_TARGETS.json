@@ -9936,8 +9936,8 @@
     },
     "runtime/providers/config.py": {
       "path": "runtime/providers/config.py",
-      "git_blob": "6b2e40d25a7fd2e4ae81fc1dcc2236b4c8eb9fa6",
-      "sha256": "b49c6accac53b2d03d7af8578dd0125edcddd73709118de2cdf424acec4508eb",
+      "git_blob": "cd1f3fe07ec888e3d1a9078e13489ca3360af0bc",
+      "sha256": "c7f8dcd34640a0b3ff7567c6c363cbaf001bc41769cd0b387fece04e1314c8d9",
       "definitions": [
         {
           "name": "ProviderConfig",
@@ -10162,6 +10162,7 @@
         "execution._read_credential",
         "frozenset",
         "generate_http_exact",
+        "getattr",
         "hashlib.sha256",
         "hashlib.sha256().hexdigest",
         "hmac.compare_digest",
@@ -10264,8 +10265,8 @@
         "values.get",
         "values.get().strip"
       ],
-      "call_site_count": 353,
-      "call_sites_sha256": "36fae7881446a4370b7b39ac22c8151f47f60e9bb460dd96936d788f936a019e"
+      "call_site_count": 354,
+      "call_sites_sha256": "0e0f21a65785face11d581eca9dc62a44ea186ad3d59a7acc7e73d17af86173e"
     },
     "runtime/webapp.py": {
       "path": "runtime/webapp.py",
@@ -17197,8 +17198,8 @@
     },
     "runtime/meta_hackathon/runtime_adapter.py": {
       "path": "runtime/meta_hackathon/runtime_adapter.py",
-      "git_blob": "3e4ec89c27632cfd8ab6f1546edaca66171f7dfd",
-      "sha256": "bfbf808e87325698e01bbda750a14489d2a87d863277a01f40bf05b4410928ec",
+      "git_blob": "1b4eef18c2025fe4dedc5062c5d4e6df6ee4e3e7",
+      "sha256": "643a62622cb0bb7e0b91320c9ce9a9e677743285255c4349f3469ad07598cbc6",
       "definitions": [
         {
           "name": "__getattr__",
@@ -17206,131 +17207,131 @@
         },
         {
           "name": "sealed_source_path",
-          "line": 257
+          "line": 260
         },
         {
           "name": "current_source",
-          "line": 271
+          "line": 274
         },
         {
           "name": "OfflineMetaComposition",
-          "line": 289
+          "line": 292
         },
         {
           "name": "_desktop_operator_uid",
-          "line": 376
+          "line": 379
         },
         {
           "name": "NativeMobileComposition",
-          "line": 406
+          "line": 409
         },
         {
           "name": "__init__",
-          "line": 290
+          "line": 293
         },
         {
           "name": "enable_unified",
-          "line": 331
+          "line": 334
         },
         {
           "name": "close",
-          "line": 367
+          "line": 370
         },
         {
           "name": "__init__",
-          "line": 413
+          "line": 416
         },
         {
           "name": "_initialize",
-          "line": 526
+          "line": 529
         },
         {
           "name": "_record_initial_admission",
-          "line": 654
-        },
-        {
-          "name": "readiness",
-          "line": 665
-        },
-        {
-          "name": "operator_principal",
-          "line": 669
-        },
-        {
-          "name": "_chat_authority",
-          "line": 684
-        },
-        {
-          "name": "_chat_credit_authority",
-          "line": 704
-        },
-        {
-          "name": "qualify_tls",
-          "line": 726
-        },
-        {
-          "name": "_require_qualified_operator",
-          "line": 773
-        },
-        {
-          "name": "public_settings",
-          "line": 779
-        },
-        {
-          "name": "model_calls",
-          "line": 785
-        },
-        {
-          "name": "operator_auth_status",
-          "line": 791
-        },
-        {
-          "name": "renew_operator",
-          "line": 806
-        },
-        {
-          "name": "_renew_foundation",
-          "line": 879
-        },
-        {
-          "name": "operator_request",
-          "line": 955
-        },
-        {
-          "name": "_operator_request",
-          "line": 964
-        },
-        {
-          "name": "_close_native",
-          "line": 1040
-        },
-        {
-          "name": "close",
-          "line": 1098
-        },
-        {
-          "name": "fixture",
-          "line": 312
-        },
-        {
-          "name": "record",
           "line": 657
         },
         {
-          "name": "inspect",
-          "line": 1027
+          "name": "readiness",
+          "line": 668
+        },
+        {
+          "name": "operator_principal",
+          "line": 672
+        },
+        {
+          "name": "_chat_authority",
+          "line": 687
+        },
+        {
+          "name": "_chat_credit_authority",
+          "line": 707
+        },
+        {
+          "name": "qualify_tls",
+          "line": 729
+        },
+        {
+          "name": "_require_qualified_operator",
+          "line": 776
+        },
+        {
+          "name": "public_settings",
+          "line": 782
+        },
+        {
+          "name": "model_calls",
+          "line": 788
+        },
+        {
+          "name": "operator_auth_status",
+          "line": 794
+        },
+        {
+          "name": "renew_operator",
+          "line": 809
+        },
+        {
+          "name": "_renew_foundation",
+          "line": 882
+        },
+        {
+          "name": "operator_request",
+          "line": 958
+        },
+        {
+          "name": "_operator_request",
+          "line": 967
+        },
+        {
+          "name": "_close_native",
+          "line": 1043
+        },
+        {
+          "name": "close",
+          "line": 1101
+        },
+        {
+          "name": "fixture",
+          "line": 315
         },
         {
           "name": "record",
-          "line": 929
+          "line": 660
+        },
+        {
+          "name": "inspect",
+          "line": 1030
+        },
+        {
+          "name": "record",
+          "line": 932
         },
         {
           "name": "revoke",
-          "line": 1019
+          "line": 1022
         },
         {
           "name": "record",
-          "line": 853
+          "line": 856
         }
       ],
       "symbolic_callees": [
@@ -17569,7 +17570,7 @@
         "x509.load_der_x509_certificate"
       ],
       "call_site_count": 568,
-      "call_sites_sha256": "1e2d23fc36f64826de37f88432eb53a43260ff594094b50b7e7cd3c53e3f8ff1"
+      "call_sites_sha256": "181922035eda850240b9b8494bc2ccfbcffee6a31e455e790bb6b9a2daec1811"
     },
     "runtime/mission/dependency_lock.py": {
       "path": "runtime/mission/dependency_lock.py",
@@ -21784,6 +21785,6 @@
     "DUPLICATE_VERIFIED": 16,
     "EXCLUDED_UNSAFE": 2
   },
-  "current_target_binding_note": "NZ13 explicit local REARM current blob/AST identities only: closed policy5 uses the same Core write port, durable executor ACK and independent full readback. Focused 98-case Core/SQLite/guard/ACK controls passed sequentially on Python3.12 and3.11 on working map fabb74f9dd88c81610bb769abad533798aaca5b8d249708bf487377ac61bc979. These current identities do not qualify product physical INIT, policy5 STARTED no-release, source-hidden installed artifacts, Native, model/provider inference or full69 parity. Historical69 assessments/source/MIT remain unchanged; final exact-SHA qualification and owner publication gates are separate. G08 Task2 refreshes only runtime_adapter current blob/AST identity after extending the existing source fence with the recomputed finite F11 physical/Core closure. File equality, focused tests and this metadata do not activate Native/Portable factories or qualify full/product/installed/model gates; historical69 assessments, original source SHA and MIT attribution remain unchanged. Native coding admission Task1 refreshes only the two existing Native modules current blob/AST identities: explicit closed host configV2 retains a same-composition registry and derives model eligibility at the original Core constructor. V1 and the chat/host exclusion remain; eligibility supplies no selection, approval, spending, model call or LIVE certification. Shared S2, S3-S5, physical Native and final Master qualification remain separate. All69 historical source/blob/MIT assessments and source_modules are unchanged. Integrated B704 and bounded mobile denial correction: updated exact target blobs and static call sites. Behavioral scope retains each recorded evidence boundary. Core redaction imports use the shared dependency-free policy. Target blobs and static call sites are current for that import-only change. Final repair_validation import ordering within the same module dependencies. E18 updates the exact CodingTasks and Native authority target identities for the staged START and CONTROL fixes. E18 corrective qualification defers Native host configuration import until explicit Native use. LIVE-32 reconciles target identities against integration base a7c54b326299dfb407fe46fd3253edbeb1b749a7 and the final coding-contract validation change. The historical source identities and dispositions retain their original scope. See NZ12_TARGET_BINDINGS_LIVE32.md for reviewed target anchors and boundaries.",
+  "current_target_binding_note": "NZ13 explicit local REARM current blob/AST identities only: closed policy5 uses the same Core write port, durable executor ACK and independent full readback. Focused 98-case Core/SQLite/guard/ACK controls passed sequentially on Python3.12 and3.11 on working map fabb74f9dd88c81610bb769abad533798aaca5b8d249708bf487377ac61bc979. These current identities do not qualify product physical INIT, policy5 STARTED no-release, source-hidden installed artifacts, Native, model/provider inference or full69 parity. Historical69 assessments/source/MIT remain unchanged; final exact-SHA qualification and owner publication gates are separate. G08 Task2 refreshes only runtime_adapter current blob/AST identity after extending the existing source fence with the recomputed finite F11 physical/Core closure. File equality, focused tests and this metadata do not activate Native/Portable factories or qualify full/product/installed/model gates; historical69 assessments, original source SHA and MIT attribution remain unchanged. Native coding admission Task1 refreshes only the two existing Native modules current blob/AST identities: explicit closed host configV2 retains a same-composition registry and derives model eligibility at the original Core constructor. V1 and the chat/host exclusion remain; eligibility supplies no selection, approval, spending, model call or LIVE certification. Shared S2, S3-S5, physical Native and final Master qualification remain separate. All69 historical source/blob/MIT assessments and source_modules are unchanged. Integrated B704 and bounded mobile denial correction: updated exact target blobs and static call sites. Behavioral scope retains each recorded evidence boundary. Core redaction imports use the shared dependency-free policy. Target blobs and static call sites are current for that import-only change. Final repair_validation import ordering within the same module dependencies. E18 updates the exact CodingTasks and Native authority target identities for the staged START and CONTROL fixes. E18 corrective qualification defers Native host configuration import until explicit Native use. LIVE-32 reconciles target identities against integration base a7c54b326299dfb407fe46fd3253edbeb1b749a7 and the final coding-contract validation change. The historical source identities and dispositions retain their original scope. See NZ12_TARGET_BINDINGS_LIVE32.md for reviewed target anchors and boundaries. LIVE-33 updates runtime_adapter for the expanded finite source closure and ProviderManager for the strict legacy generation check before request access. The historical mapping and its disposition remain unchanged. See LIVE33_MODEL_BOUNDARY.md.",
   "nz12_binding_before_nz13_sha256": "cfca6195089170934076cd15ac80a5b26786e947338b089dd75926d545b971b2"
 }

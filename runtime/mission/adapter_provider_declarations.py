@@ -6,6 +6,9 @@ NEBIUS_ADAPTER = "provider.nebius"
 NVIDIA_ADAPTER = "provider.nvidia-integrate"
 
 _EXACT_HTTP_SOURCE_FILES = (
+    "runtime/mission/agent_identity.py",
+    "runtime/mission/model_entrypoint.py",
+    "runtime/mission/modular_capabilities.py",
     "runtime/providers/base.py",
     "runtime/providers/exact.py",
     "runtime/providers/messages.py",
@@ -17,7 +20,7 @@ _EXACT_HTTP = "OPENAI_COMPATIBLE_EXACT_HTTP"
 PROVIDER_DECLARATIONS = (
     {
         "adapter_id": OPENROUTER_ADAPTER,
-        "implementation_sha256": "c8ba65dd9aab1999d15b694331079e78abb3be6cd539120012d53f47831e521a",
+        "implementation_sha256": "cf2326e64a64ab0232d2bc28dfd58642d05b4279bb1e97eea26e69f45db7818a",
         "version": 2,
         "source_files": (
             "runtime/critical_loop/fixture.py",
@@ -54,7 +57,7 @@ PROVIDER_DECLARATIONS = (
     },
     {
         "adapter_id": NEBIUS_ADAPTER,
-        "implementation_sha256": "1124d23f125b4a81f36dbf91518f9a38d6ec6a343df9587d64898fa85a5286c5",
+        "implementation_sha256": "22cbe72dd1f439fbb7e9070c7f830df0ae83efdfa319e4e10ac1561f8be8221d",
         "version": 2,
         "source_files": (
             "runtime/providers/config.py",
@@ -88,10 +91,13 @@ PROVIDER_DECLARATIONS = (
     },
     {
         "adapter_id": NVIDIA_ADAPTER,
-        "implementation_sha256": "1cf4c8298249bfd0ea7152a6270698fbaaf8b1e1f286b7f6392fe00e8df35d39",
+        "implementation_sha256": "a232fb20ca18de357bb8c8098defbff0eaa1ed42cda1938c931fd4ea89988eef",
         "source_files": (
+            "runtime/mission/agent_identity.py",
             "runtime/mission/lite_cli.py",
             "runtime/mission/lite_contracts.py",
+            "runtime/mission/model_entrypoint.py",
+            "runtime/mission/modular_capabilities.py",
             "runtime/providers/live_gate.py",
             "runtime/providers/nvidia.py",
             "runtime/providers/safety.py",

@@ -9,11 +9,11 @@ import math
 from providers.exact import ExactCallError
 
 CONTRACT_VERSION = 'cpl-1plus3plus1-v1'
-PROMPT_VERSION = 'desktop-5ec74f8-cpl-v1'
+PROMPT_VERSION = 'aioa-live33-cpl-v2'
 BASE_IMPLEMENTATION_COMMIT = '20a53ff8872e3aff4b872a021b5a46110549450a'
 INPUT_BOUND_POLICY = 'utf8-bytes-plus-framing-v1'
 DIRECT_CHAT_CONTRACT = 'direct-chat-v1'
-DIRECT_CHAT_PROMPT = 'direct-chat-text-v1'
+DIRECT_CHAT_PROMPT = 'direct-chat-text-v2'
 DIRECT_CHAT_STAGE = 'ANSWERING'
 
 

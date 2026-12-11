@@ -1,0 +1,287 @@
+"""Compile one model invocation and verify its actual provider payload."""
+
+from dataclasses import dataclass, field, replace
+from enum import StrEnum
+from functools import cache
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+from uuid import uuid4
+
+from runtime.mission.agent_identity import IDENTITY, TOOL_ROLES, InvocationRole
+from runtime.mission.modular_capabilities import CapabilitySnapshot
+
+
+class InvocationPhase(StrEnum):
+    INITIAL = 'INITIAL'
+    AFTER_TOOL = 'AFTER_TOOL'
+    FINAL = 'FINAL'
+    REVIEW = 'REVIEW'
+
+
+def _bytes(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+
+
+def _hash(value):
+    return hashlib.sha256(value).hexdigest()
+
+
+def _wire_object(body):
+    def unique(pairs):
+        value = dict(pairs)
+        if len(pairs) != len(value):
+            raise ValueError('duplicate provider field')
+        return value
+
+    try:
+        value = json.loads(body, object_pairs_hook=unique)
+        if type(value) is not dict:
+            raise ValueError('invalid provider object')
+        return value
+    except (ValueError, TypeError, RecursionError):
+        _deny()
+
+
+def _deny(code='IDENTITY_HELD'):
+    from providers.exact import ExactCallError
+
+    raise ExactCallError(code)
+
+
+@cache
+def release_identity():
+    try:
+        commit = subprocess.check_output(
+            ('git', '-C', str(Path(__file__).resolve().parents[2]), 'rev-parse', 'HEAD'),
+            stderr=subprocess.DEVNULL, timeout=1, text=True,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return commit if re.fullmatch(r'[a-f0-9]{40}', commit) else None
+
+
+@dataclass(frozen=True, slots=True)
+class ToolGrant:
+    names: tuple[str, ...]
+    schema_sha256: str
+    choice: str | None
+
+    @classmethod
+    def admit(cls, schemas, choice):
+        if (type(schemas) is not list
+                or any(type(row) is not dict or row.get('type') != 'function'
+                       or type(row.get('function')) is not dict or type(row['function'].get('name')) is not str
+                       for row in schemas)):
+            _deny('MODEL_TOOL_GRANT_MISMATCH')
+        names = tuple(row['function']['name'] for row in schemas)
+        if (len(names) != len(set(names)) or len(names) > 32
+                or any(not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', name) for name in names)
+                or choice not in (('auto', 'required', 'none') if names else (None,))):
+            _deny('MODEL_TOOL_GRANT_MISMATCH')
+        return cls(names, _hash(_bytes(schemas)), choice)
+
+
+@dataclass(frozen=True, slots=True)
+class AgentInvocationContext:
+    invocation_id: str
+    turn_id_sha256: str | None
+    session_sha256: str | None
+    role: InvocationRole
+    phase: InvocationPhase
+    provider: str
+    model: str
+    transport_scope: str
+    identity_sha256: str
+    inventory: tuple[CapabilitySnapshot, ...]
+    grant: ToolGrant
+    limits: tuple[int, int, int, float]
+    instructions: str = field(repr=False)
+    skill: str = ''
+    sink: object = field(default=None, repr=False, compare=False)
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedJSON:
+    context: AgentInvocationContext
+    canonical_body: bytes = field(repr=False)
+    system_role: str
+
+    def payload(self):
+        return json.loads(self.canonical_body)
+
+    def validate(self, body):
+        payload = _wire_object(body)
+        expected = {'role': self.system_role, 'content': RequestCompiler.system(self.context)}
+        if (self.context.identity_sha256 != IDENTITY.digest or _bytes(payload) != self.canonical_body
+                or payload['messages'][0] != expected or payload['model'] != self.context.model
+                or ToolGrant.admit(payload.get('tools', []), payload.get('tool_choice')) != self.context.grant):
+            _deny()
+        return ModelEntrypoint._receipt(self.context, expected['content'], body)
+
+
+class RequestCompiler:
+    @staticmethod
+    def system(context):
+        inventory = '; '.join(item.id + ' ' + item.readiness +
+                              (' (' + item.blocker + ')' if item.blocker else '')
+                              for item in context.inventory)
+        return (
+            f'[{IDENTITY.version}] {IDENTITY.instruction}\n'
+            f'Role: {context.role.value}. Phase: {context.phase.value}. '
+            + (f'Current admitted skill: {context.skill}. ' if context.skill else '')
+            + 'Admitted operations this invocation: ' + (', '.join(context.grant.names) or 'none') + '. '
+            + (f'Application capabilities: {inventory}. ' if inventory else '')
+            + ('Advisory only. You have no action authority. ' if context.role not in TOOL_ROLES else '')
+            + ('\n' + context.instructions if context.instructions else '')
+        )
+
+
+class ModelEntrypoint:
+    @staticmethod
+    def prepare_json(payload, *, provider, role, transport_scope, output_limit, input_limit, response_limit,
+                     timeout, system_role='system', turn_id=None, session=None):
+        messages = list(payload['messages'])
+        instructions = messages.pop(0)['content'] if messages and messages[0]['role'] == system_role else ''
+        if (not isinstance(role, InvocationRole) or system_role not in ('system', 'developer')
+                or transport_scope not in ('TEST', 'LIVE')
+                or f'[{IDENTITY.version}]' in instructions
+                or any(row['role'] not in ('user', 'assistant') for row in messages)):
+            _deny()
+        output = [payload[key] for key in ('max_tokens', 'max_completion_tokens') if key in payload]
+        grant = ToolGrant.admit(payload.get('tools', []), payload.get('tool_choice'))
+        if (len(output) != 1 or type(output[0]) is not int or not 1 <= output[0] <= output_limit
+                or grant.names and role not in TOOL_ROLES):
+            _deny('MODEL_INVOCATION_LIMIT')
+        context = AgentInvocationContext(
+            uuid4().hex, _hash(turn_id.encode()) if turn_id else None,
+            _hash(session.encode()) if session else None, role, InvocationPhase.INITIAL,
+            provider, payload['model'], transport_scope, IDENTITY.digest, (), grant,
+            (input_limit, output_limit, response_limit, timeout), instructions,
+        )
+        prepared = {**payload, 'messages': [
+            {'role': system_role, 'content': RequestCompiler.system(context)}, *messages]}
+        body = _bytes(prepared)
+        if len(body) > input_limit:
+            _deny('INPUT_LIMIT_EXCEEDED')
+        return PreparedJSON(context, body, system_role)
+
+    @staticmethod
+    def prepare(request, role, *, phase=InvocationPhase.INITIAL, inventory=(), skill='',
+                turn_id=None, session=None, sink=None):
+        """Compile before quote/hash formation. Transport receives the typed request."""
+        if request.invocation is not None or not isinstance(role, InvocationRole):
+            _deny()
+        messages = request.messages
+        system = messages[0].content if messages and messages[0].role == 'system' else ''
+        data = messages[1:] if messages and messages[0].role == 'system' else messages
+        if any(message.role == 'system' for message in data) or f'[{IDENTITY.version}]' in system:
+            _deny()
+        context = AgentInvocationContext(
+            uuid4().hex, _hash(turn_id.encode()) if turn_id else None,
+            _hash(session.encode()) if session else None, role, phase, request.provider_connection_id,
+            request.requested_model, request.transport_scope, IDENTITY.digest, tuple(inventory),
+            ToolGrant.admit([], None), ModelEntrypoint._limits(request), system, skill, sink,
+        )
+        return ModelEntrypoint._compile(request, data, context)
+
+    @staticmethod
+    def _limits(request):
+        return (request.max_input_tokens, request.max_output_tokens,
+                request.max_response_bytes, request.timeout_seconds)
+
+    @staticmethod
+    def _compile(request, data, context):
+        message_type = type(data[0]) if data else type(request.messages[0])
+        value = replace(request, messages=(message_type('system', RequestCompiler.system(context)), *data),
+                        invocation=context)
+        value.validate()
+        return value
+
+    @staticmethod
+    def round(request, schemas, choice, phase):
+        context = ModelEntrypoint._check(request)
+        if schemas and context.role not in TOOL_ROLES:
+            _deny('MODEL_TOOL_GRANT_MISMATCH')
+        return ModelEntrypoint._compile(
+            request, request.messages[1:],
+            replace(context, invocation_id=uuid4().hex, phase=phase, grant=ToolGrant.admit(schemas, choice)),
+        )
+
+    @staticmethod
+    def _check(request):
+        context = request.invocation
+        if (type(context) is not AgentInvocationContext or context.identity_sha256 != IDENTITY.digest
+                or context.provider != request.provider_connection_id or context.model != request.requested_model
+                or context.transport_scope != request.transport_scope
+                or context.limits != ModelEntrypoint._limits(request)):
+            _deny()
+        request.validate()
+        if (request.messages[0].role != 'system'
+                or request.messages[0].content != RequestCompiler.system(context)
+                or any(message.role == 'system' for message in request.messages[1:])):
+            _deny()
+        return context
+
+    @staticmethod
+    def wire(request, body, *, observations=()):
+        """Validate bytes immediately before the existing transport takes ownership."""
+        context = ModelEntrypoint._check(request)
+        payload = _wire_object(body)
+        expected = [{'role': message.role, 'content': message.content} for message in request.messages]
+        observation_rows = list(observations)
+        if (payload.get('model') != context.model or payload.get('stream') is not False or payload.get('n') != 1
+                or payload.get('messages') != expected + observation_rows
+                or any(row.get('role') not in ('assistant', 'tool') for row in observation_rows)):
+            _deny()
+        routing = payload.get('provider')
+        if routing is not None and (
+                context.provider != 'openrouter' or type(routing) is not dict
+                or routing.get('allow_fallbacks') is not False or routing.get('require_parameters') is not True
+                or request.free_openrouter_route is not None and routing.get('only') != [request.free_openrouter_route]):
+            _deny('MODEL_ROUTE_BINDING_MISMATCH')
+        if (ToolGrant.admit(payload.get('tools', []), payload.get('tool_choice')) != context.grant
+                or context.grant.names and context.role not in TOOL_ROLES):
+            _deny('MODEL_TOOL_GRANT_MISMATCH')
+        output_limits = [payload[key] for key in ('max_tokens', 'max_completion_tokens') if key in payload]
+        extra = sum(len(_bytes(row)) + 64 for row in [*payload.get('tools', []), *observation_rows])
+        if (len(output_limits) != 1 or type(output_limits[0]) is not int
+                or not 1 <= output_limits[0] <= request.max_output_tokens
+                or context.grant.names and not context.grant.choice == 'none' and context.phase is InvocationPhase.FINAL):
+            _deny('MODEL_INVOCATION_LIMIT')
+        if request.input_bound() + extra > request.max_input_tokens:
+            _deny('INPUT_LIMIT_EXCEEDED')
+        schema = {'type': 'json_schema', 'json_schema': json.loads(request.response_schema_json)} if (
+            request.response_schema_json is not None) else None
+        if payload.get('response_format') != schema:
+            _deny('MODEL_RESPONSE_CONTRACT_MISMATCH')
+        return ModelEntrypoint._receipt(context, request.messages[0].content, body)
+
+    @staticmethod
+    def _receipt(context, instruction, body):
+        return {
+            'invocation_id': context.invocation_id,
+            'release_identity': release_identity(),
+            'turn_id_sha256': context.turn_id_sha256,
+            'session_sha256': context.session_sha256,
+            'identity_version': IDENTITY.version,
+            'identity_sha256': context.identity_sha256,
+            'role': context.role.value,
+            'phase': context.phase.value,
+            'provider': context.provider,
+            'model': context.model,
+            'transport_scope': context.transport_scope,
+            'system_sha256': _hash(instruction.encode()),
+            'inventory_sha256': _hash(_bytes([(row.id, row.readiness) for row in context.inventory])),
+            'grant_sha256': context.grant.schema_sha256,
+            'operations': list(context.grant.names),
+            'tool_choice': context.grant.choice,
+            'request_sha256': _hash(body),
+        }
+
+    @staticmethod
+    def observe(request, receipt, *, usage=None, cost=None, state='OBSERVED'):
+        if request.invocation.sink is not None:
+            request.invocation.sink({**receipt, 'state': state, 'usage': usage, 'cost_usd': cost})

@@ -123,7 +123,8 @@ class CPLTraceStore:
                    'event_id': f'{run_id}:{len(entries) + 1}', 'sequence': len(entries) + 1,
                    'phase': phase, 'time_source': 'LOCAL_SYSTEM_CLOCK_UTC_UNATTESTED',
                    'contract_version': DIRECT_CHAT_CONTRACT if direct else CONTRACT_VERSION,
-                   'prompt_version': DIRECT_CHAT_PROMPT if direct else PROMPT_VERSION,
+                   'prompt_version': plan.get('prompt_version', DIRECT_CHAT_PROMPT if direct else PROMPT_VERSION)
+                   if isinstance(plan, dict) else PROMPT_VERSION,
                    'base_implementation_commit': BASE_IMPLEMENTATION_COMMIT,
                    'canonicalization': CANONICALIZATION, 'redaction_version': REDACTION_VERSION,
                    'view': safe_view}

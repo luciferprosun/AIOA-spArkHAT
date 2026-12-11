@@ -138,9 +138,11 @@ def test_plain_default_one_fixture_call_per_message_and_session_history(owner):
     assert question._fixture.requests[1]['model'] == MODEL
     messages = question._fixture.requests[1]['messages']
     assert [message['role'] for message in messages] == ['system', 'user', 'assistant', 'user']
-    assert [message['content'] for message in messages[1:]] == [first, answer['final_answer'], second]
-    assert 'de-minimum-wage-2026' in messages[0]['content']
-    assert '"hat"' in messages[0]['content']
+    context, separator, prompt = messages[-1]['content'].partition('\n\nCurrent user message:\n')
+    assert separator
+    assert [messages[1]['content'], messages[2]['content'], prompt] == [first, answer['final_answer'], second]
+    assert 'de-minimum-wage-2026' in context and '"hat"' in context
+    assert 'de-minimum-wage-2026' not in messages[0]['content']
     assert first in two['final_answer'] and second in two['final_answer']
     assert len(question._fixture.requests) == transport.call_count == 2
     assert all(not {'tools', 'response_format', 'plugins'} & body.keys() for body in question._fixture.requests)
@@ -219,7 +221,7 @@ def test_plain_history_keeps_only_recent_complete_pairs_and_bounds_utf8(owner):
     assert [row['question'] for row in bounded['plan']['direct_chat']['history']] == ['Turn 1.', 'Turn 2.', 'Turn 3.']
     complete(owner, bounded)
     assert len(question._fixture.requests[-1]['messages']) == 8
-    assert question._fixture.requests[-1]['messages'][-1]['content'] == long_prompt
+    assert question._fixture.requests[-1]['messages'][-1]['content'].split('\n\nCurrent user message:\n', 1)[-1] == long_prompt
     with pytest.raises(ExactCallError, match='INVALID_QUESTION'):
         propose(owner, long_prompt + 'a')
     assert transport.call_count == 5

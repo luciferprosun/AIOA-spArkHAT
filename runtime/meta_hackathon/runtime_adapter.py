@@ -57,6 +57,7 @@ SOURCE_FILES = (
         'web/app.js', 'web/meta_mission.js', 'web/index.html', 'web/styles.css',
         'runtime/providers/meta_receipts.py', 'runtime/browser_agent/chrome_process_read.py',
         'runtime/mission/governor.py', 'runtime/providers/exact.py',
+        'runtime/mission/agent_identity.py', 'runtime/mission/model_entrypoint.py',
         'runtime/providers/tool_calling.py', 'runtime/memory_patch/persistence/ports.py',
         'runtime/memory_patch/contracts/serialization.py', 'runtime/meta_hackathon/contracts.py',
         'runtime/meta_hackathon/muse_plan.py', 'runtime/meta_hackathon/network_admission.py',
@@ -144,6 +145,8 @@ SOURCE_FILES += ('runtime/main.py',)
 SOURCE_FILES += ('runtime/mission/sandbox_bindings.py',)
 SOURCE_FILES += ('runtime/browser_agent/agent_preview_worker.py', 'runtime/mission/modular_chat.py',
                  'runtime/mission/modular_commander.py', 'runtime/mission/modular_web_agent.py',
+                 'runtime/mission/modular_swarm.py', 'runtime/providers/modular_openrouter.py',
+                 'runtime/mission/direct_chat.py',
                  'runtime/mission/modular_github.py', 'runtime/mission/modular_local_git.py',
                  'runtime/mission/github_qualification.py', 'runtime/mission/github_model_tools.py')
 SOURCE_FILES += ('runtime/browser_agent/public_navigation.py', 'runtime/tools/public_web.py',
@@ -275,7 +278,7 @@ def current_source(*, openrouter_coding=False, expected_files=None):
     if openrouter_coding:
         files += ('runtime/mcp_bridge/github_app_read.py', 'runtime/mission/rapid_coding.py',
                   'runtime/mission/modular_coding.py', 'runtime/mission/modular_coding_effects.py',
-                  'runtime/mission/openrouter_handoff.py', 'runtime/providers/modular_openrouter.py',
+                  'runtime/mission/openrouter_handoff.py',
                   'runtime/mission/openrouter_cpl.py', 'runtime/mission/modular_chat.py',
                   'runtime/mission/modular_pdf.py', 'runtime/mission/spark_report_publication.py',
                   'runtime/mission/modular_web_agent.py', 'runtime/mission/selected_publication.py', 'runtime/webapp.py')

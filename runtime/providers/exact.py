@@ -15,13 +15,14 @@ import ssl
 import threading
 import time
 from contextlib import nullcontext
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from decimal import Decimal
 import hashlib
 import hmac
 from urllib.parse import urlsplit
 
 from .messages import ChatMessage
+from runtime.mission.model_entrypoint import AgentInvocationContext, ModelEntrypoint
 
 
 NOSANA_MODEL_ID = 'qwen/qwen3.8-27b'
@@ -148,6 +149,7 @@ class ExactRequest:
     free_openrouter_route: str | None = None
     require_framed_response: bool = False
     direct_chat: bool = False
+    invocation: AgentInvocationContext | None = field(default=None, repr=False, compare=False)
 
     def validate(self):
         if any(type(value) is not bool for value in (self.bound_reasoning_tokens, self.require_framed_response,
@@ -433,6 +435,7 @@ def _exchange_paid_direct(manager, execution, call, provider, cancel, deadline):
             or not hmac.compare_digest(hashlib.sha256(key.encode('ascii')).hexdigest(), execution.credential_sha256)):
         raise ExactCallError('DIRECT_CHAT_CREDENTIAL_CHANGED')
     if (call.method == 'POST' and call.url == COMPLETIONS_URL and type(call.body) is bytes):
+        ModelEntrypoint.wire(execution.call.exact, call.body)
         path = parsed.path
     elif (call.method == 'GET' and call.url == GENERATION_URL + '?' + parsed.query and call.body is None
           and re.fullmatch(r'id=gen-[0-9A-Za-z-]{1,112}', parsed.query)):
@@ -523,6 +526,10 @@ def generate_http_exact(adapter, request: ExactRequest, cancel: CancellationToke
         raise ExactCallError('INVALID_ENDPOINT')
     started = time.monotonic()
     body = exact_request_body(request)
+    if request.invocation is not None or not fixture:
+        invocation_receipt = ModelEntrypoint.wire(request, body)
+    else:
+        invocation_receipt = None
     timeout = min(request.timeout_seconds, deadline - time.monotonic())
     call_deadline = min(deadline, time.monotonic() + timeout)
     connection_class = http.client.HTTPConnection if fixture else http.client.HTTPSConnection
@@ -632,6 +639,8 @@ def generate_http_exact(adapter, request: ExactRequest, cancel: CancellationToke
             # A complete, independently framed response can identify the
             # original request. A stopped call cannot deliver its result.
             check_call({'request_id': result.request_id})
+        if invocation_receipt is not None:
+            ModelEntrypoint.observe(request, invocation_receipt, usage=result.usage, cost=result.cost_usd)
         return replace(result, latency_ms=max(0, int((time.monotonic() - started) * 1000)))
     except ExactCallError as error:
         metadata = {} if compat else error.safe_metadata

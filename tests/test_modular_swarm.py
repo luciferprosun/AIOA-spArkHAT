@@ -124,3 +124,57 @@ def test_unified_live_chat_serializes_model_calls_across_sessions(tmp_path):
         assert chat.request('other', '/api/mod/chat', {**turn, 'id': 'b' * 32})[1]['state'] == 'LIVE'
     finally:
         chat.close()
+
+
+def test_swarm_roles_at_actual_serialization(monkeypatch, tmp_path):
+    from providers import modular_openrouter
+
+    model = 'example/model'
+    provider = modular_openrouter.ModularOpenRouter()
+    provider._catalog = {model: {'id': model, 'supported_parameters': ['tools', 'tool_choice'],
+                                 'price_class': 'FREE'}}
+    provider._reason = None
+    requests = []
+
+    def fixture_transport(raw, key, limit, cancel, deadline, **callbacks):
+        wire = json.loads(raw)
+        requests.append(wire)
+        system = wire['messages'][0]['content']
+        if 'Role: SWARM_PLANNER.' in system:
+            text = json.dumps([dict(id='read', role='Executor', tool='file_read', depends_on=[], inputs=[],
+                                    criterion='Observe the enrolled note')])
+            message, reason = {'role': 'assistant', 'content': text}, 'stop'
+        elif 'Role: SWARM_EXECUTOR.' in system:
+            assert wire['tool_choice'] == 'required'
+            assert [row['function']['name'] for row in wire['tools']] == ['file_read']
+            call = {'id': 'fixture-read', 'type': 'function', 'function': {
+                'name': 'file_read', 'arguments': '{"path":"note.md","line":1}'}}
+            message, reason = {'role': 'assistant', 'content': None, 'tool_calls': [call]}, 'tool_calls'
+        else:
+            assert 'Role: SWARM_REVIEWER.' in system
+            message = {'role': 'assistant', 'content': '{"verdict":"MET","report":"Observed.","repair":null}'}
+            reason = 'stop'
+        return json.dumps({'id': f'gen-swarm-{len(requests)}', 'model': model, 'choices': [
+            {'message': message, 'finish_reason': reason}], 'usage': {
+            'cost': 0, 'prompt_tokens': 100, 'completion_tokens': 20, 'total_tokens': 120},
+        }).encode()
+
+    monkeypatch.setattr(modular_openrouter, 'read_openrouter_api_key', lambda: 'runtime-test-credential')
+    monkeypatch.setattr(modular_openrouter, '_complete', fixture_transport)
+    chat = ModularChat(tmp_path, manager=None, live=provider, web_agent=True)
+    try:
+        chat.request('owner', DOCUMENTS, {'name': 'note.md', 'data': base64.b64encode(b'fixture note').decode()})
+        payload = dict(action='start', id='1' * 32, recovery='2' * 64, goal='Read my note.',
+                       model=model, roles={}, files=['note.md'], draft=False, coding=False, commander=[],
+                       github=None, destination=None)
+        assert chat.request('owner', MISSION, payload, session_expires=time.monotonic() + 10)[0] == 202
+        chat.swarm.thread.join(5)
+        record = chat.request('owner', MISSION, None)[1]
+        assert record['state'] == 'COMPLETED', record.get('reason')
+        for role, wire in zip(('SWARM_PLANNER', 'SWARM_EXECUTOR', 'SWARM_REVIEWER'), requests, strict=True):
+            assert f'Role: {role}.' in wire['messages'][0]['content']
+            assert wire['messages'][0]['content'].count('[aioa-identity/2]') == 1
+            if role != 'SWARM_EXECUTOR':
+                assert 'tools' not in wire
+    finally:
+        chat.close()

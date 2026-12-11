@@ -82,10 +82,15 @@ class ModularOpenRouter:
         return route
 
     def generate(self, request, cancel):
+        from runtime.mission.agent_identity import InvocationRole
+        from runtime.mission.model_entrypoint import ModelEntrypoint
+
         model = self._catalog.get(request.requested_model)
         if (model is None or request.provider_connection_id != 'openrouter'
                 or request.transport_scope != 'LIVE' or request.direct_chat
-                or request.free_openrouter_route or request.response_schema_json):
+                or request.free_openrouter_route or request.response_schema_json and (
+                    request.invocation is None or request.invocation.role is not InvocationRole.INTENT_PLANNER
+                    or 'response_format' not in model['supported_parameters'])):
             raise ExactCallError('MOD_MODEL_UNAVAILABLE')
 
         deadline = time.monotonic() + request.timeout_seconds
@@ -95,8 +100,11 @@ class ModularOpenRouter:
         payload = self._body(request, model)
         self._bound_output(payload, request, model)
         body = json.dumps(payload, allow_nan=False).encode('utf-8')
+        receipt = ModelEntrypoint.wire(request, body)
         raw = _complete(body, key, request.max_response_bytes, cancel, deadline)
-        return _decode_chat(raw, request, key)
+        result = _decode_chat(raw, request, key)
+        ModelEntrypoint.observe(request, receipt, usage=result.usage, cost=result.cost_usd)
+        return result
 
     @staticmethod
     def _body(request, model):
@@ -130,6 +138,8 @@ class ModularOpenRouter:
 
     def generate_cpl(self, request, cancel, deadline, *, model_id, prices, before_send, route_sha256=None):
         """Guard the exact priced CPL wire request at its POST boundary."""
+        from runtime.mission.model_entrypoint import ModelEntrypoint
+
         request.validate()
         model = (self.coding_route(model_id, route_sha256) if route_sha256 is not None
                  else self._catalog.get(model_id))
@@ -146,11 +156,13 @@ class ModularOpenRouter:
         key = read_openrouter_api_key()
         if len(body) > 32768 or key.encode() in body or contains_sensitive_material(body.decode()):
             raise ExactCallError('MOD_PROTECTED_VALUE')
+        receipt = ModelEntrypoint.wire(request, body)
         raw = _complete(body, key, request.max_response_bytes, cancel, deadline,
                         before_send=lambda: before_send(body))
         value = _decode_chat(raw, request, key)
         if value.finish_reason != 'stop' or value.cost_usd is None:
             raise ExactCallError('CPL_CODING_PROVIDER_RECEIPT_REQUIRED')
+        ModelEntrypoint.observe(request, receipt, usage=value.usage, cost=value.cost_usd)
         return value
 
     @staticmethod
@@ -159,14 +171,19 @@ class ModularOpenRouter:
 
     def generate_agent(self, request, turns, tools, cancel, deadline, *, final, observe, required=False, guard=None,
                        serial_tools=False, route_sha256=None):
+        from runtime.mission.model_entrypoint import InvocationPhase, ModelEntrypoint
+
         model = (self.coding_route(request.requested_model, route_sha256) if route_sha256 is not None
                  else self._catalog.get(request.requested_model))
-        if (model is None or not self.supports_agent(model) or request.provider_connection_id != 'openrouter'
+        if (model is None or tools and not self.supports_agent(model) or request.provider_connection_id != 'openrouter'
                 or request.transport_scope != 'LIVE' or request.direct_chat
                 or request.free_openrouter_route or request.response_schema_json):
             raise ExactCallError('MOD_AGENT_MODEL_UNAVAILABLE')
         deadline = min(deadline, time.monotonic() + request.timeout_seconds)
         cancel.check(deadline)
+        phase = InvocationPhase.FINAL if final else InvocationPhase.AFTER_TOOL if turns else InvocationPhase.INITIAL
+        choice = ('none' if final else 'required' if required else 'auto') if tools else None
+        request = ModelEntrypoint.round(request, tools, choice, phase)
         key = read_openrouter_api_key()
         payload = self._body(request, model)
         if serial_tools:
@@ -174,7 +191,6 @@ class ModularOpenRouter:
         observations = [turn.to_wire() for turn in turns]
         payload['messages'].extend(observations)
         if tools:
-            choice = 'none' if final else 'required' if required else 'auto'
             payload.update(tools=tools, tool_choice=choice)
             # A route that cannot accept the switch still passes through the one-call response check below.
             if 'parallel_tool_calls' in model['supported_parameters']:
@@ -185,11 +201,13 @@ class ModularOpenRouter:
             raise ExactCallError('INPUT_LIMIT_EXCEEDED')
         if key.encode() in body or contains_sensitive_material(body.decode()):
             raise ExactCallError('MOD_PROTECTED_VALUE')
+        receipt = ModelEntrypoint.wire(request, body, observations=observations)
         options = {} if guard is None else {'before_send': guard}
         raw = _complete(body, key, request.max_response_bytes, cancel, deadline, **options)
         try:
             reply, finish, payload = _completion(raw, request)
             cost, metadata = _telemetry(payload, key)
+            ModelEntrypoint.observe(request, receipt, usage=metadata.get('usage'), cost=cost)
             observe(metadata.get('request_id'), cost, metadata.get('usage'))
             if finish != 'tool_calls':
                 return _text(reply, finish, request, key), finish, None
@@ -210,6 +228,8 @@ class ModularOpenRouter:
                 raise ExactCallError('INVALID_TOOL_CALL')
             tool = ToolCall(call.get('id'), call['function'].get('name'), call['function'].get('arguments'))
             tool.validate()
+            if tool.name not in request.invocation.grant.names:
+                raise ExactCallError('MOD_AGENT_TOOL_DENIED')
             if any(key in value or contains_sensitive_material(value) for value in (tool.call_id, tool.arguments_json)):
                 raise ExactCallError('MOD_PROTECTED_VALUE')
             return None, finish, tool

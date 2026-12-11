@@ -471,7 +471,7 @@ class ProviderManager:
 
     def generate_exact(self, request, cancel, deadline, *, fixture_dispatch=None, expected_fixture_base_url=None):
         """Bounded advisory transport on the same manager; never mutates current_model."""
-        if self._strict_coding is not None:
+        if getattr(self, '_strict_coding', None) is not None:
             self._reject_legacy_coding()
         if request.direct_chat:
             if request.transport_scope != 'TEST':

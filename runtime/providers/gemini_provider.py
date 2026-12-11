@@ -22,8 +22,24 @@ class GeminiProvider(ModelProvider):
         self.client = genai.Client(api_key=api_key)
 
     def generate(self, prompt: str) -> str:
+        from .exact import ExactCallError
+        from runtime.mission.agent_identity import InvocationRole
+        from runtime.mission.model_entrypoint import ModelEntrypoint
+
+        payload = {'model': self.model, 'messages': [{'role': 'user', 'content': prompt}], 'max_tokens': 2048}
+        prepared = ModelEntrypoint.prepare_json(
+            payload, provider=self.provider, role=InvocationRole.MANAGED_ADVISOR,
+            transport_scope='LIVE', output_limit=2048, input_limit=65536, response_limit=262144,
+            timeout=30,
+        )
+        prepared.validate(prepared.canonical_body)
+        messages = prepared.payload()['messages']
         response = self.client.models.generate_content(
             model=self.model,
-            contents=prompt,
+            contents=messages[1]['content'],
+            config={'system_instruction': messages[0]['content'], 'max_output_tokens': 2048},
         )
-        return (response.text or "").strip()
+        text = (response.text or "").strip()
+        if len(text.encode()) > 262144:
+            raise ExactCallError('HTTP_BODY_LIMIT_EXCEEDED')
+        return text

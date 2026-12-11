@@ -72,12 +72,15 @@ EXECUTION_DECLARATIONS = (
     },
     {
         "adapter_id": CHROMIUM_READ_ADAPTER,
-        "implementation_sha256": "45908d248c9a5b52e00df18d0f9860bf86aba6d60819dbf3c924c229554233c1",
+        "implementation_sha256": "14702d9b50511206bd6be76e051d6f7cb6a2c9f031e4e47428016dd1f74722ea",
         "version": 2,
         "source_files": (
             "runtime/core_admission.py",
             "runtime/mission/question.py",
             "runtime/mission/read_agent.py",
+            "runtime/mission/agent_identity.py",
+            "runtime/mission/model_entrypoint.py",
+            "runtime/mission/modular_capabilities.py",
             "runtime/browser_agent/chrome_process_read.py",
             "runtime/browser_agent/chrome_read_adapter.py",
             "runtime/providers/exact.py",
@@ -143,7 +146,7 @@ EXECUTION_DECLARATIONS = (
     },
     {
         "adapter_id": "mcp.core-mission-read",
-        "implementation_sha256": "58b7e27889e565e45c1f4ddeb527d472734952ba032e97491b397453d8cd4a21",
+        "implementation_sha256": "07dd3a1fba00906b427347ca021d21dc1594839c773ef197b05bf43861f2974d",
         "version": 2,
         "source_files": (
             "runtime/mcp_bridge/adapter.py",

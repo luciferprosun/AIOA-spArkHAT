@@ -6,7 +6,6 @@ from functools import wraps
 from types import CodeType, FunctionType
 
 from runtime.core_admission import Capability
-from runtime.memory_patch.audit import decode_audit
 from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.memory_patch.persistence._guardian_writes import _captures, _deny
 from runtime.memory_patch.persistence.idempotency import OperationBinding
@@ -620,6 +619,8 @@ class NativeProducers:
         return joined, audits, intent_boxes
 
     def _versioned_history(self, tx, row, family, audits, *, plan_digest=None):
+        from runtime.memory_patch.audit import decode_audit
+
         owner = self.owner
         before = None
         for revision in range(1, row.revision + 1):
@@ -661,6 +662,8 @@ class NativeProducers:
 
     @staticmethod
     def _audit(tx, audits, key, event_id, proof, binding, digest, before, after):
+        from runtime.memory_patch.audit import decode_audit
+
         audit, box = tx.get(AUDIT, event_id), tx.get(BOX, proof)
         if audit is None or box is None or audit.revision != 1 or box.revision != 1 or event_id in audits:
             _deny()

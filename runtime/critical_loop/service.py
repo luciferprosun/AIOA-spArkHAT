@@ -31,6 +31,8 @@ from .review import (CODING_ROLES, CODING_VERDICT_SCHEMA, CriticalReviewRunner, 
                      ReviewValidationError, SequentialReviewCanceled, SUPPORTED_ROLES,
                      SUPPORTED_SLOT_IDS, build_final_revision_messages, canonical_json,
                      canonical_sha256, coding_verdict, observer_result_metadata)
+from runtime.mission.agent_identity import InvocationRole
+from runtime.mission.model_entrypoint import InvocationPhase, ModelEntrypoint
 
 
 class RunState(str, Enum):
@@ -672,8 +674,9 @@ class CriticalPromptLoopService:
             return self.trace.verify(run_id, reference_manifest)
 
     def _expire_run(self, run):
-        run.token._signal()
-        self._finish(run, 'FAILED', error='RUN_DEADLINE_EXCEEDED')
+        with self._lock:
+            run.token._signal()
+            self._finish(run, 'FAILED', error='RUN_DEADLINE_EXCEEDED')
         run.token.cancel()
 
     def _progress(self, run, state, **updates):
@@ -734,6 +737,15 @@ class CriticalPromptLoopService:
             expected_model = (*config['models'], config['models'][0])[index]
             if stage != SEQUENCE[index] or model != expected_model:
                 raise ExactCallError('GENERATION_STAGE_MISMATCH')
+            role, phase = (
+                (InvocationRole.PRIMARY_AGENT, InvocationPhase.INITIAL) if index == 0 else
+                (InvocationRole.CPL_FINAL_REVISION, InvocationPhase.FINAL) if stage == 'REVISING' else
+                (InvocationRole.CPL_OBSERVER, InvocationPhase.REVIEW)
+            )
+            request = ModelEntrypoint.prepare(
+                request, role, phase=phase, turn_id=run.view['run_id'],
+                sink=run.view.setdefault('invocations', []).append,
+            )
             if run.coding_guard is None:
                 run.view['generation_requests'] += 1
             if live_mission is not None:
@@ -987,7 +999,10 @@ class CriticalPromptLoopService:
             raise ExactCallError('DIRECT_CHAT_SETTLEMENT_HELD')
         receipt = {**result.metadata(), 'billing': 'VERIFIED', 'settlement_sha256': settlement.digest,
                    'readback_sha256': settlement.readback.record_sha256, 'upstream': 'alibaba'}
+        invocation = ModelEntrypoint.wire(execution.call.exact, execution.call.post.body)
+        invocation.update(state='OBSERVED', usage=result.usage, cost_usd=result.cost_usd)
         self._finish(run, 'COMPLETED', final_answer=result.content, provider_results=[receipt],
+                     invocations=[invocation],
                      transport='LIVE_HTTP', live_provider_status='LIVE_COMPLETED_ADVISORY_NOT_TRUTH')
 
     def _execute(self, run):

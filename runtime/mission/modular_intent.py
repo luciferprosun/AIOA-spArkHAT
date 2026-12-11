@@ -25,8 +25,27 @@ OUTPUT_TOKENS = {
 }
 
 HTTPS = re.compile(r'https://[^\s<>"\x27`„”’]+', re.IGNORECASE)
-ACTION = re.compile(r'^(?:(?:please|prosz[eę])[ ,]+)?(?:can you |could you |would you |(?:czy )?mo[zż]esz )?', re.I)
+ACTION = re.compile(r'^(?:(?:please|prosz[eę])[ ,]+)?(?:(?:can|cn|could|would) you |(?:czy )?mo[zż]esz )?', re.I)
 DISCUSSION = re.compile(r'^(?:what|why|how|explain|describe|compare|co|czym|jak|dlaczego|wyjaśnij|opisz|porównaj)\b', re.I)
+_SALUTATION = re.compile(r'^(?:hello|hi|hey|cze[sś][cć]|hej|dzie[nń] dobry)(?:[\s,!]+(?=\S))', re.I)
+
+
+@dataclass(frozen=True, slots=True)
+class IntentFrame:
+    raw_text: str
+    action: str
+    shell: str
+    targets: tuple[tuple[str, int, int], ...]
+
+    @classmethod
+    def parse(cls, text):
+        prose = _SALUTATION.sub('', text.strip(), count=1)
+        action = ACTION.sub('', prose, count=1)
+        patterns = (('https', HTTPS), ('doi', _DOI), ('repository', REPO_NAME),
+                    ('branch', REPO_BRANCH), ('path', REPO_FILE), ('quoted', _QUOTED))
+        targets = tuple((kind, match.start(), match.end()) for kind, pattern in patterns
+                        for match in pattern.finditer(text))
+        return cls(text, action, linguistic(HTTPS.sub('', action)), targets)
 
 
 def linguistic(text):
@@ -35,7 +54,7 @@ def linguistic(text):
     return ''.join(char for char in folded if not unicodedata.combining(char))
 
 
-_NEGATION = re.compile(r"^(?:nie\b|(?:do not|don['’]t|never|cannot|can['’]t)\b)")
+_NEGATION = re.compile(r"^(?:nie\b|(?:i\s+)?(?:do not|don['’]t|never|cannot|can['’]t)\b)")
 _DISCUSSION = re.compile(linguistic(DISCUSSION.pattern))
 _CAPABILITY_PL = re.compile(
     r'(?:(?:czy )?mozesz (?:(?:otwierac|otworzyc|czytac) (?:publiczne )?(?:linki|strony(?: internetowe)?)|'
@@ -52,7 +71,7 @@ _LINK_JOIN = re.compile(r'[\s?.,:!]+(?:or|and|albo|lub|i)\b')
 
 
 def capability_question_language(prompt):
-    normalized = linguistic(prompt.strip())
+    normalized = linguistic(_SALUTATION.sub('', prompt.strip(), count=1))
     if _CAPABILITY_PL.fullmatch(normalized):
         return 'pl'
     if _CAPABILITY_EN.fullmatch(normalized):
@@ -65,17 +84,16 @@ def asks_about_link(prompt):
     urls = public_urls(prompt)
     if not urls:
         return False
-    prose = ' '.join(linguistic(HTTPS.sub(' ', prompt)).split())
+    prose = ' '.join(linguistic(HTTPS.sub(' ', _SALUTATION.sub('', prompt.strip(), count=1))).split())
     if len(urls) > 1:
         prose = _LINK_JOIN.sub(' ', prose)
     return bool(_LINK_CONTENT.fullmatch(prose.strip(' .?!:;()<>[]')))
 
 
 def conversation_only(prompt):
-    action = ACTION.sub('', prompt.strip(), count=1)
-    matching = ACTION.sub('', linguistic(HTTPS.sub('', prompt.strip())), count=1)
-    return (action.startswith(('"', "'", '`', '„', '“')) or bool(_NEGATION.match(matching))
-            or bool(_DISCUSSION.match(matching) and not asks_about_link(prompt)))
+    frame = IntentFrame.parse(prompt)
+    return (frame.action.startswith(('"', "'", '`', '„', '“')) or bool(_NEGATION.match(frame.shell))
+            or bool(_DISCUSSION.match(frame.shell) and not asks_about_link(prompt)))
 
 
 WEB = re.compile(
@@ -87,7 +105,7 @@ _ZENODO = re.compile(r'\bzenodo(?:\.org)?\b', re.I)
 _SEARCH_ACTION = re.compile(r'^(?:search|look up|find|wyszukaj|poszukaj|szukaj|znajd[zź]|znale[zź][cć]|(?:po|wy)?szuka[cć])\b', re.I)
 _ZENODO_SCOPE = re.compile(r'\b(?:(?:on|in|at|na|w)\s+)?zenodo(?:\.org)?\b', re.I)
 _SEARCH_FILLER = re.compile(
-    r'^(?:(?:for|an?|the|articles?|papers?|records?|artyku[lł]\w*|publikacj\w*|prac[ęea])(?:\s+|$))+', re.I)
+    r'^(?:(?:for|an?|the|articles?|papers?|records?|work|artyku[lł]\w*|publikacj\w*|prac[ęea])(?:\s+|$))+', re.I)
 _OTHER_TASK = re.compile(
     r'\b(?:and then|then|also|nast[eę]pnie|potem|a tak[zż]e)\b|'
     r'\b(?:and|i|oraz)\s+(?:download|summari[sz]e|open|send|pobierz|podsumuj|stre[sś][cć]|otw[oó]rz|wy[sś]lij)\b',
@@ -96,14 +114,14 @@ _OTHER_TASK = re.compile(
 
 
 def searches_zenodo(prompt):
-    action = ACTION.sub('', prompt.strip(), count=1)
+    action = IntentFrame.parse(prompt).action
     prose = HTTPS.sub('', action)
     return bool(_ZENODO.search(action) and _SEARCH_ACTION.match(prose) and not DISCUSSION.match(prose))
 
 
 def zenodo_search_query(prompt):
     """Derive one bounded search query from the current owner message."""
-    action = ACTION.sub('', prompt.strip(), count=1)
+    action = IntentFrame.parse(prompt).action
     verb = _SEARCH_ACTION.match(action)
     scopes = list(_ZENODO_SCOPE.finditer(action))
     if not verb or len(scopes) != 1 or not action.isprintable() or HTTPS.search(action) or _OTHER_TASK.search(action):
@@ -150,6 +168,30 @@ REPO_FILE = re.compile(r'(?:`([^\x60\n]+)`|(?<![\w/.-])([\w./-]+\.(?:py|md|txt|j
 BARE_README = re.compile(r'(?<![\w/.-])README(?![\w/.-])', re.I)
 EXPLICIT_REPO_FILE = re.compile(r'\b(?:file|plik)\w*\s+`([^`\n]+)`', re.I)
 REPO_BRANCH = re.compile(r'\b(?:branch|gałąź|gałęzi)\s+`?([\w./-]+)`?', re.I)
+_DOI = re.compile(r'\b10\.[0-9]{4,9}/[^\s<>"`]+', re.I)
+_QUOTED = re.compile(r'```[^\n]*\n[\s\S]*?```|„[^”]+”|“[^”]+”|"[^"]+"|`[^`\n]+`')
+_READ_PROPOSAL = re.compile(r'(?:take a (?:look|peek) at|have a look at|zerknij na|rzuc okiem na)[\s?.:!<>]*')
+INTENT_PLAN_SCHEMA = {
+    'name': 'aioa_intent_plan', 'strict': True, 'schema': {
+        'type': 'object', 'additionalProperties': False,
+        'properties': {
+            'intent': {'type': 'string', 'enum': ['PUBLIC_READ', 'NEEDS_SCOPE']},
+            'start': {'type': 'integer'}, 'end': {'type': 'integer'},
+        },
+        'required': ['intent', 'start', 'end'],
+    },
+}
+
+
+def admits_read_proposal(prompt, proposal, exact_url):
+    """Compare coordinates to the owner span and the already admitted scope."""
+    frame = IntentFrame.parse(prompt)
+    if (type(proposal) is not dict or set(proposal) != {'intent', 'start', 'end'}
+            or proposal['intent'] != 'PUBLIC_READ' or not _READ_PROPOSAL.fullmatch(frame.shell)
+            or type(proposal['start']) is not int or type(proposal['end']) is not int):
+        return False
+    return any(kind == 'https' and (start, end) == (proposal['start'], proposal['end'])
+               and prompt[start:end] == exact_url for kind, start, end in frame.targets)
 INTEGRATION_BRANCH = 'integration/one-aioa-core-muse-mobile-20261101'
 GITHUB_READ = re.compile(r'^(?:list|show|poka[zż]|wymie[nń])\b', re.I)
 GITHUB_READ_KINDS = {
@@ -171,7 +213,7 @@ EXACT_REPLACEMENT = re.compile(
 CONNECTOR = re.compile(r'\b(?:browser lab|mcp)\b', re.I)
 EFFECT = re.compile(
     r'^(?:(?:send(?!\s+me\b)|publish|push|merge|delete|deploy|install|execute|commit|wyślij|opublikuj|'
-    r'wdroż|usuń|zainstaluj|zatwierdź)\b|run\s+(?:python|tests|pytest|the script|this code)\b)', re.I)
+    r'wdroż|usuń|zainstaluj|zatwierdź|wypchnij)\b|run\s+(?:python|tests|pytest|the script|this code)\b)', re.I)
 
 
 @dataclass(frozen=True)
@@ -186,6 +228,7 @@ class Intent:
     github_replacement: tuple[str, str] | None = None
     capability_question: bool = False
     exact_read: str | None = None
+    plan_read: bool = False
 
 
 def public_urls(text):
@@ -291,10 +334,11 @@ def github_read_operations(prose, paths):
 
 def classify(prompt, *, files=False, connector=False, github_grant=False, recent='', has_draft=False,
              repository_context=None):
-    action = ACTION.sub('', prompt.strip(), count=1)
+    frame = IntentFrame.parse(prompt)
+    action = frame.action
     urls = public_urls(action)
     prose = HTTPS.sub('', action)
-    matching = ACTION.sub('', linguistic(HTTPS.sub('', prompt.strip())), count=1)
+    matching = frame.shell
     if not urls and capability_question_language(prompt):
         return Intent(Skill.CHAT, capability_question=True)
     if conversation_only(prompt):
@@ -303,6 +347,10 @@ def classify(prompt, *, files=False, connector=False, github_grant=False, recent
         if len(urls) != 1 or files or connector:
             return Intent(Skill.WEB, 'MOD_EXACT_SOURCE_REQUIRED')
         return Intent(Skill.WEB, exact_read=next(iter(urls)))
+    if _READ_PROPOSAL.fullmatch(matching) and urls:
+        if len(urls) != 1 or files or connector or any(kind == 'quoted' for kind, *_ in frame.targets):
+            return Intent(Skill.WEB, 'MOD_EXACT_SOURCE_REQUIRED')
+        return Intent(Skill.WEB, exact_read=next(iter(urls)), plan_read=True)
     if EFFECT.match(prose):
         return Intent(Skill.CHAT, 'MOD_UNIFIED_EFFECT_HELD')
     if public_download_scope(prompt) or zenodo_download_request(prompt):
@@ -385,7 +433,7 @@ def classify(prompt, *, files=False, connector=False, github_grant=False, recent
             return Intent(Skill.WEB, 'MOD_EXACT_SOURCE_REQUIRED')
         return Intent(Skill.WEB, source=source, exact_read=next(iter(urls)))
     if not DISCUSSION.match(prose) and (
-            WEB.search(prose) or searches_zenodo(action)
+            WEB.search(_QUOTED.sub(' ', prose)) or searches_zenodo(action)
             or _SEARCH_ACTION.match(prose) and re.search(r'\b(?:w internecie|online)\b', prose, re.I)
             or urls and (READ.match(prose) or not prose.strip(' .?!'))):
         return Intent(Skill.WEB, source=source)
