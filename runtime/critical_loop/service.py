@@ -727,6 +727,15 @@ class CriticalPromptLoopService:
                    or redact_secret_text(message.content, known_secrets=self._secrets) != message.content
                    for message in request.messages):
                 raise ExactCallError('CPL_CODING_SENSITIVE_CONTEXT')
+        manager = self.manager
+        if run.coding_guard is not None:
+            if run.expected_fixture_base_url is not None:
+                from providers.config import ProviderManager
+
+                if type(manager) is not ProviderManager:
+                    raise ExactCallError('CPL_CODING_PROVIDER_DENIED')
+            if run.coding_preflight is not None:
+                run.coding_preflight()
         with self._lock:
             if run.view['execution_status'] in TERMINAL:
                 raise ExactCallError('CANCELLED')
@@ -774,16 +783,9 @@ class CriticalPromptLoopService:
                     run.view.setdefault('stage_requests', []).append(dispatch)
                     self._progress(run, stage)
 
-            manager = self.manager
             dispatch_options = {'fixture_dispatch': (before_send, begin_post)}
             if run.expected_fixture_base_url is not None:
-                from providers.config import ProviderManager
-
-                if type(manager) is not ProviderManager:
-                    raise ExactCallError('CPL_CODING_PROVIDER_DENIED')
                 dispatch_options['expected_fixture_base_url'] = run.expected_fixture_base_url
-            if run.coding_preflight is not None:
-                run.coding_preflight()
             if self.scope == 'LIVE' and self._native_coding_transport():
                 def release(body):
                     self._check_execution_guard()

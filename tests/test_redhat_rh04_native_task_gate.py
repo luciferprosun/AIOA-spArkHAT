@@ -549,7 +549,10 @@ class RedHatRH04Tests(unittest.TestCase):
 
         fence = Fence()
         lifecycle = NativeLifecycle.__new__(NativeLifecycle)
-        lifecycle.foundation = SimpleNamespace(runner=SimpleNamespace(execution_gate=gate))
+        lifecycle.foundation = SimpleNamespace(
+            runner=SimpleNamespace(execution_gate=gate),
+            spec=SimpleNamespace(selected_coding=False, openrouter_coding=False),
+        )
         lifecycle.lock = threading.RLock()
         lifecycle._phase = NativePhase.CAPACITY_ADMIN
         lifecycle._fence = fence
@@ -965,6 +968,7 @@ class RedHatRH04Tests(unittest.TestCase):
             target_identity=(repo_stat.st_dev, repo_stat.st_ino, "storage-digest"),
             ref="refs/heads/aioa/native69-fixture", commit_sha="a" * 40,
             tree_sha="b" * 40, target_fingerprint="sha256:" + "c" * 64,
+            coding_artifact_digest=None,
             source=SimpleNamespace(source_base_sha="d" * 40))
         route.capsule = SimpleNamespace(digest="e" * 64, patchset_sha256="f" * 64)
         route.native_stop_cas_gate = gate

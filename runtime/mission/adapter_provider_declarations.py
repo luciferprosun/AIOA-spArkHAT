@@ -20,7 +20,7 @@ _EXACT_HTTP = "OPENAI_COMPATIBLE_EXACT_HTTP"
 PROVIDER_DECLARATIONS = (
     {
         "adapter_id": OPENROUTER_ADAPTER,
-        "implementation_sha256": "cf2326e64a64ab0232d2bc28dfd58642d05b4279bb1e97eea26e69f45db7818a",
+        "implementation_sha256": "67693af66a3aae81665692871ce2645e62eaad479d43e214251f4d752eec00ca",
         "version": 2,
         "source_files": (
             "runtime/critical_loop/fixture.py",
