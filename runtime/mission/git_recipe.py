@@ -28,7 +28,8 @@ def sha256(data):
 
 def git_object(kind, data):
     # SHA1 is Git object identity only; canonical plan/profile authority uses SHA256.
-    return hashlib.sha1(kind.encode() + b' ' + str(len(data)).encode() + b'\0' + data).hexdigest()
+    header = kind.encode('ascii') + b' ' + str(len(data)).encode('ascii') + b'\0'
+    return hashlib.sha1(header + data, usedforsecurity=False).hexdigest()
 
 
 def objects(content, message, parent=None):

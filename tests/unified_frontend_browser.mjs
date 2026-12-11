@@ -25,8 +25,13 @@ const discovery = await fetch(endpoint, {signal: AbortSignal.timeout(3000)});
 assert.equal(discovery.status, 200, 'Chromium did not expose DevTools for this test profile');
 const {Browser: browser, webSocketDebuggerUrl} = await discovery.json();
 assert.match(browser, /Chrome\/|Chromium\//);
-assert.match(webSocketDebuggerUrl, new RegExp(`^ws://127\\.0\\.0\\.1:${debugPort}/devtools/browser/`));
-const socket = new WebSocket(webSocketDebuggerUrl);
+const debuggerUrl = new URL(webSocketDebuggerUrl);
+assert.equal(debuggerUrl.origin, new URL(endpoint.replace(/^http:/, 'ws:')).origin);
+assert.equal(debuggerUrl.username, '');
+assert.equal(debuggerUrl.password, '');
+assert.equal(debuggerUrl.search + debuggerUrl.hash, '');
+assert.match(debuggerUrl.pathname, /^\/devtools\/browser\/[A-Za-z0-9-]+$/);
+const socket = new WebSocket(debuggerUrl);
 await new Promise((resolve, reject) => {
   socket.addEventListener('open', resolve, {once: true});
   socket.addEventListener('error', () => reject(new Error('DevTools connection failed')), {once: true});
@@ -122,8 +127,15 @@ async function viewport(width, height, mobile = false) {
   await call('Emulation.setTouchEmulationEnabled', {enabled: mobile});
 }
 async function screenshot(name, anchor) {
-  const scroll = anchor ? `${selector(anchor)}.scrollIntoView()` : 'window.scrollTo(0, 0)';
-  await evaluate(`document.fonts.ready.then(() => ${scroll})`);
+  await evaluate('document.fonts.ready.then(() => true)');
+  if (anchor) {
+    const {root} = await call('DOM.getDocument', {depth: 0});
+    const {nodeId} = await call('DOM.querySelector', {nodeId: root.nodeId, selector: anchor});
+    assert.ok(nodeId, 'Screenshot anchor was not found');
+    await call('DOM.scrollIntoViewIfNeeded', {nodeId});
+  } else {
+    await evaluate('window.scrollTo(0, 0)');
+  }
   const {data} = await call('Page.captureScreenshot', {format: 'png', fromSurface: true});
   await writeFile(join(evidence, name), Buffer.from(data, 'base64'));
 }

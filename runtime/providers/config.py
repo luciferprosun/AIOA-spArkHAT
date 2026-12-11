@@ -471,6 +471,8 @@ class ProviderManager:
 
     def generate_exact(self, request, cancel, deadline, *, fixture_dispatch=None, expected_fixture_base_url=None):
         """Bounded advisory transport on the same manager; never mutates current_model."""
+        if self._strict_coding is not None:
+            self._reject_legacy_coding()
         if request.direct_chat:
             if request.transport_scope != 'TEST':
                 from runtime.host_authority_platform.core import require_direct_chat_authority
@@ -493,8 +495,6 @@ class ProviderManager:
             if self.free_openrouter:
                 request = replace(request, free_openrouter_route=FREE_READ_UPSTREAM)
             return adapter.generate_exact(request, cancel, deadline)
-        self._reject_legacy_coding()
-
         request.validate()
         provider = request.provider_connection_id
         if provider != self._fixture_provider and 'nosana' in (provider, self._fixture_provider):

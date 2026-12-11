@@ -195,7 +195,11 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
         endpoint = (_resolve(parsed.hostname, check, pinned=pinned, **lookup) if pinned is not None
                     else _resolve(parsed.hostname, check))
         family, kind, protocol, address = endpoint
-        context = ssl.create_default_context() if offline_wire is None else offline_wire
+        if offline_wire is None:
+            context = ssl.create_default_context()
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+        else:
+            context = offline_wire
         open_socket = socket.socket if offline_wire is None else offline_wire.socket
         connection = http.client.HTTPSConnection(parsed.hostname, context=context)
         connection.response_class = _SettlementHTTPResponse if file_response is None else _DownloadHTTPResponse

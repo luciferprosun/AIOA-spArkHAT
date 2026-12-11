@@ -12,6 +12,7 @@ from runtime.mission.alpha_sessions import ALPHA_POLICY_SCHEMA
 from runtime.mission.question import QuestionMission
 from runtime.webapp import WebRuntimeService, make_server
 from tools.admission import PublicFileReads
+from question_operator_fixture import operator_fixture
 
 
 def digest(value):
@@ -111,7 +112,8 @@ def serve_coding(root, state, owner_reads, operator_password):
         return json.dumps({'action': action, 'arguments': json.dumps(arguments), 'answer': result, 'receipts': proof})
 
     try:
-        question = QuestionMission(state, fixture=True, read_workspace=owner_reads, coding_factory=enroll)
+        with operator_fixture(state, operator_password):
+            question = QuestionMission(state, fixture=True, read_workspace=owner_reads, coding_factory=enroll)
         question._fixture.atomic_claim = coding_planner
         serve(question, {'operator_password': operator_password, 'goal': goal, 'answer': answer})
     finally:
@@ -136,7 +138,6 @@ def main(root, mode='alpha'):
     state = root / 'state'
     state.mkdir(mode=0o700)
     password = secrets.token_hex(32)
-    (state / 'operator.env').write_text('AIOA_QUESTION_TOKEN=' + password + '\n')
     owner_root = root / 'owner'
     owner_files = prepare_workspace(owner_root, {'owner.txt': 'Private fixture scope.'})
     owner_reads = PublicFileReads(owner_root, owner_files)
@@ -161,7 +162,8 @@ def main(root, mode='alpha'):
     policy = root / 'alpha-policy.json'
     policy.write_text(json.dumps({'schema': ALPHA_POLICY_SCHEMA, 'enrollments': enrollments}))
 
-    question = QuestionMission(state, fixture=True, read_workspace=owner_reads, alpha_policy=policy)
+    with operator_fixture(state, password):
+        question = QuestionMission(state, fixture=True, read_workspace=owner_reads, alpha_policy=policy)
     question._fixture.atomic_claim = planner
     # Two three-turn missions take 30 fixture requests. Delay the next request
     # so the browser can exercise STOP while the controller is still active.

@@ -54,7 +54,7 @@ _HEX32 = re.compile(r"[0-9a-f]{32}", re.ASCII)
 _HEX40 = re.compile(r"[0-9a-f]{40}", re.ASCII)
 _HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
 _LOGICAL_PROVIDER = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}", re.ASCII)
-_FULL_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)+", re.ASCII)
+_SLUG_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
 _UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)", re.ASCII)
 
 
@@ -100,11 +100,7 @@ def _integer(value, low, high=None) -> None:
 
 
 def _utc(value):
-    # Bound the input before the regex runs: a valid timestamp in this format
-    # is at most 32 chars; this removes the CodeQL py/polynomial-redos finding
-    # on the shared _match() call site (coding_contracts.py:95) at its root.
-    _require(type(value) is str and len(value) <= 32)
-    _match(value, _UTC)
+    _require(type(value) is str and len(value) <= 32 and _UTC.fullmatch(value) is not None)
     try:
         return datetime.fromisoformat(value)
     except ValueError:
@@ -112,11 +108,10 @@ def _utc(value):
 
 
 def _full_slug(value) -> None:
-    # Length check BEFORE the regex: same bound as before, reordered, so the
-    # nested-quantifier _FULL_SLUG pattern never sees an unbounded input.
     _require(type(value) is str and len(value) <= 256)
-    _match(value, _FULL_SLUG)
-    _require(not {part.lower() for part in value.split("/")} & {"auto", "router", "free"})
+    parts = value.split("/")
+    _require(len(parts) >= 2 and all(_SLUG_PART.fullmatch(part) is not None for part in parts))
+    _require(not {part.lower() for part in parts} & {"auto", "router", "free"})
 
 
 def _validate(body) -> None:

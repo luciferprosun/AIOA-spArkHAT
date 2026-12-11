@@ -25,6 +25,7 @@ from runtime.mission.question import QuestionMission
 from runtime.mission.read_agent import MISSIONS_PATH
 from tools.admission import PublicFileReads
 from webapp import WebRuntimeService, make_server
+from question_operator_fixture import operator_fixture
 
 
 def decision(action, path='', query='', answer='', receipts=()):
@@ -40,9 +41,7 @@ class ReadAgentTests(unittest.TestCase):
         self.workspace = Path(approved)
         password = secrets.token_hex(32)
         self.auth = 'Basic ' + base64.b64encode(f'operator:{password}'.encode()).decode()
-        token = self.state / 'operator.env'
-        token.write_text(f'AIOA_QUESTION_TOKEN={password}\n')
-        token.chmod(0o600)
+        self.enterContext(operator_fixture(self.state, password))
         self.destination = 'page-' + secrets.token_hex(3) + '.txt'
         self.random_fact = 'project-color-' + secrets.token_hex(5)
         self.files = {'index.txt': self.destination, self.destination: self.random_fact}

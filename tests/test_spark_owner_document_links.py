@@ -35,6 +35,7 @@ class LocalTLSWire:
         self.address = address
         self.ip = PUBLIC_IP
         self.tls = ssl.create_default_context(cafile=str(certificate))
+        self.tls.minimum_version = ssl.TLSVersion.TLSv1_2
         self.connections = 0
 
     def resolve(self, host, port, *, type):
@@ -95,6 +96,7 @@ def local_site(tmp_path):
                     '-addext', 'subjectAltName=DNS:example.org', '-days', '1',
                     '-out', str(certificate), '-keyout', str(key)], check=True, capture_output=True, timeout=10)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(certificate, key)
     with HTTPServer(('127.0.0.1', 0), Site) as site:
         site.socket = tls.wrap_socket(site.socket, server_side=True)
