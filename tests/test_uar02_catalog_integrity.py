@@ -11,6 +11,7 @@ import test_acr03_coding_ci as ci_fixture
 from runtime.core_admission import Capability
 from runtime.memory_patch.contracts.serialization import canonical_json_bytes, canonical_sha256
 from runtime.mission import mission_capabilities as catalog
+from runtime.mission.warrant import WarrantError
 
 
 class AdapterIntegrityTests(unittest.TestCase):
@@ -39,6 +40,38 @@ class AdapterIntegrityTests(unittest.TestCase):
                 os.mkfifo(first, 0o600)
                 with self.assertRaisesRegex(ValueError, "GITHUB_ADAPTER_IMPLEMENTATION_MISMATCH"):
                     catalog.checked_adapter_binding(adapter, scope="TEST")
+
+    def test_extracted_git_object_source_is_bound_and_fails_closed(self):
+        helper = "runtime/mission/git_objects.py"
+        manifests = [catalog._declared(adapter) for adapter in (
+            catalog.GITHUB_REPOSITORY_ADAPTER, catalog.GITHUB_PUBLICATION_ADAPTER, catalog.NATIVE_ADAPTER,
+        )]
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home).resolve()
+            for name in {name for row in manifests for name in row["source_files"]}:
+                fixture = root / name
+                fixture.parent.mkdir(parents=True, exist_ok=True)
+                fixture.write_bytes((catalog._SOURCE_ROOT / name).read_bytes())
+
+            fixture = root / helper
+            original = fixture.read_bytes()
+            matching_file = root / "matching-source.py"
+            matching_file.write_bytes(original)
+            with patch.object(catalog, "_SOURCE_ROOT", root):
+                for state in ("original", "drift", "missing", "symlink"):
+                    if state == "drift":
+                        fixture.write_bytes(original + b"\n# fixture drift\n")
+                    elif state == "missing":
+                        fixture.unlink()
+                    elif state == "symlink":
+                        fixture.symlink_to(matching_file)
+                    for row in manifests:
+                        with self.subTest(adapter=row["adapter_id"], source=state):
+                            if state == "original":
+                                catalog._check_manifest(row)
+                            else:
+                                with self.assertRaisesRegex(WarrantError, "GITHUB_ADAPTER_IMPLEMENTATION_MISMATCH"):
+                                    catalog._check_manifest(row)
 
     def test_manifest_drift_mid_observation_cannot_fetch_again_or_replace_history(self):
         case = ci_fixture.CodingCITests()

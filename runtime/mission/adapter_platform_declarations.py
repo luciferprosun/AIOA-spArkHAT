@@ -23,7 +23,7 @@ PLATFORM_DECLARATIONS = (
     ),
     dict(
         adapter_id=SQLITE_ADAPTER, family="MEMORY", scope="DESCRIPTIVE", production="LOCAL_EXISTING",
-        implementation_sha256="24a38c11855b061bca7d2e8f7d40dbf602cb29f0913003bf4d39964dd2c2161f",
+        implementation_sha256="533873bdf8807f0764cd915ed0015b7cf4aeacb0064556b912f4683aa90d6abd",
         version=2,
         source_files=("runtime/memory_patch/persistence/ports.py", "runtime/meta_hackathon/runtime_adapter.py"),
         capabilities={"sqlite_core_records": "scoped_record_transactions"},
@@ -37,7 +37,7 @@ PLATFORM_DECLARATIONS = (
     ),
     dict(
         adapter_id="memory.json-fixture", family="MEMORY", scope="DESCRIPTIVE", production="DISABLED",
-        implementation_sha256="b9073243710d06ddaf2c21684d4b8cdd83dfb0f1e57c2293d1703e7d3b86958e",
+        implementation_sha256="f02c29cec4aac0c7adfa9ff854f6f169ba6fb35ea64fc572cba9af91af8aa89c",
         version=2,
         source_files=("runtime/personal_ai_fixture.py", "runtime/meta_hackathon/runtime_adapter.py"),
         capabilities={"fixture_core_records": "retain_disposable_core_records"},
@@ -51,7 +51,7 @@ PLATFORM_DECLARATIONS = (
     ),
     dict(
         adapter_id="interface.muse-planning", family="INTERFACE", scope="DESCRIPTIVE", production="HELD",
-        implementation_sha256="487a2a40da2945436784cd9118611a4877c0b683f74cea727cd904d217a1ce2f",
+        implementation_sha256="70d1af65e43c26ccb3bbcce1c1306e4f210e708d08911b0474a687af23b3769d",
         version=2,
         source_files=("runtime/meta_hackathon/muse_plan.py", "runtime/meta_hackathon/mission_service.py",
                       "runtime/meta_hackathon/runtime_adapter.py", "runtime/webapp.py"),
@@ -81,7 +81,7 @@ PLATFORM_DECLARATIONS = (
     ),
     dict(
         adapter_id="interface.mobile-gateway", family="INTERFACE", scope="DESCRIPTIVE", production="HELD",
-        implementation_sha256="615a4673c878451a75997af065600f6ce8d9b3779321d8c5931e26ffece54e2c",
+        implementation_sha256="fc2b15ef81ce806717857f1b70f04e45b8722893397bc97d15c9402103f17101",
         version=2,
         source_files=("runtime/mobile_gateway/service.py", "runtime/mobile_gateway/pairing.py",
                       "runtime/mobile_gateway/views_v2.py", "runtime/mobile_gateway/wire.py",
@@ -98,10 +98,11 @@ PLATFORM_DECLARATIONS = (
     ),
     dict(
         adapter_id=NATIVE_ADAPTER, family="NATIVE", scope="DESCRIPTIVE", production="DISABLED",
-        implementation_sha256="12d3d326c65735d93e14084c03908b5e86ae602ec20075d427cf4b930baeaf07",
+        implementation_sha256="b3dc7db00588572a048a9ec716368c4b016cb170d70665622e952b5cd16da451",
         version=2,
         source_files=("runtime/red_hat/native_qualification.py", "runtime/red_hat/authenticated_boundary.py",
-                      "runtime/red_hat/sequenced_boundary.py", "runtime/mission/git_publish.py"),
+                      "runtime/red_hat/sequenced_boundary.py", "runtime/mission/git_publish.py",
+                      "runtime/mission/git_objects.py"),
         capabilities={"native_git_effect": "qualified_native_git_witness"},
         routes=("NativeQualificationPort",), schemas={"input": ("ExactNativeIntent",), "output": ("SignedWitness",)},
         transport="RETAINED_NATIVE_QUALIFICATION_CONTRACT", destinations=(),

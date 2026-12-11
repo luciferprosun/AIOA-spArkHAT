@@ -164,6 +164,30 @@ class GitHubAdapterManifestTests(unittest.TestCase):
             with self.subTest(length=len(raw)), self.assertRaisesRegex(WarrantError, "GITHUB_ADAPTER_MANIFEST_SCHEMA"):
                 manifests.validate_adapter_manifests(raw)
 
+    def test_pre_extraction_approvals_are_stale(self):
+        approvals = {
+            manifests.GITHUB_REPOSITORY_ADAPTER: (
+                "19288135ebbfc3e34c03d66035d24a28a4a593db7e64d835656d7548d6c68ab6",
+                "10c247ad6ab66fbec0e36dadbd6a030f116f7d306feb323b8f78d1c9751df935",
+            ),
+            manifests.GITHUB_PUBLICATION_ADAPTER: (
+                "9d990ae53e1d0a1d78566eb4b9f712f5a58bd262cc717253f99e8305ca24b1aa",
+                "4e3a9482a515e3dc64b2c9b63a23360ccec74b638fd6889fdbd2f70c9fa4b019",
+            ),
+        }
+        for adapter, (old_manifest, old_implementation) in approvals.items():
+            with self.subTest(adapter=adapter):
+                current = manifests.checked_adapter_binding(adapter, scope="TEST")
+                manifests.require_current_adapter_binding(adapter, current, scope="TEST")
+                with self.assertRaisesRegex(WarrantError, "GITHUB_ADAPTER_AUTHORIZATION_STALE"):
+                    manifests.require_current_adapter(adapter, old_manifest, scope="TEST")
+                for stale in (
+                    {"manifest_sha256": old_manifest, "implementation_sha256": old_implementation},
+                    {"implementation_sha256": old_implementation},
+                ):
+                    with self.assertRaisesRegex(WarrantError, "GITHUB_ADAPTER_AUTHORIZATION_STALE"):
+                        manifests.require_current_adapter_binding(adapter, {**current, **stale}, scope="TEST")
+
     def test_bad_manifest_digest_is_rejected(self):
         for digest in ("invalid-digest", hashlib.sha256(b"different manifest").hexdigest()):
             altered = copy.deepcopy(self.envelope)

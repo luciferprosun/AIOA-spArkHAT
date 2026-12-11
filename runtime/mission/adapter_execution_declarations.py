@@ -146,7 +146,7 @@ EXECUTION_DECLARATIONS = (
     },
     {
         "adapter_id": "mcp.core-mission-read",
-        "implementation_sha256": "07dd3a1fba00906b427347ca021d21dc1594839c773ef197b05bf43861f2974d",
+        "implementation_sha256": "bbef707d1a36b8d0c44b17ad7548a777cafd053d762c6d78f120d926e1d6174c",
         "version": 2,
         "source_files": (
             "runtime/mcp_bridge/adapter.py",

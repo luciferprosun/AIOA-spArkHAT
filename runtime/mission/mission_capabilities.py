@@ -76,8 +76,8 @@ def _catalog(declarations):
 # are descriptive identifiers. The Core's registered handlers own execution.
 _ADAPTER_MANIFESTS = _catalog((
     _declare(
-        GITHUB_REPOSITORY_ADAPTER, "10c247ad6ab66fbec0e36dadbd6a030f116f7d306feb323b8f78d1c9751df935",
-        ("runtime/mission/coding_mission.py", "runtime/mission/git_publish.py",
+        GITHUB_REPOSITORY_ADAPTER, "9f2ae32890891d9d451e2475fb642a9ad88423686fef64c3ea1cc081ad856092",
+        ("runtime/mission/coding_mission.py", "runtime/mission/git_publish.py", "runtime/mission/git_objects.py",
          "runtime/mission/mission_authority.py", "runtime/mission/mission_intake.py", "runtime/mission/patchset.py"),
         version=2,
         capabilities={"repository_inspection": "inspect_enrolled_export"},
@@ -92,10 +92,11 @@ _ADAPTER_MANIFESTS = _catalog((
         redaction=("PUBLIC_SOURCE_TEXT_ONLY",), audit=("SIGNED_SOURCE_INSPECTION",),
     ),
     _declare(
-        GITHUB_PUBLICATION_ADAPTER, "4e3a9482a515e3dc64b2c9b63a23360ccec74b638fd6889fdbd2f70c9fa4b019",
+        GITHUB_PUBLICATION_ADAPTER, "ef42ca0374488e4b3296678c59466b970bcb5be4803b86b8444a5b140eedca27",
         ("runtime/mcp_bridge/github_remote.py", "runtime/meta_hackathon/github_write.py",
          "runtime/mission/coding_mission.py", "runtime/mission/coding_publication.py", "runtime/mission/git_publish.py",
-         "runtime/mission/github_qualification.py", "runtime/service_guard/service.py"),
+         "runtime/mission/git_objects.py", "runtime/mission/github_qualification.py",
+         "runtime/service_guard/service.py"),
         version=2,
         capabilities={"remote_commit_publication": "create_commit", "branch_creation": "create_ref",
                       "draft_pull_request": "create_draft_pull_request"},
