@@ -225,15 +225,19 @@ class ConnectRegistry:
         require(transport == public_navigation.TRANSPORT, 'BROWSER_DOCUMENT_TRANSPORT_DENIED')
         return broker.read, broker.verify
 
-    def agent_document(self, session, request_id, urls, protected, guard, *, transport=public_navigation.TRANSPORT):
+    def agent_document(self, session, request_id, urls, protected, guard, *, transport=public_navigation.TRANSPORT,
+                       exact_query=False):
         require(guard is not None, 'CONNECT_OWNER_REQUIRED')
         guard()
         read, verify = self.document_readers(transport)
         require(len(urls) == 1, 'MOD_EXACT_SOURCE_REQUIRED')
         url, = urls
-        origin = 'https://' + page_url(url).hostname
+        require(not exact_query or transport == public_navigation.TRANSPORT, 'BROWSER_DOCUMENT_TRANSPORT_DENIED')
+        origin = 'https://' + page_url(url, exact_query=exact_query).hostname
         request = public_navigation.NavigationRequest.from_owner(
-            session, request_id, {'url': url, 'origin': origin}, protected)
+            session, request_id, {'url': url, 'origin': origin}, protected, exact_query=exact_query)
+        if exact_query:
+            read, verify = partial(read, exact_query=True), partial(verify, exact_query=True)
         return request, partial(self._read_agent_document, request, read, verify, guard)
 
     @staticmethod

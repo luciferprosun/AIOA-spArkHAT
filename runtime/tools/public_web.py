@@ -33,7 +33,7 @@ _ZENODO_ID = r'[1-9][0-9]{0,18}'
 _DOI = re.compile(r'10\.[0-9]{4,9}/[-._;()/+:A-Z0-9]{1,160}', re.ASCII | re.IGNORECASE)
 
 
-def page_url(url, *, search=False):
+def page_url(url, *, search=False, exact_query=False):
     """Validate the authority and request target before DNS or user display."""
     try:
         parsed = urlsplit(url)
@@ -47,7 +47,7 @@ def page_url(url, *, search=False):
                 or host.rsplit('.', 1)[-1].isdigit()
                 or host.endswith(('.localhost', '.local', '.internal', '.onion', '.test', '.invalid'))
                 or any(label.startswith('xn--') for label in host.split('.'))
-                or ('?' in url and not search) or contains_sensitive_material(decoded)):
+                or ('?' in url and not (search or exact_query)) or contains_sensitive_material(decoded)):
             raise ValueError
         record = (host == _ZENODO_HOST and not parsed.query
                   and re.fullmatch(rf'/api/records/{_ZENODO_ID}', parsed.path))
@@ -119,10 +119,11 @@ def _public_ipv4_endpoint(address):
         return False
 
 
-def origin_page_url(url, origin):
+def origin_page_url(url, origin, *, exact_query=False):
     """Validate a document request against one exact HTTPS origin."""
-    parsed = page_url(url)
-    if origin != f'https://{parsed.hostname}' or not (url == origin or url.startswith(origin + '/')):
+    parsed = page_url(url, exact_query=exact_query)
+    if origin != f'https://{parsed.hostname}' or not (
+            url == origin or url.startswith(origin + '/') or exact_query and url.startswith(origin + '?')):
         raise ExactCallError('WEB_ORIGIN_DENIED')
     return parsed
 
@@ -174,18 +175,20 @@ class _DownloadHTTPResponse(_SettlementHTTPResponse):
 
 
 def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, origin=None,
-         offline_wire=None, origin_pins=None, file_response=None, allowed_urls=None):
+         offline_wire=None, origin_pins=None, file_response=None, allowed_urls=None, exact_query=False):
     def check():
         cancel.check(deadline)
 
     pinned = origin_pins
     if origin is not None and pinned is None:
         pinned = set()
+    query_url = url if exact_query and pinned is not None else None
     for _ in range(3):
         check()
         if allowed_urls is not None and not allowed_urls(url):
             raise ExactCallError('WEB_REDIRECT_DENIED')
-        parsed = origin_page_url(url, origin) if pinned is not None else page_url(url, search=search)
+        parsed = (origin_page_url(url, origin, exact_query=url == query_url)
+                  if pinned is not None else page_url(url, search=search))
         if protected(unquote(url)):
             raise ExactCallError('WEB_PROTECTED_VALUE')
         lookup = {} if offline_wire is None else {'lookup_host': offline_wire.resolve}
@@ -219,7 +222,7 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
                 check()
                 transport.do_handshake()
                 target = parsed.path or '/'
-                if parsed.query:
+                if parsed.query or url == query_url and '?' in url:
                     target += '?' + parsed.query
                 check()
                 connection.request('GET', target, headers={
@@ -448,9 +451,9 @@ class DocumentLinkStep:
         self.body_sha256 = hashlib.sha256(body).hexdigest()
 
 
-def fetch_origin_document(url, origin, cancel, deadline, *, protected, offline_wire=None):
+def fetch_origin_document(url, origin, cancel, deadline, *, protected, offline_wire=None, exact_query=False):
     """Read one bounded, anonymous document. This port cannot fetch subresources."""
-    origin_page_url(url, origin)
+    origin_page_url(url, origin, exact_query=exact_query)
     step = _DOCUMENT_STEP.get()
     if step is not None:
         if step.used or (url, origin) != (step.url, step.origin):
@@ -458,7 +461,8 @@ def fetch_origin_document(url, origin, cancel, deadline, *, protected, offline_w
         step.used = True
     final_url, content_type, body, _ = _get(url, cancel, deadline, protected=protected,
                                            origin=origin, offline_wire=offline_wire,
-                                           origin_pins=step.pins if step is not None else None)
+                                           origin_pins=step.pins if step is not None else None,
+                                           **({'exact_query': True} if exact_query else {}))
     if step is not None:
         step.observe(final_url, content_type, body, protected)
     return final_url, content_type, body

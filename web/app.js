@@ -2525,7 +2525,7 @@ function mountCodingWorkspace(post, explain) {
     failed(stopped) { projectStatus.textContent = stopped ? 'HELD · STOP requested' : 'UNKNOWN · Draft turn did not settle'; }};
 }
 
-function mountCommanderWorkspace(inventory, githubWorkspace) {
+function mountCommanderWorkspace(inventory, githubWorkspace, runDiagnostic) {
   const panel = document.createElement('section');
   panel.className = 'review-card agent-workspace commander-workspace';
   panel.hidden = true;
@@ -2533,7 +2533,7 @@ function mountCommanderWorkspace(inventory, githubWorkspace) {
   heading.textContent = 'Offline Browser Lab and MCP diagnostics';
   const options = document.createElement('fieldset');
   const legend = document.createElement('legend');
-  legend.textContent = 'Run a diagnostic with the next message';
+  legend.textContent = 'Run a diagnostic';
   options.append(legend);
   const names = {
     browser_preview: 'Browser Lab (synthetic, offline)',
@@ -2542,18 +2542,18 @@ function mountCommanderWorkspace(inventory, githubWorkspace) {
     mcp_public_license: 'MCP public license',
     'github.official_mcp_license': 'Official GitHub MCP',
   };
-  const inputs = [];
+  const actions = [];
   const availability = document.createElement('ul');
   for (const [id, tool] of Object.entries(inventory)) {
     const name = names[id] || id;
     if (tool.selectable) {
-      const label = document.createElement('label');
-      const input = document.createElement('input');
-      input.type = 'checkbox';
-      input.value = id;
-      inputs.push(input);
-      label.append(input, ' ' + name);
-      options.append(label);
+      const action = document.createElement('button');
+      action.type = 'button';
+      action.className = 'button';
+      action.textContent = 'Run ' + name;
+      action.addEventListener('click', () => void runDiagnostic(id));
+      actions.push(action);
+      options.append(action);
     }
     const item = document.createElement('li');
     item.textContent = [name, tool.status, tool.scope, tool.reason].filter(Boolean).join(' · ');
@@ -2674,10 +2674,9 @@ function mountCommanderWorkspace(inventory, githubWorkspace) {
       branch.dispatchEvent(new Event('change'));
     },
     context: () => repository.value && branch.value ? {repository: repository.value, branch: branch.value} : undefined,
-    selection: () => inputs.filter(input => input.checked).map(input => input.value),
-    setSending: (value, reset = true) => {
-      options.disabled = github.disabled = value;
-      if (!value && reset) for (const input of inputs) input.checked = false;
+    setSending: (value, canDiagnose) => {
+      github.disabled = value;
+      for (const action of actions) action.disabled = value || !canDiagnose;
     },
   };
 }
@@ -3019,7 +3018,8 @@ async function mountModularChat() {
     prompt.focus();
   }) : null;
   const coding = view.coding_workspace ? mountCodingWorkspace(post, explain) : null;
-  const commander = view.commander_workspace ? mountCommanderWorkspace(view.commander_workspace, view.github_workspace) : null;
+  const commander = view.commander_workspace
+    ? mountCommanderWorkspace(view.commander_workspace, view.github_workspace, runDiagnostic) : null;
   const autonomous = view.modes.SWARM === 'READY' ? mountAutonomousMission(
     post, code => { status.textContent = explain(code); }, view.coding_workspace) : null;
   const search = node('input');
@@ -3086,6 +3086,11 @@ async function mountModularChat() {
     skillList.append(node('li', label + ' · ' + skillStates[id] + ' · up to ' + view.unified.output_tokens[id] + ' output tokens'));
   }
   skills.append(skillList);
+  const downloadCapability = view.unified.capabilities?.find(item => item.id === 'public_download');
+  if (downloadCapability?.readiness === 'READY') {
+    const limits = Object.fromEntries(downloadCapability.limits);
+    skills.append(node('p', `Public downloads · ${limits.attempts} attempts · ${limits.wire_bytes / 1048576} MiB total wire · ${limits.seconds} s session budget`));
+  }
   if (commander) {
     commander.panel.hidden = false;
     // Transitional compatibility controls: public research does not use this panel.
@@ -3093,7 +3098,10 @@ async function mountModularChat() {
     const permissions = details('Diagnostics');
     permissions.append(commander.panel);
     settings.append(permissions);
-    if (commander.contextPanel) settings.append(commander.contextPanel);
+    if (commander.contextPanel) {
+      commander.contextPanel.addEventListener('change', controls);
+      settings.append(commander.contextPanel);
+    }
   }
 
   let catalog = Object.entries(view.models || {}).filter(([, scope]) => scope !== 'HELD')
@@ -3355,7 +3363,7 @@ async function mountModularChat() {
     const active = Boolean(autonomous?.isActive());
     const nosanaTurn = isNosanaModel(models.value);
     const githubPrompt = view.github_workspace && (commander?.context() || /\bgithub\b|\b[\w.-]+\/[\w.-]+\b/i.test(prompt.value));
-    const localPrompt = view.modes.AGENT === 'READY' && /\bzenodo\b|\b(?:download|pobierz) https:\/\/|\b(?:verified|zweryfikowany) PDF [a-f0-9]{32}/i.test(prompt.value);
+    const localPrompt = view.modes.AGENT === 'READY' && /\bzenodo\b|https:\/\/|\b(?:verified|zweryfikowany) PDF [a-f0-9]{32}|\b(?:can you|(?:czy )?mo[zż]esz)\s+(?:open links|access the internet|otwiera[cć] linki|otworzy[cć] linki|korzysta[cć] z internetu)/i.test(prompt.value);
     send.disabled = sending || connectBusy || active || (!models.value && !githubPrompt && !localPrompt);
     stop.disabled = stopping || !(sending || connectBusy || active || proposal || documentActions);
     approveRead.disabled = sending || connectBusy || active;
@@ -3364,7 +3372,33 @@ async function mountModularChat() {
     prompt.readOnly = sending;
     refresh.disabled = loading || sending || active;
     workspace?.setSending(sending || active || nosanaTurn);
-    commander?.setSending(sending || active || nosanaTurn, false);
+    commander?.setSending(sending || active || nosanaTurn,
+      catalog.some(model => model.id === models.value && model.agent_supported));
+  }
+
+  async function runDiagnostic(tool) {
+    const diagnosticPrompt = {
+      browser_preview: 'Use the Browser Lab for a synthetic offline preview.',
+      mcp_git_status: 'Read the isolated checkout through MCP Git status.',
+      mcp_public_license: 'Read the public LICENSE through MCP.',
+    }[tool];
+    if (!diagnosticPrompt || sending || connectBusy || autonomous?.isActive()
+        || !catalog.some(model => model.id === models.value && model.agent_supported)) return;
+    sending = true;
+    controls();
+    status.textContent = 'Running diagnostic';
+    try {
+      const result = await post('chat', {id: requestId(), mode: 'AUTO', model: models.value,
+        prompt: diagnosticPrompt, commander: [tool]});
+      commander.showResult(result);
+      showActivity(result.events || [], {tool_receipts: result.tool_receipts});
+      status.textContent = result.reason ? explain(result.reason) : result.agent_state || result.state;
+    } catch (error) {
+      status.textContent = explain(error.message);
+    } finally {
+      sending = false;
+      controls();
+    }
   }
   function showModels() {
     const term = search.value.toLowerCase().trim();
@@ -3707,11 +3741,9 @@ async function mountModularChat() {
     const nosanaTurn = isNosanaModel(model);
     const id = crypto.randomUUID().replaceAll('-', '');
     let selection;
-    let toolSelection;
     try {
       if (!nosanaTurn) {
         selection = workspace?.selection();
-        toolSelection = commander?.selection();
       }
     } catch (error) {
       status.textContent = explain(error.message);
@@ -3758,7 +3790,6 @@ async function mountModularChat() {
       const request = {id, prompt: message, model,
         mode: managedCodingModel ? 'CODING' : nosanaTurn ? 'DIRECT_CHAT' : 'AUTO'};
       if (!managedCodingModel && !nosanaTurn) Object.assign(request, {workspace: selection,
-        commander: toolSelection?.length ? toolSelection : undefined,
         repository_context: publicDownload || artifactRequest ? undefined : commander?.context(),
         mission, hat: profile.value || undefined});
       const result = await post('chat', request);
@@ -3836,7 +3867,6 @@ async function mountModularChat() {
       clearInterval(poll);
       sending = false;
       coding?.setSending(false);
-      commander?.setSending(false);
       controls();
       if (proposal) approveRead.focus();
     }

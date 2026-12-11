@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 import re
+import unicodedata
 
 from runtime.mission.modular_pdf import requested
 
@@ -23,9 +24,28 @@ OUTPUT_TOKENS = {
     **dict.fromkeys((Skill.WEB, Skill.PDF, Skill.FILES, Skill.CONNECTOR, Skill.MISSION), 3072),
 }
 
-HTTPS = re.compile(r'https://[^\s<>"\x27`]+', re.IGNORECASE)
-ACTION = re.compile(r'^(?:(?:please|prosz[eę])[ ,]+)?(?:can you |could you |(?:czy )?mo[zż]esz )?', re.I)
+HTTPS = re.compile(r'https://[^\s<>"\x27`„”’]+', re.IGNORECASE)
+ACTION = re.compile(r'^(?:(?:please|prosz[eę])[ ,]+)?(?:can you |could you |would you |(?:czy )?mo[zż]esz )?', re.I)
 DISCUSSION = re.compile(r'^(?:what|why|how|explain|describe|compare|co|czym|jak|dlaczego|wyjaśnij|opisz|porównaj)\b', re.I)
+def linguistic(text):
+    """Normalize only text used to recognize intent, never a request target."""
+    folded = unicodedata.normalize('NFKD', text.casefold().replace('ł', 'l'))
+    return ''.join(char for char in folded if not unicodedata.combining(char))
+
+
+_NEGATION = re.compile(r"^(?:nie\b|(?:do not|don['’]t|never|cannot|can['’]t)\b)")
+_DISCUSSION = re.compile(linguistic(DISCUSSION.pattern))
+_CAPABILITY = re.compile(
+    r'(?:(?:czy )?mozesz (?:otwierac (?:publiczne )?linki|otworzyc (?:publiczne )?linki|czytac strony|korzystac z internetu|'
+    r'(?:przeszukiwac|przegladac) (?:internet|siec))|'
+    r'(?:can|could) you (?:open (?:public )?links|read (?:web )?pages|'
+    r'(?:access|browse|search|use) (?:the )?(?:internet|web)))[?!.]*')
+
+
+def conversation_only(prompt):
+    action = ACTION.sub('', prompt.strip(), count=1)
+    matching = ACTION.sub('', linguistic(HTTPS.sub('', prompt.strip())), count=1)
+    return (action.startswith(('"', "'", '`', '„', '“')) or bool(_NEGATION.match(matching) or _DISCUSSION.match(matching)))
 WEB = re.compile(
     r'\b(?:search|research|look up|verify online|check online|find (?:public |current )?sources|'
     r'public https|fresh (?:public|page)|on (?:the web|wikipedia)|wyszukaj|poszukaj|'
@@ -69,9 +89,10 @@ def zenodo_search_query(prompt):
         return None
     return query
 
-READ = re.compile(
-    r'^(?:read|fetch|open|visit|summari[sz]e|check|review|verify|use|przeczytaj|otwórz|'
-    r'odczytaj|streść|sprawdź|podsumuj|zbadaj|użyj)\b', re.I)
+_READ_VERBS = ('read|fetch|open|visit|summari[sz]e|check|review|verify|use|przeczytaj|otwórz|'
+               'odczytaj|streść|sprawdź|podsumuj|zbadaj|użyj')
+READ = re.compile(rf'^(?:{_READ_VERBS})\b', re.I)
+_READ_ACTION = re.compile(rf'^(?:{linguistic(_READ_VERBS)}|otworzyc|przeczytac|odczytac|sprawdzic|odwiedz|odwiedzic)\b')
 FOLLOW_UP = re.compile(r'\b(?:same (?:page|link|source)|that (?:page|link|source)|'
                        r'(?:tę|tą|tej|tej samej) stron\w*|ten sam link|z tego źródła)\b', re.I)
 MISSION = re.compile(
@@ -131,10 +152,26 @@ class Intent:
     zenodo_query: str | None = None
     github_tools: tuple[str, ...] = ()
     github_replacement: tuple[str, str] | None = None
+    capability_question: bool = False
+    exact_read: str | None = None
 
 
 def public_urls(text):
-    return set(url.rstrip('.,;)]') for url in HTTPS.findall(text))
+    urls = set()
+    for match in HTTPS.finditer(text):
+        url = match[0]
+        # A query may contain terminal punctuation. Remove a surrounding
+        # prose delimiter only when its matching opening delimiter is present.
+        preceding = text[match.start() - 1:match.start()]
+        closing = {'(': ')', '[': ']'}.get(preceding)
+        if closing:
+            end = url.rstrip('.,;!')
+            if end.endswith(closing) and end.count(closing) > end.count(preceding):
+                url = end[:-1]
+        if '?' not in url and preceding not in ('<', '"', "'", '`'):
+            url = url.rstrip('.,;!')
+        urls.add(url)
+    return urls
 
 
 def public_download_scope(prompt):
@@ -225,6 +262,11 @@ def classify(prompt, *, files=False, connector=False, github_grant=False, recent
     action = ACTION.sub('', prompt.strip(), count=1)
     urls = public_urls(action)
     prose = HTTPS.sub('', action)
+    matching = ACTION.sub('', linguistic(HTTPS.sub('', prompt.strip())), count=1)
+    if not urls and _CAPABILITY.fullmatch(linguistic(prompt.strip())):
+        return Intent(Skill.CHAT, capability_question=True)
+    if conversation_only(prompt):
+        return Intent(Skill.CHAT)
     if EFFECT.match(prose):
         return Intent(Skill.CHAT, 'MOD_UNIFIED_EFFECT_HELD')
     if public_download_scope(prompt) or zenodo_download_request(prompt):
@@ -243,10 +285,11 @@ def classify(prompt, *, files=False, connector=False, github_grant=False, recent
                       github=(name, next(iter(branches), ref), next(iter(paths))),
                       github_tools=('github_source',), github_replacement=(patch['before'], patch['after']))
     drafting = DRAFT.match(prose) and (CODE.search(prose) or has_draft and REVISE.search(prose))
+    read = _READ_ACTION.match(matching)
     repo = (REPO.search(prose) or REPO_URL.search(action)
-            or READ.match(prose) and not urls and REPO_NAME.search(prose)
+            or read and not urls and REPO_NAME.search(prose)
             and (BARE_README.search(prose) or REPO_FILE.search(prose))
-            or repository_context and (READ.match(prose) or GITHUB_READ.match(prose))
+            or repository_context and (read or GITHUB_READ.match(prose))
             and (BARE_README.search(prose) or REPO_FILE.search(prose)
                                        or any(re.search(pattern, prose, re.I)
                                               for pattern in GITHUB_READ_KINDS.values())))
@@ -271,7 +314,7 @@ def classify(prompt, *, files=False, connector=False, github_grant=False, recent
         return Intent(Skill.WEB, None if query else 'ZENODO_QUERY_SELECTION_REQUIRED', zenodo_query=query)
     if CONNECTOR.search(prose) and not DISCUSSION.match(prose) and not connector:
         return Intent(Skill.CONNECTOR, 'MOD_EXPLICIT_TOOL_CONSENT_REQUIRED')
-    github_read = repo and (READ.match(prose) or GITHUB_READ.match(prose))
+    github_read = repo and (read or GITHUB_READ.match(prose))
     if github_read:
         if ambiguous or not github_grant and (
                 not target or re.search(r'\b(?:file|diff|plik)\w*\b', prose, re.I) and not target[2]):
@@ -301,6 +344,10 @@ def classify(prompt, *, files=False, connector=False, github_grant=False, recent
     source = next(iter(urls)) if len(urls) == 1 and not public_urls(action) else None
     if requested(prose) and not DISCUSSION.match(prose):
         return Intent(Skill.PDF, source=source)
+    if urls and (read or not prose.strip(' .?!()<>')):
+        if len(urls) != 1 or GITHUB_EFFECT.search(matching) or re.search(r'\b(?:i nie|and (?:do not|don.t))\b', matching):
+            return Intent(Skill.WEB, 'MOD_EXACT_SOURCE_REQUIRED')
+        return Intent(Skill.WEB, source=source, exact_read=next(iter(urls)))
     if not DISCUSSION.match(prose) and (
             WEB.search(prose) or searches_zenodo(action)
             or _SEARCH_ACTION.match(prose) and re.search(r'\b(?:w internecie|online)\b', prose, re.I)

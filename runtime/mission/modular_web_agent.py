@@ -2,7 +2,6 @@
 from decimal import Decimal, localcontext
 import hashlib
 import json
-import re
 import time
 from dataclasses import asdict
 from urllib.parse import unquote
@@ -13,6 +12,7 @@ from runtime.browser_agent.public_navigation import ChromiumReadback
 from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.secret_redaction import contains_sensitive_material
 from runtime.tools import public_web
+from runtime.mission.modular_intent import public_urls
 
 MAX_TOOL_CALLS = 2
 DOWNLOAD_TOOL = 'web_download'
@@ -66,16 +66,63 @@ class WebAgentTurn:
         self.download_excerpt_sha256 = None
         self.summary_error = None
 
+    def _read_document(self, cancel, deadline, protected, progress):
+        scope, read_document = self.bound_document
+        readback = read_document(cancel, min(deadline, time.monotonic() + 10), protected)
+        document = readback.document
+        page = {
+            'requested_url': scope.url, 'url': document.final_url, 'title': document.title,
+            'http_status': 200, 'truncated': document.truncated, 'receipt': readback.receipt,
+            'document_sha256': document.document_sha256,
+            'excerpt_sha256': hashlib.sha256(document.text.encode()).hexdigest(),
+        }
+        if isinstance(readback, ChromiumReadback):
+            page['content_type'] = readback.content_type
+        self.page_reads.append(page)
+        self.sources.append(document.final_url)
+        progress('TOOL_RESULT', 'web_fetch', readback.receipt['transport'])
+        return readback
+
+    def run_public_read(self, cancel, protected_values, progress):
+        scope, _ = self.bound_document
+        deadline = time.monotonic() + 10
+        self.execution = {
+            'operation_id': scope.request_id, 'adapter': 'PublicNavigationBroker.read',
+            'scope': scope.origin, 'invoked': False, 'status': 'NOT_STARTED',
+            'plan_sha256': scope.digest,
+        }
+
+        def protected(value, *, detect_common=True):
+            return (any(secret and secret in value for secret in protected_values)
+                    or detect_common and contains_sensitive_material(value))
+
+        progress('RUNNING_TOOL', 'web_fetch')
+        cancel.check(deadline)
+        self.execution.update(invoked=True, status='STARTED')
+        try:
+            readback = self._read_document(cancel, deadline, protected, progress)
+        except ExactCallError as error:
+            self.execution.update(status='FAILED', reason=error.code)
+            progress('TOOL_UNAVAILABLE', 'web_fetch', error.code)
+            return 'The requested public page was unavailable.', None, 'WEB_UNAVAILABLE'
+        observation = readback.document
+        self.execution.update(status='WEB_USED', evidence_origin=readback.receipt['transport'],
+                              result_sha256=readback.receipt['data_sha256'], readback=self.page_reads[0])
+        title = 'Page title: ' + observation.title + '\n\n' if observation.title else ''
+        label = 'Public page excerpt (truncated)' if observation.truncated else 'Public page excerpt'
+        return title + label + '\n' + observation.text, None, 'WEB_USED'
+
     def operation_names(self):
         if self.download:
             return (DOWNLOAD_TOOL,)
         if self.bound_document:
             return ('web_fetch',)
-        if self.commander:
-            return tuple(self.commander.specs)
-        if self.documents is not None:
-            return tuple(self.documents.specs)
-        return tuple(_TOOLS)
+        return tuple(row['function']['name'] for row in self._lane_definitions())
+
+    def _lane_definitions(self):
+        definitions = (self.documents.definitions() if self.documents is not None
+                       else [] if self.commander else DEFINITIONS)
+        return [*definitions, *self.commander.definitions()] if self.commander else definitions
 
     def _observe(self, request_id, cost, usage):
         self.generations.append({'generation_sha256': hashlib.sha256(request_id.encode()).hexdigest()
@@ -288,8 +335,8 @@ class WebAgentTurn:
         deadline = min(time.monotonic() + 55, step.deadline) if step else time.monotonic() + 55
         turns = []
         call_ids = set()
-        allowed_urls = {url.rstrip('.,;)]') for message in request.messages if message.role == 'user'
-                        for url in re.findall(r'https://[^\s<>"\']+', message.content)}
+        allowed_urls = {url for message in request.messages if message.role == 'user'
+                        for url in public_urls(message.content)}
         if self.url_scope is not None:
             allowed_urls = set(self.url_scope)
 
@@ -297,9 +344,8 @@ class WebAgentTurn:
             return (any(secret and secret in value for secret in protected_values)
                     or detect_common and contains_sensitive_material(value))
 
-        definitions = ([] if self.commander else DEFINITIONS) if self.documents is None else self.documents.definitions()
+        definitions = self._lane_definitions()
         limit = (MAX_TOOL_CALLS if self.documents is None else getattr(self.documents, 'tool_limit', 3)) if definitions else 0
-        registered = ({} if self.commander else _TOOLS) if self.documents is None else self.documents.specs
         if self.zenodo:
             definitions = [
                 {**row, 'function': {**row['function'], 'description': 'Search public Zenodo research records.'}}
@@ -307,15 +353,14 @@ class WebAgentTurn:
             ]
         commander_specs = self.commander.specs if self.commander else {}
         if self.commander:
-            definitions = [*definitions, *self.commander.definitions()]
-            limit = max(limit, len(commander_specs))
+            limit = max(limit if self.documents is not None else 0, len(commander_specs))
         if step:
             definitions = [definition for definition in definitions
                            if definition['function']['name'] == step.tool]
             limit = bool(definitions)
             allowed_urls = step.allowed_urls
         if self.bound_document:
-            scope, read_document = self.bound_document
+            scope, _ = self.bound_document
             allowed_urls = {scope.url}
             definitions = [{'type': 'function', 'function': {
                 'name': 'web_fetch', 'description': 'Read the one owner-approved HTTPS source.',
@@ -340,7 +385,6 @@ class WebAgentTurn:
                     'filename': {'type': 'string', 'const': filename},
                 }, 'required': ['url', 'filename'], 'additionalProperties': False},
             }}]
-            registered = {DOWNLOAD_TOOL}
             limit = 1
         web_index = 0
         for index in range(limit + 1):
@@ -392,7 +436,8 @@ class WebAgentTurn:
             if protected(call.name) or protected(arguments) or protected(unquote(arguments)):
                 raise ExactCallError('MOD_PROTECTED_VALUE')
             call_ids.add(call.call_id)
-            name = call.name if call.name in registered or call.name in commander_specs else 'unregistered'
+            registered = {definition['function']['name'] for definition in active}
+            name = call.name if call.name in registered else 'unregistered'
             if index == 0:
                 if self.zenodo and name != 'web_search':
                     raise ExactCallError('MOD_AGENT_TOOL_DENIED')
@@ -438,20 +483,7 @@ class WebAgentTurn:
                 elif self.bound_document:
                     if fields != {'url': scope.url}:
                         raise ExactCallError('MOD_AGENT_FETCH_SCOPE_DENIED')
-                    readback = read_document(cancel, min(deadline, time.monotonic() + 10), protected)
-                    result = readback.observation()
-                    page = {
-                        'requested_url': scope.url, 'url': readback.document.final_url,
-                        'title': readback.document.title, 'http_status': 200,
-                        'truncated': readback.document.truncated, 'receipt': readback.receipt,
-                        'document_sha256': readback.document.document_sha256,
-                        'excerpt_sha256': hashlib.sha256(readback.document.text.encode()).hexdigest(),
-                    }
-                    if isinstance(readback, ChromiumReadback):
-                        page['content_type'] = readback.content_type
-                    self.page_reads.append(page)
-                    self.sources.append(readback.document.final_url)
-                    progress('TOOL_RESULT', name, readback.receipt['transport'])
+                    result = self._read_document(cancel, deadline, protected, progress).observation()
                 elif self.documents is None:
                     result = self._dispatch(name, fields, web_index, allowed_urls, cancel, deadline, protected,
                                             zenodo=self.zenodo)

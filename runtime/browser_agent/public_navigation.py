@@ -30,14 +30,14 @@ class NavigationRequest:
     url: str
 
     @classmethod
-    def from_owner(cls, session, request_id, arguments, protected):
+    def from_owner(cls, session, request_id, arguments, protected, *, exact_query=False):
         if (type(session) is not str or not re.fullmatch('[a-f0-9]{64}', session)
                 or type(request_id) is not str or not re.fullmatch('[a-f0-9]{32}', request_id)
                 or type(arguments) is not dict or set(arguments) != {'origin', 'url'}
                 or type(arguments['origin']) is not str):
             raise ExactCallError('BROWSER_SCOPE_DENIED')
         scope = cls(session, request_id, arguments['origin'], arguments['url'])
-        public_web.origin_page_url(scope.url, scope.origin)
+        public_web.origin_page_url(scope.url, scope.origin, exact_query=exact_query)
         if protected(unquote(scope.url)):
             raise ExactCallError('WEB_PROTECTED_VALUE')
         return scope
@@ -248,15 +248,15 @@ class PublicNavigationBroker:
         if _source() != self._source:
             raise ExactCallError('BROWSER_SOURCE_SEAL_DENIED')
 
-    def _fetch(self, request, cancel, deadline, protected):
+    def _fetch(self, request, cancel, deadline, protected, *, exact_query=False):
         cancel.check(deadline)
         self._check_source()
         return public_web.fetch_origin_document(
             request.url, request.origin, cancel, deadline, protected=protected,
-            offline_wire=self._wire)
+            offline_wire=self._wire, **({'exact_query': True} if exact_query else {}))
 
-    def read(self, request, cancel, deadline, *, protected):
-        final_url, content_type, body = self._fetch(request, cancel, deadline, protected)
+    def read(self, request, cancel, deadline, *, protected, exact_query=False):
+        final_url, content_type, body = self._fetch(request, cancel, deadline, protected, exact_query=exact_query)
         preferred = None
         if content_type == 'text/html':
             parser = _DocumentText()
@@ -280,12 +280,12 @@ class PublicNavigationBroker:
         return NavigationReadback(document, _receipt(request, document, self._source,
                                                      offline=self._wire is not None))
 
-    def verify(self, request, readback, *, protected):
+    def verify(self, request, readback, *, protected, exact_query=False):
         self._check_source()
         if type(readback) is not NavigationReadback or type(readback.document) is not DocumentObservation:
             raise ExactCallError('BROWSER_READBACK_DENIED')
         doc = readback.document
-        public_web.origin_page_url(doc.final_url, request.origin)
+        public_web.origin_page_url(doc.final_url, request.origin, exact_query=exact_query and doc.final_url == request.url)
         if (not _valid_document(doc) or type(readback.receipt) is not dict
                 or readback.receipt != _receipt(request, doc, self._source,
                                                  offline=self._wire is not None)):

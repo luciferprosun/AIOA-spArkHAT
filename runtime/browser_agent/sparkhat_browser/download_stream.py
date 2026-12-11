@@ -18,6 +18,8 @@ class DownloadWireBudget:
     and Chromium staging need their own limits before browser capture.
     """
 
+    OWNER_SESSION_LIMITS = (('attempts', 10), ('wire_bytes', DEFAULT_MAX_BYTES), ('seconds', 60))
+
     def __init__(self, *, attempts: int, wire_bytes: int, seconds: int):
         if (type(attempts) is not int or not 1 <= attempts <= MAX_FILES
                 or type(wire_bytes) is not int or not 1 <= wire_bytes <= DEFAULT_MAX_BYTES

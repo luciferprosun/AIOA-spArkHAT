@@ -149,7 +149,7 @@ class AgentDocuments:
             try:
                 destination.mkdir(mode=0o700, exist_ok=True)
                 self.broker_sink = DownloadSink(destination)
-                self.broker_budget = DownloadWireBudget(attempts=10, wire_bytes=DEFAULT_MAX_BYTES, seconds=60)
+                self.broker_budget = DownloadWireBudget(**dict(DownloadWireBudget.OWNER_SESSION_LIMITS))
             except (OSError, DownloadRejected):
                 raise ExactCallError('DOWNLOAD_DESTINATION') from None
         return self.broker_sink, self.broker_budget
