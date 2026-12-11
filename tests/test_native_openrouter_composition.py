@@ -5,6 +5,9 @@ from contextlib import contextmanager
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 import json
+import re
+import subprocess
+from tempfile import TemporaryFile
 from types import SimpleNamespace
 
 import pytest
@@ -28,6 +31,34 @@ from runtime.mission.worker import Task
 from runtime.providers.exact import CancellationToken as NativeCancellationToken
 
 from nz13_native_foundation_support import config_data
+
+
+def _git_pdf_blob_oid(repository, raw_pdf):
+    from runtime.mission.git_publish import PDF_MAX_BYTES
+
+    assert 0 < len(raw_pdf) <= PDF_MAX_BYTES
+    # Use the same system Git provisioned for the host acceptance tests.
+    repository.mkdir()
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(repository), "LANG": "C.UTF-8",
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_NO_REPLACE_OBJECTS": "1"}
+    subprocess.run(["/usr/bin/git", "init", "--bare", "--template=", "--object-format=sha1"],
+                   cwd=repository, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, check=True, timeout=5)
+    with TemporaryFile(dir=repository) as pdf:
+        pdf.write(raw_pdf)
+        pdf.seek(0)
+        with subprocess.Popen(["/usr/bin/git", "hash-object", "-t", "blob", "--no-filters", "--stdin"],
+                              cwd=repository, env=env, stdin=pdf, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as git:
+            try:
+                # Git emits one short OID. The pipe and deadline bound unexpected output.
+                assert git.wait(timeout=5) == 0
+                output = git.stdout.read(42)
+            except subprocess.TimeoutExpired:
+                git.kill()
+                raise
+    assert re.fullmatch(rb"[0-9a-f]{40}\n", output)
+    return output[:-1].decode("ascii")
 
 
 def profile(tmp_path):
@@ -333,8 +364,8 @@ def test_managed_question_https_readiness_after_capacity(tmp_path, monkeypatch):
             assert status == 403 and json.loads(body)["diagnostic"] == "READ_ACCESS_UNBOUND"
 
 
-@pytest.mark.parametrize("report_mode", [None, "https", "chromium-fixture"],
-                         ids=["coding", "coding-and-spark-pdf", "coding-and-chromium-pdf"])
+@pytest.mark.parametrize("report_mode", [None, "https", "chromium-fixture", "connect-response"],
+                         ids=["coding", "coding-and-spark-pdf", "coding-and-chromium-pdf", "reject-connect-report"])
 def test_native_listener_composition_binds_one_protected_graph(tmp_path, monkeypatch, report_mode):
     from hashlib import sha256
     from pathlib import Path
@@ -588,9 +619,12 @@ def test_native_listener_composition_binds_one_protected_graph(tmp_path, monkeyp
                 # Intercept both external transports. Real Core, Cairo, receipt signing, and proposal are under test.
                 from test_spark_browser_pdf import MODEL as fixture_model, ModelFixture
                 from runtime.mission.git_publish import REPORT_PATH
+                from runtime.mission.modular_chat import CHAT, CONNECTIONS
                 from runtime.mobile_gateway import wire
                 from runtime.tools import public_web
 
+                with pytest.raises(ExactCallError, match='CODING_NATIVE_PROFILE_ONLY'):
+                    question.request(session, 'GET', CONNECTIONS)
                 question.modular.live._catalog[fixture_model] = {
                     'id': fixture_model, 'price_class': 'FREE', 'pricing_override_count': 0,
                     'supported_parameters': ['tools', 'tool_choice', 'max_tokens']}
@@ -618,6 +652,32 @@ def test_native_listener_composition_binds_one_protected_graph(tmp_path, monkeyp
                 monkeypatch.setattr('providers.modular_openrouter._complete', report_model.complete)
                 from runtime.mission.spark_report_publication import RECORD_NAME
                 retained = question.modular.state / RECORD_NAME
+                if report_mode == 'connect-response':
+                    report_service = host.openrouter_handoff.spark_report
+                    account_data = {'repository': 'fixture-owner/fixture-private', 'repository_id': 19}
+                    account_response = {'data': account_data, 'receipt': {
+                        'service': 'github_private', 'operation': 'github_repository', 'state': 'OBSERVED',
+                        'transport': 'OFFLINE_GITHUB_APP_FIXTURE',
+                        'data_sha256': sha256(json.dumps(account_data, sort_keys=True).encode()).hexdigest(),
+                    }}
+
+                    def return_connect_response(_session, path, body, *, report, **_kwargs):
+                        assert path == CHAT and report is report_service
+                        assert body['id'] == report_review['request_id']
+                        return 200, account_response
+
+                    with monkeypatch.context() as substitute:
+                        substitute.setattr(question.modular, 'request', return_connect_response)
+                        with pytest.raises(ExactCallError, match='REPORT_PROVIDER_RECEIPT_REQUIRED'):
+                            report_action('approve_spark_report', review_digest=report_review['review_digest'])
+                    assert not report_model.calls and not retained.exists() and report_service.result is None
+                    coding_receipt, _ = host.openrouter_handoff.resolve(turn)
+                    with pytest.raises(ExactCallError, match='REPORT_SIGNED_RESULT_REQUIRED'):
+                        report_service.resolve(coding_receipt)
+                    assert read_calls == ['context']
+                    with pytest.raises(ExactCallError, match='REPORT_ALREADY_ATTEMPTED'):
+                        report_action('approve_spark_report', review_digest=report_review['review_digest'])
+                    return
                 if browser.chromium_enabled:
                     with pytest.raises(ExactCallError, match='REPORT_OFFLINE_SOURCE_DENIED'):
                         report_action('approve_spark_report', review_digest=report_review['review_digest'])
@@ -633,11 +693,25 @@ def test_native_listener_composition_binds_one_protected_graph(tmp_path, monkeyp
                     return
                 monkeypatch.setattr(public_web, 'fetch_origin_document',
                                     lambda url, *_args, **_kw: (url, 'text/plain', b'Disposable contract document'))
+                from runtime.mission import modular_pdf
+
+                render_pdf = modular_pdf.render_pdf
+                rendered = []
+
+                def record_render(*args):
+                    pdf = render_pdf(*args)
+                    rendered.append(pdf)
+                    return pdf
+
+                monkeypatch.setattr(modular_pdf, 'render_pdf', record_render)
                 report = report_action('approve_spark_report', review_digest=report_review['review_digest'])
                 assert len(report_model.calls) == 2
                 assert all(call['provider']['max_price']['prompt'] == '0' for call in report_model.calls)
                 raw_pdf = base64.b64decode(report['data'], validate=True)
+                assert rendered == [raw_pdf]
                 assert raw_pdf.startswith(b'%PDF-') and report['report']['sha256'] == sha256(raw_pdf).hexdigest()
+                expected_blob = _git_pdf_blob_oid(tmp_path / 'report-oracle.git', raw_pdf)
+                assert report['report']['git_blob_sha'] == expected_blob
                 wire.verify(host.identity.spki, report['receipt']['signature'], report['receipt']['statement'])
                 assert report['receipt']['statement']['review'] == report_review
                 assert retained.stat().st_mode & 0o777 == 0o600
@@ -653,7 +727,7 @@ def test_native_listener_composition_binds_one_protected_graph(tmp_path, monkeyp
             if report_mode:
                 assert proposal['review']['spark_report'] == report['report']
                 assert proposal['review']['spark_report_receipt'] == report['receipt']
-                assert proposal['review']['manifest'][REPORT_PATH]['git_blob_sha'] == git_object('blob', raw_pdf)
+                assert proposal['review']['manifest'][REPORT_PATH]['git_blob_sha'] == expected_blob
             assert host.operator_request(host.uid, request)['review_digest'] == proposal['review_digest']
             assert read_calls == ['context', 'preimage']
         finally:
