@@ -3363,7 +3363,10 @@ async function mountModularChat() {
     const active = Boolean(autonomous?.isActive());
     const nosanaTurn = isNosanaModel(models.value);
     const githubPrompt = view.github_workspace && (commander?.context() || /\bgithub\b|\b[\w.-]+\/[\w.-]+\b/i.test(prompt.value));
-    const localPrompt = view.modes.AGENT === 'READY' && /\bzenodo\b|https:\/\/|\b(?:verified|zweryfikowany) PDF [a-f0-9]{32}|\b(?:can you|(?:czy )?mo[zż]esz)\s+(?:open links|access the internet|otwiera[cć] linki|otworzy[cć] linki|korzysta[cć] z internetu)/i.test(prompt.value);
+    const capabilityPrompt = /\b(?:czy jestes agentem aioa|jaki masz dostep do githuba?|are you an? aioa agent|what access do you have to github|(?:can|could) you (?:open (?:public )?links|read (?:web )?pages|(?:access|browse|search|use) (?:the )?(?:internet|web))|(?:czy )?mozesz (?:(?:otwierac|otworzyc|czytac) (?:publiczne )?(?:linki|strony)|korzystac z internetu|(?:przeszukiwac|przegladac) (?:internet|siec)))\b/i
+      .test(prompt.value.normalize('NFKD').replace(/\p{M}/gu, ''));
+    const localPrompt = view.modes.AGENT === 'READY' &&
+      (capabilityPrompt || /\bzenodo\b|https:\/\/|\b(?:verified|zweryfikowany) PDF [a-f0-9]{32}/i.test(prompt.value));
     send.disabled = sending || connectBusy || active || (!models.value && !githubPrompt && !localPrompt);
     stop.disabled = stopping || !(sending || connectBusy || active || proposal || documentActions);
     approveRead.disabled = sending || connectBusy || active;

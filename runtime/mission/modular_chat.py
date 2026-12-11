@@ -25,7 +25,7 @@ from runtime.mission.modular_capabilities import CapabilitySnapshot, capability_
 from runtime.mission.modular_connect import ConnectRegistry, GuardedCancellation, PATH as CONNECTIONS, Service
 from runtime.mission.modular_intent import (
     ACTION, DISCUSSION, EFFECT, HTTPS, OUTPUT_TOKENS, Intent, Skill, classify, public_download_scope, public_urls,
-    conversation_only, linguistic, verified_pdf_request, zenodo_download_request,
+    capability_question_language, conversation_only, verified_pdf_request, zenodo_download_request,
 )
 from runtime.mission.modular_swarm import PATH as MISSION, ModularSwarm
 from runtime.providers.exact import CancellationToken as NativeCancellationToken, ExactCallError as NativeExactCallError
@@ -943,7 +943,7 @@ class ModularChat:
                         self.openrouter_handoff, body['id'], cancel))
             cancel.check(time.monotonic() + 20)
             if capability_auto:
-                reply = capability_answer(inventory, polish=linguistic(prompt).strip().startswith(('czy ', 'mozesz ')))
+                reply = capability_answer(inventory, polish=capability_question_language(prompt) == 'pl')
                 agent_state = 'CAPABILITY_STATUS'
             elif bound_read:
                 reply, finish, agent_state = agent_turn.run_public_read(cancel, protected, progress)

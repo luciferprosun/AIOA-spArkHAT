@@ -71,14 +71,20 @@ def capability_answer(inventory, *, polish=False):
                    if states['public_https'] == 'READY' else
                    'Odczyt publicznych stron HTTPS jest wstrzymany w tym profilu.')
         zenodo = 'Mogę wyszukiwać rekordy w Zenodo.' if states['zenodo_search'] == 'READY' else ''
-        return ' '.join(filter(None, (opening, zenodo, 'Ogólne wyszukiwanie obejmuje angielską Wikipedię '
+        github = ('Mogę odczytywać publiczne dane z dopuszczonych repozytoriów GitHub.'
+                  if states['github_read'] == 'READY' else 'Publiczny odczyt GitHub jest wstrzymany w tym profilu.')
+        return ' '.join(filter(None, ('Jestem agentem AIOA spArkHAT.', opening, zenodo, github,
+                      'Ogólne wyszukiwanie obejmuje angielską Wikipedię '
                       'i wymaga modelu obsługującego narzędzia.' if states['wikipedia_search'] != 'HELD' else '',
                       'Stan chronionych funkcji: Chromium ' + states['native_chrome'] +
                       ', zapis GitHub ' + states['github_write'] + '.')))
     opening = ('I can automatically read a public page when you supply its exact HTTPS URL.'
                if states['public_https'] == 'READY' else 'Public HTTPS page reading is held for this profile.')
     zenodo = 'I can search public Zenodo records.' if states['zenodo_search'] == 'READY' else ''
-    return ' '.join(filter(None, (opening, zenodo, 'General search covers English Wikipedia and requires a '
+    github = ('I can read public data from allowlisted GitHub repositories.' if states['github_read'] == 'READY'
+              else 'Public GitHub reads are held for this profile.')
+    return ' '.join(filter(None, ('I am the AIOA spArkHAT agent.', opening, zenodo, github,
+                  'General search covers English Wikipedia and requires a '
                   'tool-capable model.' if states['wikipedia_search'] != 'HELD' else '',
                   'Protected capabilities: Chromium ' + states['native_chrome'] + ', GitHub write ' +
                   states['github_write'] + '.')))

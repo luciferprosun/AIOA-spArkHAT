@@ -27,6 +27,8 @@ OUTPUT_TOKENS = {
 HTTPS = re.compile(r'https://[^\s<>"\x27`„”’]+', re.IGNORECASE)
 ACTION = re.compile(r'^(?:(?:please|prosz[eę])[ ,]+)?(?:can you |could you |would you |(?:czy )?mo[zż]esz )?', re.I)
 DISCUSSION = re.compile(r'^(?:what|why|how|explain|describe|compare|co|czym|jak|dlaczego|wyjaśnij|opisz|porównaj)\b', re.I)
+
+
 def linguistic(text):
     """Normalize only text used to recognize intent, never a request target."""
     folded = unicodedata.normalize('NFKD', text.casefold().replace('ł', 'l'))
@@ -35,17 +37,47 @@ def linguistic(text):
 
 _NEGATION = re.compile(r"^(?:nie\b|(?:do not|don['’]t|never|cannot|can['’]t)\b)")
 _DISCUSSION = re.compile(linguistic(DISCUSSION.pattern))
-_CAPABILITY = re.compile(
-    r'(?:(?:czy )?mozesz (?:otwierac (?:publiczne )?linki|otworzyc (?:publiczne )?linki|czytac strony|korzystac z internetu|'
-    r'(?:przeszukiwac|przegladac) (?:internet|siec))|'
-    r'(?:can|could) you (?:open (?:public )?links|read (?:web )?pages|'
-    r'(?:access|browse|search|use) (?:the )?(?:internet|web)))[?!.]*')
+_CAPABILITY_PL = re.compile(
+    r'(?:(?:czy )?mozesz (?:(?:otwierac|otworzyc|czytac) (?:publiczne )?(?:linki|strony(?: internetowe)?)|'
+    r'korzystac z internetu|(?:przeszukiwac|przegladac) (?:internet|siec))|'
+    r'czy jestes agentem aioa|jaki masz dostep do githuba?)[?!.]*')
+_CAPABILITY_EN = re.compile(
+    r'(?:(?:can|could) you (?:open (?:public )?links|read (?:web )?pages|'
+    r'(?:access|browse|search|use) (?:the )?(?:internet|web))|'
+    r'are you (?:an? )?aioa agent|what access do you have to github)[?!.]*')
+_LINK_CONTENT = re.compile(
+    r'(?:co (?:tam jest|(?:jest|znajduje sie) pod tym linkiem|zawiera ta strona)|'
+    r'what (?:is on this page|is behind this link|does this page (?:say|contain)))')
+_LINK_JOIN = re.compile(r'[\s?.,:!]+(?:or|and|albo|lub|i)\b')
+
+
+def capability_question_language(prompt):
+    normalized = linguistic(prompt.strip())
+    if _CAPABILITY_PL.fullmatch(normalized):
+        return 'pl'
+    if _CAPABILITY_EN.fullmatch(normalized):
+        return 'en'
+    return None
+
+
+def asks_about_link(prompt):
+    """Recognize a bare content question paired with a current-turn link."""
+    urls = public_urls(prompt)
+    if not urls:
+        return False
+    prose = ' '.join(linguistic(HTTPS.sub(' ', prompt)).split())
+    if len(urls) > 1:
+        prose = _LINK_JOIN.sub(' ', prose)
+    return bool(_LINK_CONTENT.fullmatch(prose.strip(' .?!:;()<>[]')))
 
 
 def conversation_only(prompt):
     action = ACTION.sub('', prompt.strip(), count=1)
     matching = ACTION.sub('', linguistic(HTTPS.sub('', prompt.strip())), count=1)
-    return (action.startswith(('"', "'", '`', '„', '“')) or bool(_NEGATION.match(matching) or _DISCUSSION.match(matching)))
+    return (action.startswith(('"', "'", '`', '„', '“')) or bool(_NEGATION.match(matching))
+            or bool(_DISCUSSION.match(matching) and not asks_about_link(prompt)))
+
+
 WEB = re.compile(
     r'\b(?:search|research|look up|verify online|check online|find (?:public |current )?sources|'
     r'public https|fresh (?:public|page)|on (?:the web|wikipedia)|wyszukaj|poszukaj|'
@@ -263,10 +295,14 @@ def classify(prompt, *, files=False, connector=False, github_grant=False, recent
     urls = public_urls(action)
     prose = HTTPS.sub('', action)
     matching = ACTION.sub('', linguistic(HTTPS.sub('', prompt.strip())), count=1)
-    if not urls and _CAPABILITY.fullmatch(linguistic(prompt.strip())):
+    if not urls and capability_question_language(prompt):
         return Intent(Skill.CHAT, capability_question=True)
     if conversation_only(prompt):
         return Intent(Skill.CHAT)
+    if asks_about_link(prompt):
+        if len(urls) != 1 or files or connector:
+            return Intent(Skill.WEB, 'MOD_EXACT_SOURCE_REQUIRED')
+        return Intent(Skill.WEB, exact_read=next(iter(urls)))
     if EFFECT.match(prose):
         return Intent(Skill.CHAT, 'MOD_UNIFIED_EFFECT_HELD')
     if public_download_scope(prompt) or zenodo_download_request(prompt):

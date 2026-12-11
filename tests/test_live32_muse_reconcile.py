@@ -16,6 +16,8 @@ from runtime.tools import public_web
 @pytest.mark.parametrize('prompt', [
     'Czy możesz otwierać linki?', 'Czy mozesz korzystac z internetu?',
     'Can you access the internet?', 'Can you open links?',
+    'Czy jesteś agentem AIOA?', 'Czy mozesz otwierac strony internetowe?',
+    'Jaki masz dostęp do GitHuba?',
 ])
 def test_capability_questions_are_conversation_without_network(prompt):
     intent = classify(prompt)
@@ -27,6 +29,12 @@ def test_capability_questions_are_conversation_without_network(prompt):
     ('Mozesz otworzyc https://example.com/?X=ABC;.', 'https://example.com/?X=ABC;.'),
     ('Sprawdzic (https://example.com/Item).', 'https://example.com/Item'),
     ('Could you open <https://example.com/Item?q=MixedCase.>?', 'https://example.com/Item?q=MixedCase.'),
+    ('Co jest pod tym linkiem? https://example.com/artykul', 'https://example.com/artykul'),
+    ('Co tam jest? https://example.com/', 'https://example.com/'),
+    ('Co znajduje się pod tym linkiem? <https://example.com/Item?q=MixedCase.>',
+     'https://example.com/Item?q=MixedCase.'),
+    ('What is on this page? https://example.com/', 'https://example.com/'),
+    ('Co znajduje sie pod tym linkiem? https://example.com/', 'https://example.com/'),
 ])
 def test_exact_url_is_preserved(prompt, url):
     intent = classify(prompt)
@@ -39,6 +47,9 @@ def test_exact_url_is_preserved(prompt, url):
     'Wyjasnij, jak otworzyc https://example.com/',
     '„Otwórz https://example.com/” to przykładowe polecenie',
     'Please do not open https://example.com/; research in Wikipedia instead.',
+    'Co jest stolicą Polski? https://example.com/',
+    '„Co jest pod tym linkiem?” https://example.com/',
+    'Co jest pod tym linkiem? https://example.com/ i opublikuj wynik.',
 ])
 def test_no_action_from_negation_discussion_or_quotation(prompt):
     intent = classify(prompt)
@@ -47,6 +58,8 @@ def test_no_action_from_negation_discussion_or_quotation(prompt):
 
 def test_multiple_explicit_read_targets_request_scope():
     intent = classify('Open https://example.com/ or https://example.org/.')
+    assert intent.skill == Skill.WEB and intent.issue == 'MOD_EXACT_SOURCE_REQUIRED'
+    intent = classify('Co jest pod tym linkiem? https://example.com/ albo https://example.org/.')
     assert intent.skill == Skill.WEB and intent.issue == 'MOD_EXACT_SOURCE_REQUIRED'
 
 
@@ -116,7 +129,8 @@ def test_read_without_tools_keeps_bound_url_and_ignores_stale_diagnostics(core, 
         return target, 'text/html', b'<title>Fixture title</title><p>Verified body</p>'
 
     monkeypatch.setattr(public_web, 'fetch_origin_document', fetch)
-    result = ask('Mozesz otworzyc <' + url + '>?', 'b', commander=['browser_preview', 'mcp_git_status'])
+    result = ask('Co znajduje sie pod tym linkiem? <' + url + '>', 'b',
+                 commander=['browser_preview', 'mcp_git_status'])
     assert result['state'] == 'WEB_USED' and result['generation_state'] == 'NOT_REQUESTED'
     assert result['capability']['operations'] == ('web_fetch',)
     assert result['execution']['readback']['requested_url'] == url
@@ -131,6 +145,28 @@ def test_read_without_tools_keeps_bound_url_and_ignores_stale_diagnostics(core, 
     assert observed == [url, url]
 
 
+def test_link_read_failure_is_not_an_observation(core, monkeypatch):
+    _, provider, ask = core
+
+    def unavailable(*args, **kwargs):
+        raise ExactCallError('WEB_HTTP_404')
+
+    monkeypatch.setattr(public_web, 'fetch_origin_document', unavailable)
+    result = ask('What is on this page? https://example.com/', 'e')
+    assert result['state'] == result['task_execution_state'] == 'WEB_UNAVAILABLE'
+    assert result['generation_state'] == 'NOT_REQUESTED' and result['cost_usd'] == '0'
+    assert result['execution']['reason'] == 'WEB_HTTP_404'
+    assert 'readback' not in result['execution'] and not result.get('page_reads')
+    assert not provider.requests
+
+
+def test_github_capability_question_reports_actual_public_access(core):
+    _, provider, ask = core
+    result = ask('Jaki masz dostęp do GitHuba?', 'e')
+    assert result['state'] == 'CAPABILITY_STATUS' and 'publiczne' in result['reply']
+    assert 'zapis GitHub HELD' in result['reply'] and not provider.requests
+
+
 def test_stop_fences_exact_read_and_replay(core, monkeypatch):
     chat, provider, ask = core
     started, release = Event(), Event()
@@ -143,7 +179,7 @@ def test_stop_fences_exact_read_and_replay(core, monkeypatch):
 
     def run():
         try:
-            ask('Open https://example.com/', 'f')
+            ask('What is on this page? https://example.com/', 'f')
         except ExactCallError as error:
             failures.append(error.code)
 
