@@ -26,6 +26,8 @@ from runtime.memory_patch.contracts.serialization import (
 )
 from runtime.memory_patch.persistence.idempotency import OperationBinding
 from runtime.memory_patch.persistence.ports import RecordKind, StoredRecord
+from runtime.mission import mission_capabilities
+from runtime.mission.adapter_execution_declarations import FIXED_PROCESS_ADAPTER
 from runtime.mission.governor import (
     CoreDualGovernor,
     GovernorPolicy,
@@ -227,9 +229,14 @@ def propose(service, payload, reader, *, device_id='local-host'):
             operation_class,recipe_id,revision='GIT_COMMIT','recipe:git-commit-v3','empty-repo-v1'
             git_preview=plan.preview()
         request_digest=canonical_sha256(payload)
-        task_digest=canonical_sha256({'task_id':task,'request_digest':request_digest,
+        task_identity={'task_id':task,'request_digest':request_digest,
             'source_sha':sha,'capsule_digest':capsule,'manifest':plan.manifest(),
-            'owner_scope':service.scope.binding(),'device_id':device_id})
+            'owner_scope':service.scope.binding(),'device_id':device_id}
+        if not git:
+            task_identity['adapter_binding'] = mission_capabilities.checked_adapter_binding(
+                FIXED_PROCESS_ADAPTER, scope='TEST',
+            )
+        task_digest=canonical_sha256(task_identity)
         grant=LocalSessionGrant(session_id='session-'+task,scope=service.scope,
             workspace=service.agent_route.workspace,policy_revision=2,capabilities=(operation_class,),
             completion_digest=task_digest,issued_at=now,expires_at=now+300,epoch=service.agent_epoch,
@@ -253,6 +260,8 @@ def propose(service, payload, reader, *, device_id='local-host'):
             'network':'OFF','provider_id':PROVIDER,'model_id':MODEL,'mode':'OFFLINE_FIXTURE',
             'planner':'REGISTERED_RECIPE_NO_MODEL_CALL','files':{n:{**plan.manifest()[n],
                 'text':d.decode('utf-8')} for n,d in files.items()},'git':git_preview}
+        if not git:
+            approval['adapter_binding'] = task_identity['adapter_binding']
         data={'schema':KIND,'task_id':task,'task_digest':task_digest,'request_digest':request_digest,
             'device_id':device_id,'source_sha':sha,'capsule_digest':capsule,'state':'AGENT_PENDING',
             'created_at':now,'expires_at':now+300,'provider_id':PROVIDER,'model_id':MODEL,
@@ -303,7 +312,12 @@ def _check(service, data):
     require(not service._closed, 'AGENT_CLOSED')
     require(service.source_probe()==(data['source_sha'],data['capsule_digest']), 'AGENT_SOURCE_CHANGED')
     require(int(service.ledger.clock().timestamp())<data['expires_at'], 'AGENT_EXPIRED')
-    require(canonical_sha256(data['approval_payload'])==data['preview_digest'], 'AGENT_PREVIEW_CHANGED')
+    approval = data['approval_payload']
+    require(canonical_sha256(approval)==data['preview_digest'], 'AGENT_PREVIEW_CHANGED')
+    if approval['operation']['operation_class'] == 'SANDBOX_EXEC':
+        mission_capabilities.require_current_adapter_binding(
+            FIXED_PROCESS_ADAPTER, approval.get('adapter_binding'), scope='TEST',
+        )
     require(service.cpl_veto_reader() is False, 'AGENT_CPL_VETO')
     current=_get(service,data['task_id']).payload
     require(current['preview_digest']==data['preview_digest'] and not current['stop_requested'], 'AGENT_STOPPED')
@@ -464,6 +478,8 @@ def view(service,task,reader):
         git=approval.get('git') or {'status':'PREVIEW_ONLY','remote_write':'BLOCKED_SEPARATE_OWNER_GO'},
         planner='REGISTERED_RECIPE_NO_MODEL_CALL', model_invoked=False,
         native_owner='NOT_BOUND_PRODUCTION',automatic_retry=False)
+    if 'adapter_binding' in approval:
+        public['adapter_binding'] = approval['adapter_binding']
     return public
 
 

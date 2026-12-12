@@ -66,6 +66,34 @@ def make_admission(
 
 class LocalCoreRecordAdapterTests(unittest.TestCase):
     """Real SQLite storage with the test's explicitly synthetic Core principal."""
+    def test_restore_keeps_exact_bytes_digest_kind_scope_and_path_checks(self):
+        import json
+        from runtime.memory_patch.adapters.cockroach.repositories import canonical_record, restore_record
+        from runtime.memory_patch.contracts.serialization import canonical_sha256, reject_machine_specific_path
+        from runtime.memory_patch.errors import ContractValidationError
+
+        scope = make_admission().local_operator(Capability.READ).scope
+        row = StoredRecord(RecordKind.OPERATION, 'receipt', scope, 1, {'name': 'źródło', 'steps': [1, 2]})
+        raw = canonical_record(row)
+        digest = canonical_sha256(row, exclude_fields=('payload_digest',))
+        restored = restore_record(raw, digest, kind=row.kind, scope=scope)
+        restored.verify()
+        self.assertEqual(raw, canonical_record(restored))
+        for text, expected, kind, owner in (
+            (raw + '\n', digest, row.kind, scope),
+            (json.dumps(json.loads(raw), ensure_ascii=True), digest, row.kind, scope),
+            (raw, '0' * 64, row.kind, scope),
+            (raw, digest, RecordKind.AUDIT, scope),
+            (raw, digest, row.kind, replace(scope, owner_id='other-owner')),
+        ):
+            with self.subTest(kind=kind, owner=owner, digest=expected), self.assertRaises(MemoryPatchError):
+                restore_record(text, expected, kind=kind, scope=owner)
+        for text in ('/home/user', '/media/x', '/Users/u', r'C:\Users\u', 'c:/Documents and Settings/u'):
+            with self.assertRaises(ContractValidationError):
+                reject_machine_specific_path(text)
+        for text in ('https://example.org/home/x', '/usr/bin/python3', 'receipt-without-separators'):
+            reject_machine_specific_path(text)
+
     def test_fixture_adapter_filters_operation_kind_before_limit(self):
         from runtime.personal_ai_fixture import FakeFactory as DemoFactory
         core=make_admission();principal=core.local_operator(Capability.COMMIT)

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Inactive review template. The dedicated action defaults to denial. -->
+<policyconfig>
+  <action id="org.aioa.sparkhat.owner-mission-go">
+    <description>Authenticate the owner for the exact displayed Main AIOA mission</description>
+    <message>Authenticate as the enrolled owner to confirm this Main AIOA decision</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>no</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

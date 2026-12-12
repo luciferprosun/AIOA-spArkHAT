@@ -13,13 +13,24 @@ FIXTURE_EVIDENCE = json.dumps([
 ], sort_keys=True)
 
 
+def _direct_reply(messages):
+    content = 'Local TEST fixture received: ' + messages[-1]['content']
+    if len(messages) > 2:
+        content += '\nPrevious user message in this session: ' + messages[-3]['content']
+    return content
+
+
 class LocalCPLFixture:
-    def __init__(self, *, faults=None, delay_seconds=2.0, atomic_claim=None):
+    def __init__(self, *, faults=None, delay_seconds=2.0, atomic_claim=None, max_requests=128):
+        if type(max_requests) is not int or not 1 <= max_requests <= 512:
+            raise ValueError('INVALID_FIXTURE_REQUEST_LIMIT')
+        self.max_requests = max_requests
         self.faults = dict(faults or {})
         self.delay_seconds = delay_seconds
         # Explicit contract-test output; does not change the provider/service.
         self.atomic_claim = atomic_claim
         self.requests = []
+        self.request_sizes = []
         self.lock = threading.Lock()
         self.entered = threading.Event()
         self.release = threading.Event()
@@ -38,20 +49,25 @@ class LocalCPLFixture:
                             or self.headers.get('Authorization') != 'Bearer fixture-key-not-a-real-credential'):
                         self.send_error(400)
                         return
-                    request = json.loads(self.rfile.read(length))
+                    request_bytes = self.rfile.read(length)
+                    request = json.loads(request_bytes)
                     with fixture.lock:
-                        if len(fixture.requests) >= 128:
+                        if len(fixture.requests) >= fixture.max_requests:
                             self.send_error(429)
                             return
                         fixture.requests.append(request)
+                        fixture.request_sizes.append(len(request_bytes))
                         number = len(fixture.requests)
                     fault = fixture.faults.get(number)
                     fixture.entered.set()
                     if fault == 'delay':
                         fixture.release.wait(fixture.delay_seconds)
-                    material = json.loads(request['messages'][-1]['content'])
+                    direct = self.headers.get('X-AIOA-Fixture-Profile') == 'direct-chat-v1'
+                    material = {} if direct else json.loads(request['messages'][-1]['content'])
                     role = material.get('observer_role')
-                    if role:
+                    if direct:
+                        content = _direct_reply(request['messages'])
+                    elif role:
                         review = {
                             'summary': 'Synthetic fixture: the draft repeats the superseded two-job limit.',
                             'findings': [{'category': 'evidence', 'severity': 'critical',
@@ -64,6 +80,8 @@ class LocalCPLFixture:
                     elif 'initial_draft' in material:
                         content = fixture.atomic_claim if fixture.atomic_claim is not None else ('Synthetic policy v2 dated 2026-09-11 specifies three parallel demo jobs. '
                                    'The older two-job value is superseded. Advisory result only; human review is required.')
+                        if callable(content):
+                            content = content(material)
                     else:
                         content = 'Two parallel demo jobs are allowed. (Synthetic draft; intentionally stale.)'
                     payload = {'id': f'local-fixture-{number}', 'model': request['model'],
@@ -131,6 +149,10 @@ class LocalCPLFixture:
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=2)
+
+    def remaining_requests(self):
+        with self.lock:
+            return self.max_requests - len(self.requests)
 
     def __enter__(self):
         return self

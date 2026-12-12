@@ -31,7 +31,8 @@ KIND = 'aioa-effect-intent-v1'
 LOCAL_ZERO_KIND = 'aioa-effect-intent-local-zero-v2'
 REMOTE_ZERO_KIND = 'aioa-effect-intent-github-zero-v1'
 WORKER_KIND = 'aioa-effect-intent-paid-worker-v1'
-INTENT_KINDS = (KIND, LOCAL_ZERO_KIND, REMOTE_ZERO_KIND, WORKER_KIND)
+NATIVE_CPL_KIND = 'aioa-effect-intent-native-openrouter-cpl-v1'
+INTENT_KINDS = (KIND, LOCAL_ZERO_KIND, REMOTE_ZERO_KIND, WORKER_KIND, NATIVE_CPL_KIND)
 
 
 def _worker_no_post(tx, warrant, intent, resolution, signer):
@@ -180,7 +181,7 @@ class CoreIntentJournal:
             self._start_in_transaction(tx, warrant, operation, reservation, local_zero=False, worker=True))
 
     def _start_in_transaction(self, tx, warrant, operation, reservation, *, local_zero, remote_zero=False,
-                              worker=False):
+                              worker=False, managed_effect=None, native_cpl=None):
         require(type(local_zero) is bool and type(remote_zero) is bool and not (local_zero and remote_zero),'INVALID_INTENT_VARIANT')
         zero=local_zero or remote_zero
         schema=REMOTE_ZERO_KIND if remote_zero else LOCAL_ZERO_KIND if local_zero else KIND
@@ -188,6 +189,13 @@ class CoreIntentJournal:
         if worker:
             require(not zero, 'INVALID_INTENT_VARIANT')
             schema, marker_key = WORKER_KIND, 'worker_step_now'
+        if native_cpl is not None:
+            from runtime.mission.openrouter_cpl import OpenRouterCodingCPL
+
+            require(not zero and not worker and managed_effect is None
+                    and type(native_cpl) is OpenRouterCodingCPL, 'INVALID_INTENT_VARIANT')
+            native_cpl.require_start(self, warrant, operation, reservation)
+            schema, marker_key = NATIVE_CPL_KIND, 'native_cpl_step_now'
         principal = tx.context.principal
         require(tx.context.purpose is Capability.COMMIT, 'INVALID_INTENT_CONTEXT')
         self.ledger.core.require(principal, Capability.COMMIT, scope=self.ledger.scope)
@@ -211,20 +219,39 @@ class CoreIntentJournal:
             from runtime.mission.qualified_worker import verify_worker_operation
             verify_worker_operation(operation, warrant, reservation, principal)
         if zero:
-            classes=('GITHUB_CREATE_COMMIT_PR_V1',) if remote_zero else ('READ', 'WORKSPACE_WRITE', 'SANDBOX_EXEC',
-                    'DEPENDENCY_INSTALL', 'GIT_COMMIT', 'GIT_PUSH', 'GITHUB_DRAFT_PR', 'PORTABLE_RELEASE_ELASTIC_IP',
-                     'PORTABLE_REARM_DEMO_V1')
+            collaboration_remote = False
+            if remote_zero:
+                from runtime.mission.git_publish import (
+                    ARTIFACT_OPERATION_SCHEMA, COLLABORATION_OPERATION_CLASS, COLLABORATION_OPERATION_SCHEMA,
+                )
+
+                from runtime.mission.selected_publication import (
+                    OPERATION_CLASS as selected_class, QUALIFICATION_REQUIRED, require_review_operation,
+                )
+
+                if warrant.operation_class == selected_class:
+                    require_review_operation(operation, session_id=principal.actor_session_id, epoch=warrant.lease_epoch)
+                    # Qualification is a distinct source/host-bound actuator admission. A review payload grants none.
+                    require(False, QUALIFICATION_REQUIRED)
+                classes = ('GITHUB_CREATE_COMMIT_PR_V1', COLLABORATION_OPERATION_CLASS)
+                collaboration_remote = warrant.operation_class == COLLABORATION_OPERATION_CLASS
+            else:
+                classes = ('READ', 'WORKSPACE_WRITE', 'SANDBOX_EXEC', 'DEPENDENCY_INSTALL', 'GIT_COMMIT',
+                           'GIT_PUSH', 'GITHUB_DRAFT_PR', 'PORTABLE_RELEASE_ELASTIC_IP', 'PORTABLE_REARM_DEMO_V1')
             require(warrant.operation_class in classes
                     and warrant.money_reservation_id == 'NONE'
                     and warrant.authority_scope.monetary_ceiling.amount == 0
                     and reservation.money_nano == 0, 'LOCAL_ZERO_CONTRACT')
             payload = operation['payload']
             portable = not remote_zero and warrant.operation_class in ('PORTABLE_RELEASE_ELASTIC_IP', 'PORTABLE_REARM_DEMO_V1')
-            if portable:
+            if portable or collaboration_remote:
                 require(warrant.authority_scope.monetary_ceiling.currency == 'USD', 'LOCAL_ZERO_USD_REQUIRED')
             native_v3 = (not remote_zero and not portable
                          and payload.get('schema') == 'aioa.local-operation.v3')
-            expected_schema = ('aioa.github-remote-operation.v1' if remote_zero else
+            artifact_remote = remote_zero and payload.get('schema') == ARTIFACT_OPERATION_SCHEMA
+            expected_schema = (COLLABORATION_OPERATION_SCHEMA if collaboration_remote else
+                               ARTIFACT_OPERATION_SCHEMA if artifact_remote else
+                               'aioa.github-remote-operation.v1' if remote_zero else
                                'aioa.portable-rearm-operation.v1' if warrant.operation_class == 'PORTABLE_REARM_DEMO_V1' else
                                'aioa.portable-operation.v1' if portable else
                                'aioa.local-operation.v3' if native_v3 else 'aioa.local-operation.v2')
@@ -247,9 +274,41 @@ class CoreIntentJournal:
                         and re.fullmatch(r'[a-f0-9]{40}', payload['new_oid'])
                         and payload.get('new_oid') == payload.get('commit_sha'),
                         'LOCAL_ZERO_PHYSICAL_BINDING')
-            if remote_zero:
-                require(type(payload.get('repository_id')) is int and payload['repository_id']==1445911975,
-                    'GITHUB_REPOSITORY_DENIED')
+            if collaboration_remote:
+                from runtime.mission.github_collaboration import validate_collaboration_operation
+
+                validate_collaboration_operation(operation, principal.actor_session_id, warrant.lease_epoch)
+                require(reservation.risk_units == 1, 'GITHUB_RESOURCE_BINDING')
+            elif remote_zero:
+                from runtime.mission.git_publish import (
+                    AIOA_GITHUB_APP_ID, AIOA_GITHUB_INSTALLATION_ID, AIOA_REPOSITORY_ID, REPOSITORY,
+                    ARTIFACT_FIXTURE_REPOSITORY, ARTIFACT_FIXTURE_REPOSITORY_ID, DEMO_REPOSITORY_ID,
+                )
+
+                repository_id = ARTIFACT_FIXTURE_REPOSITORY_ID if artifact_remote else DEMO_REPOSITORY_ID
+                if not artifact_remote and payload.get('repository_id') == AIOA_REPOSITORY_ID:
+                    plan = payload.get('plan')
+                    require(payload.get('mode') == 'LIVE' and type(plan) is dict
+                            and plan.get('repository') == REPOSITORY
+                            and plan.get('repository_id') == AIOA_REPOSITORY_ID
+                            and plan.get('app_id') == AIOA_GITHUB_APP_ID
+                            and plan.get('installation_id') == AIOA_GITHUB_INSTALLATION_ID
+                            and type(plan.get('operation_id')) is str
+                            and re.fullmatch('[a-f0-9]{32}', plan['operation_id'])
+                            and plan.get('branch') == 'aioa/demo-' + plan['operation_id']
+                            and plan.get('base_ref') == 'main'
+                            and plan.get('draft') is True and plan.get('force') is False
+                            and plan.get('merge') is False, 'GITHUB_REPOSITORY_DENIED')
+                    repository_id = AIOA_REPOSITORY_ID
+                require(type(payload.get('repository_id')) is int and payload['repository_id'] == repository_id,
+                        'GITHUB_REPOSITORY_DENIED')
+                if artifact_remote:
+                    plan = payload.get('plan')
+                    require(payload.get('mode') == 'OFFLINE_FIXTURE' and type(plan) is dict
+                            and plan.get('schema') == 'aioa.github-artifact-plan.v1' and plan.get('scope') == 'TEST'
+                            and plan.get('repository') == ARTIFACT_FIXTURE_REPOSITORY
+                            and plan.get('repository_id') == repository_id,
+                            'GITHUB_ARTIFACT_FIXTURE_REQUIRED')
         else:
             require(reservation.request_id == warrant.money_reservation_id
                     and 0 < reservation.money_nano <= warrant.authority_scope.monetary_ceiling.amount * 10**9,
@@ -277,7 +336,7 @@ class CoreIntentJournal:
         require(len(rows) < 1024, 'INTENT_HISTORY_QUOTA')
         require(not any(r.payload.get('schema') in INTENT_KINDS and r.payload.get('resolution') is None
                         for r in rows), 'UNRESOLVED_INTENT')
-        if zero or worker:
+        if zero or worker or native_cpl is not None:
             stored, approval = self.ledger.require_active_in_transaction(tx, warrant)
         else:
             stored, approval, active = self.ledger._load_unrevoked(tx, warrant)
@@ -299,7 +358,7 @@ class CoreIntentJournal:
                   'outcome': Unknown(liability_id).to_dict(), 'liability_id': liability_id,
                   'resolution': None}
         self._save(tx, warrant, intent)
-        gov._write(tx, before, state, now)
+        gov._write(tx, before, state, now, managed_effect=managed_effect)
         return {marker_key: True, **self._public(intent)}
 
     def inspect(self, principal, warrant):
@@ -330,7 +389,7 @@ class CoreIntentJournal:
         return self._run(principal, Capability.COMMIT,
                          lambda tx: self.apply_resolution_in_transaction(tx, warrant, epoch, resolution))
 
-    def apply_resolution_in_transaction(self, tx, warrant, epoch, resolution):
+    def apply_resolution_in_transaction(self, tx, warrant, epoch, resolution, *, managed=None):
         """Apply independently verified truth inside the caller's existing tx."""
         require(tx.context.purpose is Capability.COMMIT, 'INVALID_INTENT_CONTEXT')
         self.ledger.core.require(tx.context.principal, Capability.COMMIT, scope=self.ledger.scope)
@@ -356,7 +415,18 @@ class CoreIntentJournal:
         else:
             gov._settle_state(state, reservation_id, epoch, evidence_digest)
         intent.update(outcome=resolution.outcome.to_dict(), resolution=resolution.to_dict())
-        self._save(tx, warrant, intent, row); gov._write(tx, before, state, now)
+        self._save(tx, warrant, intent, row)
+        managed_effect = None
+        if managed is not None:
+            from runtime.mission._guardian_sandbox import settlement_facts
+            from runtime.mission.jobs import _finish_offline_host_in_transaction, write_job
+
+            route, job, observation = managed
+            managed_effect = settlement_facts(tx, route, warrant, before, state, observation)
+            finished = json.loads(canonical_json_bytes(job))
+            _finish_offline_host_in_transaction(gov, tx, state, finished, now)
+            write_job(gov, tx, job, finished, now)
+        gov._write(tx, before, state, now, managed_effect=managed_effect)
         return self._public(intent)
 
     def delivery(self, principal, warrant):

@@ -335,11 +335,30 @@ def validate_context_data(operation, data):
     _require(target is not None and type(data) is dict, code)
     fields = {'repository', 'repository_id', 'url', 'branch', 'commit_sha'}
     if operation in CONTEXT_REPOSITORIES: fields |= {'read_source', 'tree_sha', 'files'}
+    selected = operation == 'github.code_context' and 'selection_sha256' in data
+    if selected:
+        fields.add('selection_sha256')
     _require(set(data) == fields and data['repository'] == target[0]
         and type(data['repository_id']) is int and data['repository_id'] == target[1]
         and data['url'] == 'https://github.com/'+target[0] and data['branch'] == 'main'
         and type(data['commit_sha']) is str and re.fullmatch('[a-f0-9]{40}', data['commit_sha']), code)
     if operation == 'github.repository': return
+    if selected:
+        from runtime.mission.selected_publication import check_paths
+        _require(data['read_source'] == 'GITHUB_API' and type(data['tree_sha']) is str
+                 and re.fullmatch('[a-f0-9]{40}', data['tree_sha'])
+                 and type(data['selection_sha256']) is str and re.fullmatch('[a-f0-9]{64}', data['selection_sha256'])
+                 and type(data['files']) is list and 1 <= len(data['files']) <= 3, code)
+        for row in data['files']:
+            _require(type(row) is dict and set(row) == {'path', 'git_blob_sha', 'sha256', 'bytes'}, code)
+            if row['git_blob_sha'] is None:
+                _require(row['sha256'] is None and row['bytes'] is None, code)
+            else:
+                _require(type(row['git_blob_sha']) is str and re.fullmatch('[a-f0-9]{40}', row['git_blob_sha'])
+                         and type(row['sha256']) is str and re.fullmatch('[a-f0-9]{64}', row['sha256'])
+                         and type(row['bytes']) is int and 0 <= row['bytes'] <= 8192, code)
+        check_paths(tuple(row['path'] for row in data['files']))
+        return
     _require(data['read_source'] == 'GITHUB_API' and type(data['tree_sha']) is str
         and re.fullmatch('[a-f0-9]{40}', data['tree_sha']) and type(data['files']) is list
         and len(data['files']) == 1, code)
@@ -361,19 +380,53 @@ def validate_context_data(operation, data):
         and file['truncated'] == (len(raw) < file['bytes']) and '\0' not in file['excerpt']
         and not contains_sensitive_material(file['excerpt']), code)
     if not file['truncated']:
-        from runtime.mission.git_recipe import git_object
+        from runtime.mission.git_objects import git_object
         _require(hashlib.sha256(raw).hexdigest() == file['sha256']
             and git_object('blob', raw) == file['git_blob_sha'], code)
 
 
-def _repository_context(operation, check, deadline):
-    """Six GETs, two fixed public repos, one regular file; no model URL input."""
-    from runtime.mission.git_recipe import git_object
+def _verified_tree(get, oid):
+    from runtime.mission.git_objects import git_object
+    tree = get('/git/trees/'+oid);entries = tree.get('tree')
+    _require(tree.get('sha') == oid and tree.get('truncated') is False
+        and type(entries) is list and len(entries) <= 256, 'GITHUB_CONTEXT_TREE_INVALID')
+    modes = {'100644': 'blob', '100755': 'blob', '120000': 'blob', '040000': 'tree', '160000': 'commit'}
+    names = set();encoded = []
+    for entry in entries:
+        _require(type(entry) is dict, 'GITHUB_CONTEXT_TREE_INVALID')
+        path, mode, kind, sha = (entry.get(k) for k in ('path', 'mode', 'type', 'sha'))
+        _require(type(path) is str and 0 < len(path.encode()) <= 255 and path not in names
+            and path not in ('.', '..') and not any(c in path for c in '/\0') and type(mode) is str
+            and modes.get(mode) == kind and type(sha) is str and re.fullmatch('[a-f0-9]{40}', sha), 'GITHUB_CONTEXT_TREE_INVALID')
+        names.add(path)
+        encoded.append((path.encode()+(b'/' if kind == 'tree' else b'\0'),
+            ('40000' if kind == 'tree' else mode).encode()+b' '+path.encode()+b'\0'+bytes.fromhex(sha)))
+    _require(git_object('tree', b''.join(value for _, value in sorted(encoded))) == oid, 'GITHUB_CONTEXT_TREE_INVALID')
+    return {e['path']: (e['mode'], e['type'], e['sha']) for e in entries}
+
+
+def _verified_text_blob(get, blob_sha, *, minimum=1, maximum=32768):
+    from runtime.mission.git_objects import git_object
+    blob = get('/git/blobs/'+blob_sha)
+    _require(blob.get('sha') == blob_sha and blob.get('encoding') == 'base64' and type(blob.get('content')) is str
+        and type(blob.get('size')) is int and minimum <= blob['size'] <= maximum, 'GITHUB_CONTEXT_BLOB_INVALID')
+    try:
+        raw = base64.b64decode(blob['content'].replace('\n', ''), validate=True)
+        _require(len(raw) == blob['size'] and git_object('blob', raw) == blob_sha, 'GITHUB_CONTEXT_BLOB_INVALID')
+        raw.decode('utf-8')
+        _require(b'\0' not in raw, 'GITHUB_CONTEXT_BLOB_INVALID')
+    except (ValueError, UnicodeError): raise ValueError('GITHUB_CONTEXT_BLOB_INVALID') from None
+    return raw
+
+
+def _repository_context(operation, check, deadline, *, read_json=None, selected_source=None):
+    """Verify a pinned repository view. Only a managed App port can select enrolled paths."""
     repo, repo_id = CONTEXT_REPOSITORIES[operation]
     prefix = 'repos/'+repo
     def get(suffix=''):
         check()
-        value = _github_json(prefix+suffix, check=check, deadline=deadline)
+        value = (_github_json(prefix+suffix, check=check, deadline=deadline) if read_json is None
+                 else read_json('/' + prefix + suffix))
         check()
         _require(type(value) is dict, 'GITHUB_CONTEXT_INVALID')
         return value
@@ -387,32 +440,44 @@ def _repository_context(operation, check, deadline):
     commit_sha = obj['sha'];commit = get('/git/commits/'+commit_sha);tree_ref = commit.get('tree')
     _require(commit.get('sha') == commit_sha and type(tree_ref) is dict and type(tree_ref.get('sha')) is str
         and re.fullmatch('[a-f0-9]{40}', tree_ref['sha']), 'GITHUB_REVISION_MISMATCH')
-    tree = get('/git/trees/'+tree_ref['sha']);entries = tree.get('tree')
-    _require(tree.get('sha') == tree_ref['sha'] and tree.get('truncated') is False
-        and type(entries) is list and 0 < len(entries) <= 256, 'GITHUB_CONTEXT_TREE_INVALID')
-    modes = {'100644': 'blob', '100755': 'blob', '120000': 'blob', '040000': 'tree', '160000': 'commit'}
-    names = set();encoded = []
-    for entry in entries:
-        _require(type(entry) is dict, 'GITHUB_CONTEXT_TREE_INVALID')
-        path, mode, kind, sha = (entry.get(k) for k in ('path', 'mode', 'type', 'sha'))
-        _require(type(path) is str and 0 < len(path.encode()) <= 255 and path not in names
-            and path not in ('.', '..') and not any(c in path for c in '/\0') and type(mode) is str
-            and modes.get(mode) == kind and type(sha) is str and re.fullmatch('[a-f0-9]{40}', sha), 'GITHUB_CONTEXT_TREE_INVALID')
-        names.add(path)
-        encoded.append((path.encode()+(b'/' if kind == 'tree' else b'\0'),
-            ('40000' if kind == 'tree' else mode).encode()+b' '+path.encode()+b'\0'+bytes.fromhex(sha)))
-    _require(git_object('tree', b''.join(value for _, value in sorted(encoded))) == tree_ref['sha'], 'GITHUB_CONTEXT_TREE_INVALID')
-    matches = [e for e in entries if e['path'] == 'README.md' and e['mode'] == '100644' and e['type'] == 'blob']
-    _require(len(matches) == 1, 'GITHUB_CONTEXT_REGULAR_FILE_REQUIRED')
-    blob_sha = matches[0]['sha'];blob = get('/git/blobs/'+blob_sha)
-    _require(blob.get('sha') == blob_sha and blob.get('encoding') == 'base64' and type(blob.get('content')) is str
-        and type(blob.get('size')) is int and 0 < blob['size'] <= 32768, 'GITHUB_CONTEXT_BLOB_INVALID')
-    try:
-        raw = base64.b64decode(blob['content'].replace('\n', ''), validate=True)
-        _require(len(raw) == blob['size'] and git_object('blob', raw) == blob_sha, 'GITHUB_CONTEXT_BLOB_INVALID')
-        raw.decode('utf-8')
-        _require(b'\0' not in raw, 'GITHUB_CONTEXT_BLOB_INVALID')
-    except (ValueError, UnicodeError): raise ValueError('GITHUB_CONTEXT_BLOB_INVALID') from None
+    if selected_source is not None:
+        from runtime.mission.selected_publication import selected_entry, selection_rows
+        _require(operation == 'github.code_context' and read_json is not None, 'GITHUB_SELECTION_ENROLLMENT_REQUIRED')
+        expected = selection_rows(selected_source)
+        _require((commit_sha, tree_ref['sha']) == (selected_source.source_base_sha, selected_source.git_tree_sha),
+                 'GITHUB_SELECTION_BASE_CHANGED')
+        trees = {}
+        ids = {'': tree_ref['sha']}
+
+        def lookup(parent):
+            oid = ids[parent]
+            if oid not in trees:
+                trees[oid] = _verified_tree(get, oid)
+            entries = trees[oid]
+            for name, (_, kind, child) in entries.items():
+                if kind == 'tree':
+                    ids[(parent + '/' if parent else '') + name] = child
+            return entries
+
+        for row in expected:
+            oid = selected_entry(row['path'], lookup)
+            _require(oid == row['git_blob_sha'], 'GITHUB_SELECTION_PREIMAGE_CHANGED')
+            if oid is not None:
+                raw = _verified_text_blob(get, oid, minimum=0, maximum=8192)
+                _require(len(raw) == row['bytes'] and hashlib.sha256(raw).hexdigest() == row['sha256'],
+                         'GITHUB_SELECTION_PREIMAGE_CHANGED')
+        _require(get('/git/ref/heads/main') == ref, 'GITHUB_SELECTION_BASE_CHANGED')
+        data = {'repository': repo, 'repository_id': repo_id, 'url': 'https://github.com/'+repo,
+                'branch': 'main', 'commit_sha': commit_sha, 'tree_sha': tree_ref['sha'],
+                'read_source': 'GITHUB_API', 'selection_sha256': selected_source.digest, 'files': expected}
+        validate_context_data(operation, data)
+        return {'operation': operation, 'data': data}
+
+    entries = _verified_tree(get, tree_ref['sha'])
+    match = entries.get('README.md')
+    _require(match is not None and match[:2] == ('100644', 'blob'), 'GITHUB_CONTEXT_REGULAR_FILE_REQUIRED')
+    blob_sha = match[2]
+    raw = _verified_text_blob(get, blob_sha)
     from runtime.secret_redaction import REDACTION_MARKER, contains_sensitive_material
     # Detect across the complete verified source, including a token split by the
     # excerpt boundary. Suppress the entire field to cover multiline key bodies.
@@ -430,6 +495,44 @@ def _repository_context(operation, check, deadline):
         data['files'][0]['redacted'] = True
     validate_context_data(operation, data)
     return {'operation': operation, 'data': data, 'transport': 'LIVE_GITHUB_GET'}
+
+
+def authenticated_code_context(check, deadline, *, selected_source=None):
+    """Run the pinned AIOA context recipe through the App's read-only port."""
+    from runtime.mcp_bridge.github_app_read import GitHubAppReadProvider
+    from runtime.mcp_bridge.github_remote import owner_github_app_root
+    from runtime.mission.git_publish import AIOA_GITHUB_APP_ID, AIOA_GITHUB_INSTALLATION_ID
+    from runtime.mobile_gateway.wire import RESPONSE_LIMIT, canonical, strict_json
+    from runtime.providers.exact import CancellationToken
+
+    cancel = CancellationToken()
+    provider = GitHubAppReadProvider(owner_github_app_root(), mode='LIVE')
+    evidence = {}
+    prefix = '/repos/' + REPOSITORY
+
+    def project(transport, contains_credential):
+        def read_json(path):
+            is_ref = path == prefix + '/git/ref/heads/main'
+            endpoint = prefix + '/branches/main' if is_ref else path
+            _, raw = transport('GET', endpoint, None, None, cancel, _remaining(deadline))
+            value = strict_json(raw, limit=RESPONSE_LIMIT)
+            if is_ref:
+                _require(value.get('name') == 'main' and value.get('protected') is True,
+                         'GITHUB_MAIN_PROTECTION_UNVERIFIED')
+                return {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': value['commit']['sha']}}
+            return value
+
+        result = _repository_context('github.code_context', check, deadline, read_json=read_json, selected_source=selected_source)
+        _require(not contains_credential(canonical(result).decode()), 'GITHUB_READ_CREDENTIAL_DISCLOSURE')
+        return result
+
+    result = provider.read_repository(installation_id=AIOA_GITHUB_INSTALLATION_ID,
+        repository_id=REPOSITORY_ID, repository=REPOSITORY, branch='main', expected_identity=None,
+        expected_app_id=AIOA_GITHUB_APP_ID, cancel=cancel, deadline=deadline, evidence=evidence, project=project, check=check)
+    return {**result, 'transport': 'LIVE_GITHUB_APP_GET', 'app_read': {
+        'app_id': AIOA_GITHUB_APP_ID, 'installation_id': AIOA_GITHUB_INSTALLATION_ID,
+        'scope_readback_sha256': evidence['scope_readback_sha256'],
+    }}
 
 
 

@@ -8342,8 +8342,8 @@
     },
     "runtime/mission/sandbox_linux.py": {
       "path": "runtime/mission/sandbox_linux.py",
-      "git_blob": "6bf0d54a5912c274f4b135e6d8af4bc777a6deb1",
-      "sha256": "c33f04df32e35933a96689cc7217d1608eec8c4680f7ab382e5e8f883a064fc8",
+      "git_blob": "3388bf2405c0ed9f5893deb7a1f541de1859aabc",
+      "sha256": "d223193395033393f72613160907d77d4abc23aace2c0b572c6a0a26ed994d92",
       "definitions": [
         {
           "name": "now",
@@ -8410,44 +8410,48 @@
           "line": 744
         },
         {
+          "name": "_scan_git_storage",
+          "line": 759
+        },
+        {
           "name": "_parse_descriptor_limits",
-          "line": 858
+          "line": 866
         },
         {
           "name": "_observe_descriptor_limits",
-          "line": 874
+          "line": 882
         },
         {
           "name": "_systemd_properties",
-          "line": 889
+          "line": 897
         },
         {
           "name": "_cache_identity",
-          "line": 916
+          "line": 924
         },
         {
           "name": "_directory_identity",
-          "line": 921
+          "line": 929
         },
         {
           "name": "_private_descriptor",
-          "line": 927
+          "line": 935
         },
         {
           "name": "_private_path",
-          "line": 981
+          "line": 989
         },
         {
           "name": "_private_bytes",
-          "line": 986
+          "line": 994
         },
         {
           "name": "_config_identity",
-          "line": 1000
+          "line": 1008
         },
         {
           "name": "LinuxSandboxBroker",
-          "line": 1008
+          "line": 1016
         },
         {
           "name": "profile",
@@ -8466,108 +8470,120 @@
           "line": 432
         },
         {
+          "name": "owner_policy",
+          "line": 750
+        },
+        {
           "name": "walk",
-          "line": 762
+          "line": 769
         },
         {
           "name": "check_ancestry",
-          "line": 934
+          "line": 942
         },
         {
           "name": "__init__",
-          "line": 1009
+          "line": 1017
         },
         {
           "name": "config",
-          "line": 1034
+          "line": 1043
         },
         {
           "name": "binding_policy",
-          "line": 1039
+          "line": 1048
         },
         {
           "name": "bind_route",
-          "line": 1042
+          "line": 1051
         },
         {
           "name": "require_route_binding",
-          "line": 1053
+          "line": 1062
+        },
+        {
+          "name": "guardian_target_guard",
+          "line": 1075
+        },
+        {
+          "name": "guardian_target_roots",
+          "line": 1079
         },
         {
           "name": "_source_check",
-          "line": 1066
+          "line": 1085
         },
         {
           "name": "_validate_config",
-          "line": 1074
+          "line": 1093
         },
         {
           "name": "_derive_binding",
-          "line": 1140
+          "line": 1159
         },
         {
           "name": "_pin_specs",
-          "line": 1194
+          "line": 1213
         },
         {
           "name": "capture_config",
-          "line": 1202
+          "line": 1221
         },
         {
           "name": "require_capture",
-          "line": 1227
+          "line": 1246
         },
         {
           "name": "revalidate_capture",
-          "line": 1233
+          "line": 1252
         },
         {
           "name": "publish_binding",
-          "line": 1249
+          "line": 1268
         },
         {
           "name": "binding_for_operation",
-          "line": 1269
+          "line": 1288
         },
         {
           "name": "restore_capture",
-          "line": 1284
+          "line": 1303
         },
         {
           "name": "close",
-          "line": 1312
+          "line": 1331
         },
         {
           "name": "__call__",
-          "line": 1317
+          "line": 1336
         },
         {
           "name": "_git_directory",
-          "line": 1321
+          "line": 1340
         },
         {
           "name": "_git_publish_new",
-          "line": 1362
+          "line": 1381
         },
         {
           "name": "_git_existing_object",
-          "line": 1441
+          "line": 1460
         },
         {
           "name": "_git_plumbing",
-          "line": 1488
+          "line": 1507
         },
         {
           "name": "dispatch",
-          "line": 2117
+          "line": 2136
         },
         {
           "name": "_run",
-          "line": 2221
+          "line": 2244
         },
         {
           "name": "verify",
-          "line": 2696
+          "line": 2727
         },
         {
           "name": "listener_call",
@@ -8575,55 +8591,55 @@
         },
         {
           "name": "check_leaf",
-          "line": 969
+          "line": 977
         },
         {
           "name": "hold",
-          "line": 1592
+          "line": 1611
         },
         {
           "name": "sealed",
-          "line": 1597
+          "line": 1616
         },
         {
           "name": "read_local",
-          "line": 1662
+          "line": 1681
         },
         {
           "name": "lock_stamp",
-          "line": 1735
+          "line": 1754
         },
         {
           "name": "check_lock",
-          "line": 1747
+          "line": 1766
         },
         {
           "name": "check_lock_parent",
-          "line": 1757
+          "line": 1776
         },
         {
           "name": "lock_new",
-          "line": 1782
+          "line": 1801
         },
         {
           "name": "check_ref_transaction",
-          "line": 1909
+          "line": 1928
         },
         {
           "name": "bound_release",
-          "line": 2128
+          "line": 2151
         },
         {
           "name": "guarded_cleanup",
-          "line": 2602
+          "line": 2633
         },
         {
           "name": "release",
-          "line": 1806
+          "line": 1825
         },
         {
           "name": "reap_owned",
-          "line": 2631
+          "line": 2662
         }
       ],
       "symbolic_callees": [
@@ -8670,6 +8686,7 @@
         "_private_bytes",
         "_private_descriptor",
         "_private_path",
+        "_scan_git_storage",
         "_systemd_properties",
         "all",
         "ancestry.append",
@@ -8857,6 +8874,7 @@
         "os.unlink",
         "os.write",
         "out[data].decode",
+        "owner_policy",
         "p.get",
         "p[data].items",
         "pack_observed_tree",
@@ -8911,6 +8929,7 @@
         "root.absolute",
         "root.mkdir",
         "root_member",
+        "route.runner._factory._guardian_binding.require_managed_dispatch",
         "rows.append",
         "rows.extend",
         "run.mkdir",
@@ -8997,8 +9016,8 @@
         "zlib.compress",
         "zlib.decompressobj"
       ],
-      "call_site_count": 1382,
-      "call_sites_sha256": "b5580a02937a5d214f41d7f11d691b898e56274921d468af0c0fced810a15514"
+      "call_site_count": 1390,
+      "call_sites_sha256": "630250147f5678aec49e14c7a315d3fd38d06d41f8163f6a12a1cf1d9c9bd153"
     },
     "runtime/nonzero_cloudops/adapters/portable.py": {
       "path": "runtime/nonzero_cloudops/adapters/portable.py",
@@ -9357,8 +9376,8 @@
     },
     "runtime/main.py": {
       "path": "runtime/main.py",
-      "git_blob": "9be28ad42af8676cc941f0c4dc4ab4a6bd8b8872",
-      "sha256": "06a96bf0ca25bd3fd2dc4a225b359b0129dd8538c808a444f91b144056cd99a0",
+      "git_blob": "8e821d9214a7c84f09eae91ee9970fdfe0c536a3",
+      "sha256": "a8e26c9ad419b3d40855ac6c3d69f1cf34a0d817ade7c9f05e85323dc6eaa227",
       "definitions": [
         {
           "name": "EpistemicSafeguards",
@@ -9406,15 +9425,15 @@
         },
         {
           "name": "print_banner",
-          "line": 1532
+          "line": 1548
         },
         {
           "name": "create_runtime",
-          "line": 1544
+          "line": 1560
         },
         {
           "name": "main",
-          "line": 1657
+          "line": 1673
         },
         {
           "name": "__init__",
@@ -9422,235 +9441,243 @@
         },
         {
           "name": "coding_request",
-          "line": 251
+          "line": 252
         },
         {
           "name": "agent_step",
-          "line": 256
+          "line": 257
+        },
+        {
+          "name": "bind_read_agent",
+          "line": 262
         },
         {
           "name": "agent_run",
-          "line": 261
+          "line": 271
         },
         {
           "name": "_operator_console",
-          "line": 266
+          "line": 280
         },
         {
           "name": "operator_status",
-          "line": 272
+          "line": 286
         },
         {
           "name": "operator_stop",
-          "line": 277
+          "line": 291
         },
         {
           "name": "operator_reconcile",
-          "line": 283
-        },
-        {
-          "name": "_require_operational_runtime",
-          "line": 289
-        },
-        {
-          "name": "mission_doctor",
           "line": 297
         },
         {
+          "name": "_require_operational_runtime",
+          "line": 303
+        },
+        {
+          "name": "mission_doctor",
+          "line": 311
+        },
+        {
           "name": "render_system_prompt",
-          "line": 302
+          "line": 316
         },
         {
           "name": "critical_loop",
-          "line": 315
+          "line": 329
         },
         {
           "name": "_check_cpl_safeguards",
-          "line": 328
+          "line": 342
         },
         {
           "name": "plan_critical_loop",
-          "line": 336
+          "line": 350
         },
         {
           "name": "assistant_request",
-          "line": 339
+          "line": 353
         },
         {
           "name": "run_cpl_fixture",
-          "line": 374
+          "line": 388
         },
         {
           "name": "close",
-          "line": 384
+          "line": 398
         },
         {
           "name": "lite_status",
-          "line": 410
-        },
-        {
-          "name": "lite_tick",
           "line": 426
         },
         {
-          "name": "lite_run",
-          "line": 432
-        },
-        {
-          "name": "lite_request_stop",
-          "line": 438
-        },
-        {
-          "name": "lite_chat",
+          "name": "lite_tick",
           "line": 442
         },
         {
-          "name": "lite_nachwg_chat",
+          "name": "lite_run",
+          "line": 448
+        },
+        {
+          "name": "lite_request_stop",
           "line": 454
         },
         {
+          "name": "lite_chat",
+          "line": 458
+        },
+        {
+          "name": "lite_nachwg_chat",
+          "line": 470
+        },
+        {
           "name": "lite_memory_status",
-          "line": 467
+          "line": 483
         },
         {
           "name": "lite_cpl_status",
-          "line": 471
+          "line": 487
         },
         {
           "name": "lite_dynamics_status",
-          "line": 475
+          "line": 491
         },
         {
           "name": "lite_memory_retrieve",
-          "line": 479
+          "line": 495
         },
         {
           "name": "lite_memory_operator_request",
-          "line": 485
+          "line": 501
         },
         {
           "name": "nonzero_config",
-          "line": 492
+          "line": 508
         },
         {
           "name": "nonzero_status",
-          "line": 496
+          "line": 512
         },
         {
           "name": "nonzero_cloudops",
-          "line": 509
-        },
-        {
-          "name": "memory_patch_config",
           "line": 525
         },
         {
+          "name": "memory_patch_config",
+          "line": 541
+        },
+        {
           "name": "memory_patch_status",
-          "line": 528
+          "line": 544
         },
         {
           "name": "memory_patch_operator_request",
-          "line": 539
+          "line": 555
         },
         {
           "name": "build_model_request",
-          "line": 586
+          "line": 602
         },
         {
           "name": "snapshot_status",
-          "line": 647
+          "line": 663
         },
         {
           "name": "_provider_fallback_chain",
-          "line": 689
+          "line": 705
         },
         {
           "name": "_provider_status",
-          "line": 695
+          "line": 711
         },
         {
           "name": "ask_model",
-          "line": 701
+          "line": 717
         },
         {
           "name": "handle_user_request",
-          "line": 731
+          "line": 747
         },
         {
           "name": "handle_external_review_route",
-          "line": 864
+          "line": 880
         },
         {
           "name": "enable_orchestrator",
-          "line": 933
+          "line": 949
         },
         {
           "name": "handle_orchestrated_request",
-          "line": 946
+          "line": 962
         },
         {
           "name": "create_plan",
-          "line": 1034
+          "line": 1050
         },
         {
           "name": "build_plan_request",
-          "line": 1107
+          "line": 1123
         },
         {
           "name": "execute_planned_actions",
-          "line": 1136
+          "line": 1152
         },
         {
           "name": "run_text_request",
-          "line": 1185
+          "line": 1201
         },
         {
           "name": "handle_local_route",
-          "line": 1208
+          "line": 1224
         },
         {
           "name": "handle_knowledge_route",
-          "line": 1246
+          "line": 1262
         },
         {
           "name": "emit_epistemic_unknown",
-          "line": 1311
+          "line": 1327
         },
         {
           "name": "handle_model_unavailable",
-          "line": 1332
+          "line": 1348
         },
         {
           "name": "bootstrap_local_context",
-          "line": 1357
+          "line": 1373
         },
         {
           "name": "save_page_text_snapshot",
-          "line": 1431
+          "line": 1447
         },
         {
           "name": "result_for_model",
-          "line": 1445
-        },
-        {
-          "name": "log_session_event",
           "line": 1461
         },
         {
+          "name": "log_session_event",
+          "line": 1477
+        },
+        {
           "name": "log_reasoning_trace",
-          "line": 1471
+          "line": 1487
         },
         {
           "name": "log_error",
-          "line": 1476
+          "line": 1492
         },
         {
           "name": "print_action",
-          "line": 1484
+          "line": 1500
         },
         {
           "name": "print_result",
-          "line": 1492
+          "line": 1508
+        },
+        {
+          "name": "_close_runtime",
+          "line": 1714
         }
       ],
       "symbolic_callees": [
@@ -9680,6 +9707,7 @@
         "MemoryPatchService",
         "MemoryStore",
         "MissionError",
+        "NativeHostJoin",
         "NonZeroCloudOpsService",
         "NonZeroError",
         "Path",
@@ -9691,6 +9719,7 @@
         "RuntimeError",
         "SystemExit",
         "ValueError",
+        "_close_runtime",
         "_env_flag",
         "action.get",
         "agent_bindings.validate",
@@ -9747,6 +9776,7 @@
         "method",
         "mode.add_argument",
         "module_descriptor",
+        "native_join.shutdown",
         "normalize_external_url",
         "open_result.get",
         "operation_capability",
@@ -9824,6 +9854,8 @@
         "self._owned_cpl_fixture.close",
         "self._provider_fallback_chain",
         "self._provider_status",
+        "self._read_agent.close",
+        "self._read_agent.start",
         "self._require_operational_runtime",
         "self.aoia_kernel.evaluate",
         "self.ask_model",
@@ -9899,153 +9931,189 @@
         "value.strip().lower",
         "value.update"
       ],
-      "call_site_count": 641,
-      "call_sites_sha256": "b8411810b63195971e164acdb88e5ff3c3849d62b010e0c229f047d24a0c9db6"
+      "call_site_count": 649,
+      "call_sites_sha256": "94af3c428b01244250167b5e3daa7f81331a858eb87b3fda91a047a055c71556"
     },
     "runtime/providers/config.py": {
       "path": "runtime/providers/config.py",
-      "git_blob": "9c58be38485ea5473f0484e708985a6c4d6ea7a7",
-      "sha256": "6849af1d27787054f31188eb3a6cba464e4fe5c1a68ee69874d4b84d2d896b1f",
+      "git_blob": "cd1f3fe07ec888e3d1a9078e13489ca3360af0bc",
+      "sha256": "c7f8dcd34640a0b3ff7567c6c363cbaf001bc41769cd0b387fece04e1314c8d9",
       "definitions": [
         {
           "name": "ProviderConfig",
-          "line": 81
-        },
-        {
-          "name": "_api_file_provider",
-          "line": 91
-        },
-        {
-          "name": "_read_api_file",
           "line": 95
         },
         {
+          "name": "_api_file_provider",
+          "line": 105
+        },
+        {
+          "name": "_read_api_file",
+          "line": 109
+        },
+        {
           "name": "load_api_environment",
-          "line": 121
+          "line": 138
         },
         {
-          "name": "read_nebius_api_key",
-          "line": 132
-        },
-        {
-          "name": "ProviderManager",
-          "line": 146
-        },
-        {
-          "name": "full_name",
-          "line": 87
-        },
-        {
-          "name": "__init__",
+          "name": "_read_provider_store",
           "line": 149
         },
         {
-          "name": "coding_status",
-          "line": 207
+          "name": "read_openrouter_api_key",
+          "line": 185
         },
         {
-          "name": "generate_coding",
-          "line": 219
+          "name": "read_nebius_api_key",
+          "line": 209
         },
         {
-          "name": "_reject_legacy_coding",
+          "name": "ProviderManager",
           "line": 223
         },
         {
+          "name": "full_name",
+          "line": 101
+        },
+        {
+          "name": "__init__",
+          "line": 230
+        },
+        {
+          "name": "free_openrouter",
+          "line": 340
+        },
+        {
+          "name": "coding_status",
+          "line": 344
+        },
+        {
+          "name": "generate_coding",
+          "line": 356
+        },
+        {
+          "name": "_reject_legacy_coding",
+          "line": 360
+        },
+        {
           "name": "_coding_full_name",
-          "line": 228
+          "line": 371
         },
         {
           "name": "generate",
-          "line": 232
+          "line": 375
         },
         {
           "name": "configure_meta",
-          "line": 240
-        },
-        {
-          "name": "generate_meta_plan",
-          "line": 247
-        },
-        {
-          "name": "generate_meta_chat",
-          "line": 254
-        },
-        {
-          "name": "strict_status",
-          "line": 261
-        },
-        {
-          "name": "generate_exact",
-          "line": 273
-        },
-        {
-          "name": "strict_known_secrets",
-          "line": 314
-        },
-        {
-          "name": "generate_with_fallback",
-          "line": 322
-        },
-        {
-          "name": "switch_model",
-          "line": 357
-        },
-        {
-          "name": "describe",
-          "line": 378
-        },
-        {
-          "name": "active_fallback_chain",
           "line": 383
         },
         {
+          "name": "generate_meta_plan",
+          "line": 390
+        },
+        {
+          "name": "generate_meta_chat",
+          "line": 397
+        },
+        {
+          "name": "strict_status",
+          "line": 404
+        },
+        {
+          "name": "openrouter_catalog",
+          "line": 422
+        },
+        {
+          "name": "direct_fixture_catalog",
+          "line": 440
+        },
+        {
+          "name": "modular_free_chat",
+          "line": 451
+        },
+        {
+          "name": "generate_exact",
+          "line": 472
+        },
+        {
+          "name": "_paid_direct_key",
+          "line": 552
+        },
+        {
+          "name": "_paid_direct_provider",
+          "line": 565
+        },
+        {
+          "name": "_paid_direct_exchange",
+          "line": 571
+        },
+        {
+          "name": "strict_known_secrets",
+          "line": 576
+        },
+        {
+          "name": "generate_with_fallback",
+          "line": 593
+        },
+        {
+          "name": "switch_model",
+          "line": 632
+        },
+        {
+          "name": "describe",
+          "line": 657
+        },
+        {
+          "name": "active_fallback_chain",
+          "line": 662
+        },
+        {
           "name": "available_models",
-          "line": 388
+          "line": 667
         },
         {
           "name": "provider_status",
-          "line": 400
+          "line": 681
         },
         {
           "name": "unified_catalog",
-          "line": 424
+          "line": 705
         },
         {
           "name": "model_notice",
-          "line": 455
+          "line": 736
         },
         {
           "name": "normalize_model_name",
-          "line": 479
+          "line": 760
         },
         {
           "name": "_fallback_candidates",
-          "line": 503
+          "line": 784
         },
         {
           "name": "_load_provider_chain",
-          "line": 514
+          "line": 795
         },
         {
           "name": "_load_model_name",
-          "line": 555
+          "line": 836
         },
         {
           "name": "_build_provider",
-          "line": 568
+          "line": 849
         },
         {
           "name": "_load_env_key",
-          "line": 611
+          "line": 896
         },
         {
           "name": "_load_xai_key",
-          "line": 618
+          "line": 903
         },
         {
           "name": "_provider_is_available",
-          "line": 624
+          "line": 909
         }
       ],
       "symbolic_callees": [
@@ -10058,37 +10126,58 @@
         "Exception",
         "FileNotFoundError",
         "GeminiProvider",
+        "Lock",
         "MetaAPIError",
         "MetaModelProvider",
         "NebiusProvider",
         "OpenAICompatibleProvider",
+        "OpenAICompatibleProvider.from_environment",
         "Path",
         "Path.home",
         "ProviderConfig",
         "RuntimeError",
         "SelectedCodingProfileV2.from_dict",
         "ValueError",
+        "_PaidDirectProvider",
         "_api_file_provider",
+        "_exchange_paid_direct",
         "_read_api_file",
         "_read_api_file().items",
+        "_read_provider_store",
+        "_read_provider_store().strip",
         "adapter.generate_exact",
         "any",
         "asdict",
         "bool",
+        "cancel.check",
         "candidates.extend",
+        "catalog_view",
+        "configuration.splitlines",
         "data.decode",
         "data.decode().splitlines",
+        "deepcopy",
         "diagnostic.get",
+        "discover",
         "errors.append",
+        "execution._read_credential",
         "frozenset",
+        "generate_http_exact",
+        "getattr",
+        "hashlib.sha256",
+        "hashlib.sha256().hexdigest",
+        "hmac.compare_digest",
         "isinstance",
         "item.get",
         "json.dumps",
         "json.loads",
         "len",
+        "line.strip",
+        "line.strip().removeprefix",
+        "line.strip().removeprefix().partition",
         "load_api_environment",
         "logger.exception",
         "logging.getLogger",
+        "model.lower",
         "model.split",
         "model.strip",
         "model_name.split",
@@ -10097,6 +10186,7 @@
         "normalized.lower",
         "normalized.lower().startswith",
         "normalized.split",
+        "os.close",
         "os.fdopen",
         "os.fstat",
         "os.getenv",
@@ -10109,16 +10199,24 @@
         "provider.strip",
         "provider.strip().lower",
         "providers.append",
+        "raw.decode",
         "raw.strip",
         "raw.strip().removeprefix",
         "raw.strip().removeprefix().partition",
+        "re.fullmatch",
         "read_nebius_api_key",
+        "read_openrouter_api_key",
+        "replace",
+        "request.requested_model.lower",
         "request.validate",
+        "require_direct_chat_authority",
         "rows.append",
         "runtime_state_dir",
         "selected.lower",
         "selected.lower().startswith",
         "self._build_provider",
+        "self._catalog_lock.acquire",
+        "self._catalog_lock.release",
         "self._coding_full_name",
         "self._fallback_candidates",
         "self._load_env_key",
@@ -10128,6 +10226,7 @@
         "self._meta_provider.chat_text",
         "self._meta_provider.diagnostics",
         "self._meta_provider.plan",
+        "self._paid_direct_key",
         "self._provider_is_available",
         "self._reject_legacy_coding",
         "self._strict_coding.to_dict",
@@ -10136,20 +10235,25 @@
         "self.config_path.parent.mkdir",
         "self.config_path.read_text",
         "self.config_path.write_text",
+        "self.current_model.lower",
         "self.current_model.split",
         "self.current_model.startswith",
+        "self.generate_exact",
         "self.generate_with_fallback",
         "self.normalize_model_name",
+        "self.openrouter_catalog",
         "self.providers_path.exists",
         "self.providers_path.read_text",
         "self.providers_path.write_text",
         "set",
+        "stat.S_IMODE",
         "stat.S_ISREG",
         "str",
         "str().strip",
         "stream.fileno",
         "stream.read",
         "strict_coding.to_dict",
+        "time.monotonic",
         "tried.add",
         "type",
         "value.lower",
@@ -10157,264 +10261,313 @@
         "value.strip",
         "value.strip().strip",
         "value.strip().strip().strip",
+        "values.append",
         "values.get",
         "values.get().strip"
       ],
-      "call_site_count": 237,
-      "call_sites_sha256": "7b00cef347c7bf595b7bb57a4b2a4ff5f9819a27fc65c3ce5532bb20c984fbc8"
+      "call_site_count": 354,
+      "call_sites_sha256": "0e0f21a65785face11d581eca9dc62a44ea186ad3d59a7acc7e73d17af86173e"
     },
     "runtime/webapp.py": {
       "path": "runtime/webapp.py",
-      "git_blob": "df667a20371cf8769846e0cbb9811458c388cba9",
-      "sha256": "19384277de1f5e4d79ff12e83527377730dfdbbb7b7488f118e5a2e6de7589ed",
+      "git_blob": "fa8ac7cca239be6af03bf0e57619137a0101d581",
+      "sha256": "219e7246d567314543d2ea5d88c91a3222280479e8d277ae38b48f5c1c8ba7da",
       "definitions": [
         {
+          "name": "_coding_mission_purpose",
+          "line": 82
+        },
+        {
           "name": "WebRuntimeService",
-          "line": 64
+          "line": 92
         },
         {
           "name": "get_service",
-          "line": 417
+          "line": 493
         },
         {
           "name": "_native_coding_route",
-          "line": 428
+          "line": 504
         },
         {
           "name": "AOIAWebHandler",
-          "line": 437
+          "line": 516
+        },
+        {
+          "name": "_operator_socket_address",
+          "line": 1718
         },
         {
           "name": "make_mobile_operator_server",
-          "line": 1327
+          "line": 1733
         },
         {
           "name": "mobile_operator_client",
-          "line": 1386
+          "line": 1794
         },
         {
           "name": "make_server",
-          "line": 1411
+          "line": 1820
         },
         {
           "name": "_launch_mobile_console",
-          "line": 1459
+          "line": 1872
         },
         {
           "name": "_open_mobile_console",
-          "line": 1465
+          "line": 1878
         },
         {
           "name": "_parser",
-          "line": 1474
+          "line": 1887
         },
         {
           "name": "_launch_bounded",
-          "line": 1504
+          "line": 1937
+        },
+        {
+          "name": "_launch_question",
+          "line": 1969
+        },
+        {
+          "name": "_serve_protected_question",
+          "line": 2000
         },
         {
           "name": "main",
-          "line": 1536
+          "line": 2033
         },
         {
           "name": "__init__",
-          "line": 67
+          "line": 95
         },
         {
           "name": "bounded_profile",
-          "line": 159
+          "line": 208
         },
         {
           "name": "_require_bounded",
-          "line": 162
+          "line": 211
         },
         {
           "name": "mobile_operator_request",
-          "line": 175
+          "line": 224
         },
         {
           "name": "authority_payload",
-          "line": 192
+          "line": 244
         },
         {
           "name": "close",
-          "line": 200
+          "line": 252
         },
         {
           "name": "meta_request",
-          "line": 206
+          "line": 265
         },
         {
           "name": "status_payload",
-          "line": 226
+          "line": 285
         },
         {
           "name": "coding_request",
-          "line": 273
+          "line": 332
+        },
+        {
+          "name": "propose_coding_mission",
+          "line": 369
         },
         {
           "name": "agent_request",
-          "line": 303
-        },
-        {
-          "name": "switch_model",
-          "line": 307
-        },
-        {
-          "name": "run_prompt",
-          "line": 317
-        },
-        {
-          "name": "_personal_ai_projection",
-          "line": 323
-        },
-        {
-          "name": "personal_ai_status",
-          "line": 347
-        },
-        {
-          "name": "personal_ai_prepare",
-          "line": 364
-        },
-        {
-          "name": "personal_ai_approve",
-          "line": 373
-        },
-        {
-          "name": "personal_ai_resume",
           "line": 379
         },
         {
+          "name": "switch_model",
+          "line": 383
+        },
+        {
+          "name": "run_prompt",
+          "line": 393
+        },
+        {
+          "name": "_personal_ai_projection",
+          "line": 399
+        },
+        {
+          "name": "personal_ai_status",
+          "line": 423
+        },
+        {
+          "name": "personal_ai_prepare",
+          "line": 440
+        },
+        {
+          "name": "personal_ai_approve",
+          "line": 449
+        },
+        {
+          "name": "personal_ai_resume",
+          "line": 455
+        },
+        {
           "name": "personal_ai_restart",
-          "line": 385
+          "line": 461
         },
         {
           "name": "personal_ai_replay",
-          "line": 404
+          "line": 480
         },
         {
           "name": "__init__",
-          "line": 443
+          "line": 522
         },
         {
           "name": "_service",
-          "line": 451
+          "line": 530
         },
         {
           "name": "handle",
-          "line": 454
+          "line": 533
+        },
+        {
+          "name": "_question_route",
+          "line": 544
         },
         {
           "name": "parse_request",
-          "line": 465
+          "line": 555
         },
         {
           "name": "send_error",
-          "line": 495
+          "line": 591
         },
         {
           "name": "end_headers",
-          "line": 501
+          "line": 597
         },
         {
           "name": "do_GET",
-          "line": 518
+          "line": 615
         },
         {
           "name": "do_POST",
-          "line": 704
+          "line": 812
+        },
+        {
+          "name": "_handle_question",
+          "line": 989
+        },
+        {
+          "name": "_handle_alpha",
+          "line": 1114
         },
         {
           "name": "_handle_nonzero",
-          "line": 867
+          "line": 1194
         },
         {
           "name": "_handle_personal_ai",
-          "line": 883
+          "line": 1210
         },
         {
           "name": "_check_memory_patch_operator",
-          "line": 910
-        },
-        {
-          "name": "_handle_memory_patch",
-          "line": 922
-        },
-        {
-          "name": "_handle_agent",
-          "line": 955
-        },
-        {
-          "name": "_handle_meta",
-          "line": 1010
-        },
-        {
-          "name": "_handle_mobile_console_delivery",
-          "line": 1033
-        },
-        {
-          "name": "_handle_mobile_operator",
-          "line": 1073
-        },
-        {
-          "name": "_handle_mobile",
-          "line": 1109
-        },
-        {
-          "name": "_check_local_request",
-          "line": 1152
-        },
-        {
-          "name": "_check_native_coding_auth",
-          "line": 1190
-        },
-        {
-          "name": "_require_console_cookie",
-          "line": 1218
-        },
-        {
-          "name": "_check_console_cookie",
-          "line": 1229
-        },
-        {
-          "name": "_check_token",
           "line": 1237
         },
         {
+          "name": "_handle_memory_patch",
+          "line": 1249
+        },
+        {
+          "name": "_handle_mission_chat",
+          "line": 1282
+        },
+        {
+          "name": "_write_agent_denial",
+          "line": 1303
+        },
+        {
+          "name": "_handle_agent",
+          "line": 1312
+        },
+        {
+          "name": "_handle_meta",
+          "line": 1366
+        },
+        {
+          "name": "_handle_mobile_console_delivery",
+          "line": 1389
+        },
+        {
+          "name": "_handle_mobile_operator",
+          "line": 1429
+        },
+        {
+          "name": "_handle_mobile",
+          "line": 1465
+        },
+        {
+          "name": "_check_local_request",
+          "line": 1508
+        },
+        {
+          "name": "_native_denied",
+          "line": 1562
+        },
+        {
+          "name": "_check_native_coding_auth",
+          "line": 1572
+        },
+        {
+          "name": "_require_console_cookie",
+          "line": 1602
+        },
+        {
+          "name": "_check_console_cookie",
+          "line": 1613
+        },
+        {
+          "name": "_check_token",
+          "line": 1621
+        },
+        {
           "name": "_write_cpl_error",
-          "line": 1244
+          "line": 1627
         },
         {
           "name": "log_message",
-          "line": 1251
+          "line": 1634
         },
         {
           "name": "_read_json_body",
-          "line": 1255
+          "line": 1638
         },
         {
           "name": "_write_json",
-          "line": 1302
+          "line": 1685
         },
         {
           "name": "Handler",
-          "line": 1344
+          "line": 1750
         },
         {
           "name": "Server",
-          "line": 1381
+          "line": 1787
         },
         {
           "name": "write_json",
-          "line": 1256
+          "line": 1639
         },
         {
           "name": "handle",
-          "line": 1345
+          "line": 1751
+        },
+        {
+          "name": "serve_handoff",
+          "line": 2018
         },
         {
           "name": "invalidate",
-          "line": 1368
+          "line": 1774
         }
       ],
       "symbolic_callees": [
@@ -10429,6 +10582,9 @@
         "DemoComposition",
         "ExactCallError",
         "Lock",
+        "MISSION_ACTION_CAPABILITIES.get",
+        "MISSION_ROUTE.fullmatch",
+        "ManagedPythonEnrollment.load",
         "MappingProxyType",
         "MemoryPatchError",
         "MetaModelProvider",
@@ -10443,6 +10599,9 @@
         "Path().resolve",
         "Path.home",
         "PersonalAIDemoError",
+        "PublicNavigationBroker",
+        "QUESTION_RUN_PATH.fullmatch",
+        "QuestionMission",
         "RuntimeError",
         "Server",
         "SimpleCookie",
@@ -10450,23 +10609,35 @@
         "ThreadingHTTPServer",
         "ValueError",
         "WebRuntimeService",
+        "_CoreHostBinding",
+        "_coding_mission_purpose",
         "_launch_bounded",
         "_launch_mobile_console",
+        "_launch_question",
         "_native_coding_route",
         "_open_mobile_console",
+        "_operator_socket_address",
         "_parser",
         "_parser().parse_args",
         "accepted.append",
+        "action.startswith",
         "actions.get",
         "all",
         "allowed.issuperset",
         "allows_bounded_request",
         "any",
+        "arg.split",
+        "arg.startswith",
         "argparse.ArgumentParser",
         "args.mobile_operator.replace",
         "args.mobile_operator.startswith",
+        "binding._serve_once",
         "boundary_cause",
         "bounded_state",
+        "browser_login.cookie_value",
+        "browser_login.form",
+        "browser_login.redirect",
+        "browser_login.submit",
         "build_authority_timeline",
         "build_openrouter_cpl_preset",
         "bundled_scenario",
@@ -10483,6 +10654,8 @@
         "cookie.load",
         "create_runtime",
         "dict",
+        "endpoint.close",
+        "enrollment.require_graph",
         "error_response",
         "failure_boundary",
         "financial_budget_review",
@@ -10509,17 +10682,26 @@
         "lengths[data].isdecimal",
         "load_competition_demo",
         "load_cost_policy",
+        "load_read_workspace",
         "main",
         "make_mobile_operator_server",
         "make_server",
+        "map",
+        "max",
         "meta_missions.core.local_operator",
         "meta_owner.require_read",
         "mobile_operator_client",
         "mode.add_argument",
         "open_desktop",
+        "open_protected_endpoint",
         "os.chmod",
+        "os.close",
+        "os.fsencode",
+        "os.fstat",
         "os.getenv",
         "os.getuid",
+        "os.open",
+        "os.umask",
         "owner.close",
         "owner.enable_unified",
         "owner.foundation.lifecycle.stop_selected_console_work",
@@ -10535,6 +10717,9 @@
         "parsed.path.startswith",
         "parser.add_argument",
         "parser.add_mutually_exclusive_group",
+        "part.partition",
+        "part.partition()[data].strip",
+        "part.strip",
         "partial",
         "path.absolute",
         "path.exists",
@@ -10555,8 +10740,20 @@
         "print",
         "project_nebius_personal_ai",
         "provider_availability",
+        "question._require_running",
+        "question.alpha.admit",
+        "question.alpha.open",
+        "question.alpha_request",
+        "question.authenticates",
+        "question.browser_session",
+        "question.close",
+        "question.create_session",
+        "question.request",
+        "question.require_alpha_ready",
+        "question.session_view",
         "raw.endswith",
         "raw_body.decode",
+        "raw_cookies[data].split",
         "re.fullmatch",
         "record.get",
         "request",
@@ -10565,6 +10762,8 @@
         "root.resolve",
         "root.stat",
         "route.partition",
+        "route.removeprefix",
+        "route.startswith",
         "scheduler.journal.reservations",
         "secrets.token_hex",
         "secrets.token_urlsafe",
@@ -10574,14 +10773,19 @@
         "self._check_native_coding_auth",
         "self._check_token",
         "self._handle_agent",
+        "self._handle_alpha",
         "self._handle_memory_patch",
         "self._handle_meta",
+        "self._handle_mission_chat",
         "self._handle_mobile",
         "self._handle_mobile_console_delivery",
         "self._handle_mobile_operator",
         "self._handle_nonzero",
         "self._handle_personal_ai",
+        "self._handle_question",
+        "self._native_denied",
         "self._personal_ai_projection",
+        "self._question_route",
         "self._read_json_body",
         "self._require_console_cookie",
         "self._service",
@@ -10601,8 +10805,10 @@
         "self._service().runtime.plan_critical_loop",
         "self._service().status_payload",
         "self._service().switch_model",
+        "self._write_agent_denial",
         "self._write_cpl_error",
         "self._write_json",
+        "self.coding_request",
         "self.connection.do_handshake",
         "self.connection.settimeout",
         "self.connection.version",
@@ -10623,6 +10829,8 @@
         "self.personal_ai.reconcile_restart",
         "self.personal_ai.resume",
         "self.personal_ai.status",
+        "self.question.close",
+        "self.question.modular_native_host.close",
         "self.request.getsockopt",
         "self.request.settimeout",
         "self.requestline.split",
@@ -10658,6 +10866,7 @@
         "service.meta_owner.read",
         "service.mobile_operator_request",
         "service.preview",
+        "service.propose_coding_mission",
         "service.run",
         "service.runtime.provider_manager.available_models",
         "service.runtime.provider_manager.describe",
@@ -10695,6 +10904,7 @@
         "type",
         "urlparse",
         "urlparse().path.startswith",
+        "urlsplit",
         "value.get",
         "value.isascii",
         "value.isdecimal",
@@ -10708,93 +10918,93 @@
         "worker.start",
         "write_json"
       ],
-      "call_site_count": 900,
-      "call_sites_sha256": "0115a43d97ad706c42bf951293280decc2f6e7d350dc0b8716c1ca1a32db9fd2"
+      "call_site_count": 1153,
+      "call_sites_sha256": "fac1ccad781f382cd737f70689bdcfc0497df29f632252eb7de4052ce1d7f453"
     },
     "runtime/mission/patch_capsule.py": {
       "path": "runtime/mission/patch_capsule.py",
-      "git_blob": "ed4f1e6da91590bc810a7ee9453386268b11acc7",
-      "sha256": "6e5d74c7719318904f0c5421caf9f964d2d253d5745f24f06584042f1feae2a6",
+      "git_blob": "5cf9213aeb0a7aa89e2d0dc2be0445e64c231f56",
+      "sha256": "a109c631a19b6cb5833c1f73afa71ba2fc1c323978ec0e7b783e189e21034003",
       "definitions": [
         {
           "name": "ExecutionCapsule",
-          "line": 45
+          "line": 46
         },
         {
           "name": "capsule_operation",
-          "line": 133
+          "line": 134
         },
         {
           "name": "capsule_dependencies",
-          "line": 150
+          "line": 151
         },
         {
           "name": "CorePatchCapsules",
-          "line": 165
-        },
-        {
-          "name": "__post_init__",
-          "line": 67
-        },
-        {
-          "name": "payload",
-          "line": 117
-        },
-        {
-          "name": "verify_digest",
-          "line": 122
-        },
-        {
-          "name": "authority",
-          "line": 129
-        },
-        {
-          "name": "__init__",
           "line": 166
         },
         {
+          "name": "__post_init__",
+          "line": 68
+        },
+        {
+          "name": "payload",
+          "line": 118
+        },
+        {
+          "name": "verify_digest",
+          "line": 123
+        },
+        {
+          "name": "authority",
+          "line": 130
+        },
+        {
+          "name": "__init__",
+          "line": 167
+        },
+        {
           "name": "scope",
-          "line": 182
+          "line": 183
         },
         {
           "name": "_fresh",
-          "line": 185
+          "line": 186
         },
         {
           "name": "prepare",
-          "line": 202
+          "line": 204
         },
         {
           "name": "_decode",
-          "line": 354
+          "line": 356
         },
         {
           "name": "read",
-          "line": 384
+          "line": 386
         },
         {
           "name": "_bound",
-          "line": 395
+          "line": 397
         },
         {
           "name": "approve",
-          "line": 413
+          "line": 415
         },
         {
           "name": "require_approved",
-          "line": 434
+          "line": 436
         },
         {
           "name": "read",
-          "line": 387
+          "line": 389
         },
         {
           "name": "save",
-          "line": 288
+          "line": 290
         },
         {
           "name": "read",
-          "line": 443
+          "line": 445
         }
       ],
       "symbolic_callees": [
@@ -10864,116 +11074,120 @@
         "warrant.expires_at.timestamp"
       ],
       "call_site_count": 166,
-      "call_sites_sha256": "7eb9bef2008033e8aaceda1988eb6df711feef58b1ee00ebbc79b01776854a6c"
+      "call_sites_sha256": "b35a152311324932e56e9f30bf8719ee4437f1c070b593a376fc8e2f790bce1c"
     },
     "runtime/mission/warrant.py": {
       "path": "runtime/mission/warrant.py",
-      "git_blob": "e344ae43a0b38c80aadb4391d404cc9600d3084a",
-      "sha256": "48a2e0afed91bd7bd21dce28ad076dbfdea2962481e9dd0af486b8f7439fcb1a",
+      "git_blob": "75afb149eff8385aafa3e8a9caa822bad80c04e2",
+      "sha256": "8ba417be2a770b1dbf1be41fe9220b236b7a206961568222b43473875c353bfc",
       "definitions": [
         {
           "name": "WarrantError",
-          "line": 32
-        },
-        {
-          "name": "require",
-          "line": 38
-        },
-        {
-          "name": "approval_digest",
-          "line": 43
-        },
-        {
-          "name": "CoreWarrantLedger",
-          "line": 51
-        },
-        {
-          "name": "__init__",
           "line": 33
         },
         {
-          "name": "__init__",
+          "name": "require",
+          "line": 39
+        },
+        {
+          "name": "approval_digest",
+          "line": 44
+        },
+        {
+          "name": "CoreWarrantLedger",
           "line": 52
         },
         {
-          "name": "_key",
-          "line": 62
+          "name": "__init__",
+          "line": 34
         },
         {
-          "name": "_run",
+          "name": "__init__",
+          "line": 53
+        },
+        {
+          "name": "_key",
+          "line": 63
+        },
+        {
+          "name": "_nonce_key",
           "line": 67
         },
         {
-          "name": "_check",
+          "name": "_run",
           "line": 71
         },
         {
+          "name": "_check",
+          "line": 75
+        },
+        {
           "name": "_load",
-          "line": 89
+          "line": 93
         },
         {
           "name": "_load_unrevoked",
-          "line": 112
+          "line": 116
         },
         {
           "name": "_attenuation",
-          "line": 131
+          "line": 135
         },
         {
           "name": "_save",
-          "line": 145
+          "line": 149
         },
         {
           "name": "_receipt",
-          "line": 159
+          "line": 163
         },
         {
           "name": "approve",
-          "line": 167
+          "line": 172
         },
         {
           "name": "approve_in_transaction",
-          "line": 174
+          "line": 179
         },
         {
           "name": "require_active_in_transaction",
-          "line": 216
+          "line": 221
         },
         {
           "name": "revoke",
-          "line": 246
-        },
-        {
-          "name": "_revoke_under_execution_gate",
-          "line": 251
-        },
-        {
-          "name": "delegate",
-          "line": 272
-        },
-        {
-          "name": "consume",
-          "line": 286
-        },
-        {
-          "name": "consume_in_transaction",
-          "line": 297
-        },
-        {
-          "name": "inspect",
-          "line": 317
-        },
-        {
-          "name": "mutation",
           "line": 252
         },
         {
+          "name": "_revoke_under_execution_gate",
+          "line": 257
+        },
+        {
+          "name": "delegate",
+          "line": 279
+        },
+        {
+          "name": "consume",
+          "line": 294
+        },
+        {
+          "name": "consume_in_transaction",
+          "line": 305
+        },
+        {
+          "name": "inspect",
+          "line": 325
+        },
+        {
           "name": "mutation",
-          "line": 273
+          "line": 258
+        },
+        {
+          "name": "mutation",
+          "line": 280
         },
         {
           "name": "read",
-          "line": 320
+          "line": 328
         }
       ],
       "symbolic_callees": [
@@ -11003,6 +11217,7 @@
         "self._key",
         "self._load",
         "self._load_unrevoked",
+        "self._nonce_key",
         "self._receipt",
         "self._revoke_under_execution_gate",
         "self._run",
@@ -11023,105 +11238,105 @@
         "warrant.to_dict",
         "witness.payload.get"
       ],
-      "call_site_count": 130,
-      "call_sites_sha256": "a4481064db650056e50fcba87384d8782fac8c9d648b2259c0c95b0a252b91f4"
+      "call_site_count": 131,
+      "call_sites_sha256": "ba01b534b129b80e8e54cbd68fdb3f1adc83d8bcdac4d7caa0dfaed66a03c49b"
     },
     "runtime/mission/intent.py": {
       "path": "runtime/mission/intent.py",
-      "git_blob": "c3860aca83b1a0b4a283dc1eaa4b1fbcbe01d68c",
-      "sha256": "bbdb3509ca20bda19fdbbe7cab50b5fc593f1b334b39d10be7a895847aeee4fb",
+      "git_blob": "d0228fd382697d15e8c22b0b925631a910d88fa5",
+      "sha256": "2ff7b1afe66ee51c58c68809e8a94e75c84122d4b44eb16a8e70c3c929623c0f",
       "definitions": [
         {
           "name": "_worker_no_post",
-          "line": 37
+          "line": 38
         },
         {
           "name": "CoreIntentJournal",
-          "line": 61
-        },
-        {
-          "name": "__init__",
           "line": 62
         },
         {
+          "name": "__init__",
+          "line": 63
+        },
+        {
           "name": "_key",
-          "line": 70
+          "line": 71
         },
         {
           "name": "_run",
-          "line": 74
+          "line": 75
         },
         {
           "name": "_load",
-          "line": 78
+          "line": 79
         },
         {
           "name": "_save",
-          "line": 124
+          "line": 125
         },
         {
           "name": "_public",
-          "line": 140
+          "line": 141
         },
         {
           "name": "start",
-          "line": 144
+          "line": 145
         },
         {
           "name": "start_in_transaction",
-          "line": 148
+          "line": 149
         },
         {
           "name": "start_local_zero",
-          "line": 159
+          "line": 160
         },
         {
           "name": "start_remote_zero",
-          "line": 168
+          "line": 169
         },
         {
           "name": "start_paid_worker",
-          "line": 177
+          "line": 178
         },
         {
           "name": "_start_in_transaction",
-          "line": 182
+          "line": 183
         },
         {
           "name": "inspect",
-          "line": 305
-        },
-        {
-          "name": "reconcile",
-          "line": 312
-        },
-        {
-          "name": "apply_resolution_in_transaction",
-          "line": 333
-        },
-        {
-          "name": "delivery",
-          "line": 362
-        },
-        {
-          "name": "acknowledge_delivery",
-          "line": 372
-        },
-        {
-          "name": "read",
-          "line": 306
-        },
-        {
-          "name": "read",
-          "line": 321
-        },
-        {
-          "name": "read",
           "line": 364
         },
         {
+          "name": "reconcile",
+          "line": 371
+        },
+        {
+          "name": "apply_resolution_in_transaction",
+          "line": 392
+        },
+        {
+          "name": "delivery",
+          "line": 432
+        },
+        {
+          "name": "acknowledge_delivery",
+          "line": 442
+        },
+        {
+          "name": "read",
+          "line": 365
+        },
+        {
+          "name": "read",
+          "line": 380
+        },
+        {
+          "name": "read",
+          "line": 434
+        },
+        {
           "name": "change",
-          "line": 373
+          "line": 443
         }
       ],
       "symbolic_callees": [
@@ -11131,6 +11346,7 @@
         "Unknown",
         "Unknown().to_dict",
         "Unknown.from_dict",
+        "_finish_offline_host_in_transaction",
         "_worker_no_post",
         "all",
         "any",
@@ -11152,11 +11368,14 @@
         "intent.update",
         "json.loads",
         "len",
+        "native_cpl.require_start",
         "payload.get",
         "payload[data].endswith",
+        "plan.get",
         "r.payload.get",
         "re.fullmatch",
         "require",
+        "require_review_operation",
         "resolution.outcome.to_dict",
         "resolution.to_dict",
         "row.verify",
@@ -11181,135 +11400,162 @@
         "self.start_in_transaction",
         "self.verifier",
         "set",
+        "settlement_facts",
         "state[data].get",
         "tx.get",
         "tx.insert",
         "tx.replace",
         "tx.scan",
         "type",
+        "validate_collaboration_operation",
         "verify",
         "verify_worker_operation",
-        "warrant.digest"
+        "warrant.digest",
+        "write_job"
       ],
-      "call_site_count": 222,
-      "call_sites_sha256": "02c646c5d719e1bea3fbfd59cb5afe2c015d40458a7d1c290e64a0ba9db4d4e6"
+      "call_site_count": 260,
+      "call_sites_sha256": "97b96422cabdf3b17bf44e48533a233ce90420d98d491c379fd11cf5ef7d719f"
     },
     "runtime/mcp_bridge/github_remote.py": {
       "path": "runtime/mcp_bridge/github_remote.py",
-      "git_blob": "7366f577b8a9e5af518d2a70a8cafac12fd12172",
-      "sha256": "c44fdc740d8f6d31c91e6b717adbd433ac355de91d11459063061e36b44ba3f5",
+      "git_blob": "8d42fa075df787e2987d9200f4ad3375e81a4b41",
+      "sha256": "8d1cb745ff78e6900a805f3901ee8614ccd29e7904e2eefb2d96c3b41ff21dde",
       "definitions": [
         {
+          "name": "owner_github_app_root",
+          "line": 43
+        },
+        {
+          "name": "_decode_response",
+          "line": 47
+        },
+        {
           "name": "GitHubRequestBudget",
-          "line": 33
+          "line": 54
         },
         {
           "name": "_bounded_send",
-          "line": 50
+          "line": 71
         },
         {
           "name": "_https_once",
-          "line": 60
+          "line": 81
         },
         {
           "name": "_private_file",
-          "line": 117
+          "line": 139
         },
         {
           "name": "InstallationCredential",
-          "line": 135
-        },
-        {
-          "name": "GitHubAppCredentialSource",
-          "line": 149
-        },
-        {
-          "name": "_require_workflow_free_base",
-          "line": 220
-        },
-        {
-          "name": "GitHubCreateOnly",
-          "line": 225
-        },
-        {
-          "name": "read_demo_base",
-          "line": 419
-        },
-        {
-          "name": "__init__",
-          "line": 35
-        },
-        {
-          "name": "send",
-          "line": 40
-        },
-        {
-          "name": "time_left",
-          "line": 70
-        },
-        {
-          "name": "evidence",
-          "line": 142
-        },
-        {
-          "name": "__init__",
-          "line": 151
-        },
-        {
-          "name": "configuration",
           "line": 157
         },
         {
-          "name": "mint",
-          "line": 172
+          "name": "GitHubAppCredentialSource",
+          "line": 175
+        },
+        {
+          "name": "_require_workflow_free_base",
+          "line": 310
+        },
+        {
+          "name": "require_workflow_policy",
+          "line": 315
+        },
+        {
+          "name": "GitHubCreateOnly",
+          "line": 325
+        },
+        {
+          "name": "read_demo_base",
+          "line": 629
         },
         {
           "name": "__init__",
-          "line": 232
+          "line": 56
+        },
+        {
+          "name": "send",
+          "line": 61
+        },
+        {
+          "name": "time_left",
+          "line": 91
+        },
+        {
+          "name": "evidence",
+          "line": 168
+        },
+        {
+          "name": "__init__",
+          "line": 177
+        },
+        {
+          "name": "configuration",
+          "line": 183
+        },
+        {
+          "name": "mint",
+          "line": 198
+        },
+        {
+          "name": "github_entries",
+          "line": 319
+        },
+        {
+          "name": "__init__",
+          "line": 332
         },
         {
           "name": "_call",
-          "line": 251
+          "line": 376
         },
         {
           "name": "_repo",
-          "line": 285
+          "line": 415
         },
         {
           "name": "_main",
-          "line": 291
+          "line": 421
         },
         {
           "name": "_head",
-          "line": 296
+          "line": 430
         },
         {
           "name": "_require_head",
-          "line": 299
+          "line": 433
+        },
+        {
+          "name": "_read_base_tree",
+          "line": 438
         },
         {
           "name": "preflight",
-          "line": 304
+          "line": 447
         },
         {
           "name": "execute",
-          "line": 317
+          "line": 461
+        },
+        {
+          "name": "_draft_identity",
+          "line": 512
         },
         {
           "name": "_commit",
-          "line": 348
+          "line": 518
         },
         {
           "name": "readback",
-          "line": 359
+          "line": 529
         },
         {
           "name": "get",
-          "line": 425
+          "line": 637
         },
         {
           "name": "post",
-          "line": 323
+          "line": 475
         }
       ],
       "symbolic_callees": [
@@ -11320,20 +11566,28 @@
         "PERMISSIONS.items",
         "Path",
         "Path().absolute",
+        "Path.home",
         "ValueError",
+        "_AIOA_TREE_RESPONSE.fullmatch",
         "_bounded_send",
+        "_decode_json",
+        "_decode_response",
         "_private_file",
         "_require_workflow_free_base",
+        "account.get",
         "actual.get",
         "all",
+        "allowed_get.add",
         "any",
-        "base.add_files",
+        "base.entries.get",
         "base64.b64decode",
         "base64.urlsafe_b64encode",
         "base64.urlsafe_b64encode().rstrip",
         "begin_step",
         "blob.get",
         "blob[data].replace",
+        "branch.get",
+        "branch.get().get",
         "budget.send",
         "callable",
         "cancel.attach",
@@ -11342,13 +11596,13 @@
         "cancel.track_socket",
         "canonical",
         "check",
+        "clock",
         "commit.get",
         "connection.close",
         "connection.connect",
         "connection.getresponse",
         "connection.request",
         "connection.sock.settimeout",
-        "d.decode",
         "dataclass",
         "datetime.strptime",
         "datetime.strptime().replace",
@@ -11360,37 +11614,58 @@
         "get",
         "getattr",
         "git_object",
+        "github_entries",
+        "granted.get",
         "hashes.SHA256",
         "http.client.HTTPSConnection",
+        "installation.get",
         "int",
         "isinstance",
         "key.sign",
         "len",
+        "listed[data].get",
         "min",
         "obj.get",
+        "observed.get",
+        "observed_tree.entries.get",
         "ord",
         "os.close",
         "os.fdopen",
         "os.fstat",
         "os.getuid",
         "os.open",
+        "owner.get",
         "p.get",
         "padding.PKCS1v15",
         "partial",
+        "path.split",
+        "path.split()[data].casefold",
         "path.startswith",
         "permissions.get",
         "plan.commit_sha_for_tree",
+        "plan.repository.split",
+        "plan.tree_for",
         "post",
         "pull.get",
         "pulls[data].get",
+        "quote",
         "r.get",
+        "raw.endswith",
+        "raw.startswith",
+        "re.compile",
         "re.escape",
         "re.fullmatch",
+        "reader.readback",
         "ref.get",
         "ref.get().get",
         "ref[data].get",
         "repo.get",
+        "repository.split",
+        "requested_permissions.items",
         "require",
+        "require_qualified_pdf_plan",
+        "require_qualified_selected_plan",
+        "require_workflow_policy",
         "response.read",
         "result.get",
         "result.update",
@@ -11400,27 +11675,33 @@
         "self._attempted.add",
         "self._call",
         "self._commit",
+        "self._draft_identity",
         "self._head",
         "self._main",
+        "self._read_base_tree",
         "self._repo",
         "self._require_head",
         "self.clock",
         "self.configuration",
         "self.consume",
         "self.plan.commit_payload",
-        "self.plan.files.items",
+        "self.plan.diff_bytes",
         "self.plan.manifest",
         "self.plan.manifest().items",
         "self.plan.manifest().values",
         "self.plan.payload",
+        "self.plan.pdf.metadata",
         "self.plan.require_public_content",
+        "self.plan.steps",
+        "self.plan.steps().values",
+        "self.plan.tree_for",
         "self.preflight",
-        "self.readback",
         "self.remaining",
         "serialization.load_pem_private_key",
         "session_remaining",
         "set",
         "sha256",
+        "snapshot.entries.items",
         "ssl.create_default_context",
         "stat.S_ISDIR",
         "stat.S_ISREG",
@@ -11435,13 +11716,14 @@
         "timer.start",
         "transport",
         "tree.get",
+        "tuple",
         "type",
         "value.get",
         "value.get().get",
         "value[data].get"
       ],
-      "call_site_count": 420,
-      "call_sites_sha256": "f2b3ef36e9e0b02c9dca00c47d6a56b376bee34bcd2def93dd9d0dec9a5a46e3"
+      "call_site_count": 579,
+      "call_sites_sha256": "fab911c7c77560024905064163d0aef3f864d03fe7f53de5cf3ebdf0e2a7fad1"
     },
     "runtime/mcp_bridge/contracts.py": {
       "path": "runtime/mcp_bridge/contracts.py",
@@ -11544,436 +11826,604 @@
     },
     "runtime/mission/git_publish.py": {
       "path": "runtime/mission/git_publish.py",
-      "git_blob": "b452d046212b37b7ec03519c026a8287139a159a",
-      "sha256": "4971b835f06bd0c1c366ce23069a8458cf5481238aba69e0de57a808612e06f6",
+      "git_blob": "7fd916e2ad6e813e3a89562a05dcad49428cdf1e",
+      "sha256": "50a033296eb634c18a47bc6ab242606bbccd9bce500cdfdec306da897fd2f81e",
       "definitions": [
         {
           "name": "LocalGitPlan",
-          "line": 29
+          "line": 45
         },
         {
           "name": "_tree_hashes",
-          "line": 199
+          "line": 215
         },
         {
           "name": "GitTreeSnapshot",
-          "line": 235
+          "line": 251
+        },
+        {
+          "name": "PdfArtifactBlob",
+          "line": 396
+        },
+        {
+          "name": "SparkReportBlob",
+          "line": 422
         },
         {
           "name": "RemoteGitPlan",
-          "line": 339
+          "line": 441
+        },
+        {
+          "name": "SelectedGitPlan",
+          "line": 775
+        },
+        {
+          "name": "ArtifactGitPlan",
+          "line": 838
+        },
+        {
+          "name": "PdfArtifactPlan",
+          "line": 915
         },
         {
           "name": "RemotePublishBoundary",
-          "line": 609
+          "line": 983
         },
         {
           "name": "verify_retained_github_result",
-          "line": 636
+          "line": 1010
+        },
+        {
+          "name": "_save_github_record",
+          "line": 1052
         },
         {
           "name": "CoreRemoteGitRoute",
-          "line": 678
+          "line": 1084
         },
         {
           "name": "VerifiedPatchSet",
-          "line": 2119
+          "line": 2556
         },
         {
           "name": "_bounded_git",
-          "line": 2270
-        },
-        {
-          "name": "GitSourceSnapshot",
-          "line": 2328
-        },
-        {
-          "name": "_git_target_identity_fd",
-          "line": 2535
-        },
-        {
-          "name": "_git_target_identity",
-          "line": 2588
-        },
-        {
-          "name": "LocalPatchGitPlan",
-          "line": 2610
-        },
-        {
-          "name": "__post_init__",
-          "line": 34
-        },
-        {
-          "name": "branch",
-          "line": 62
-        },
-        {
-          "name": "message",
-          "line": 66
-        },
-        {
-          "name": "tree_sha",
-          "line": 72
-        },
-        {
-          "name": "commit_sha",
-          "line": 85
-        },
-        {
-          "name": "diff_bytes",
-          "line": 98
-        },
-        {
-          "name": "manifest",
-          "line": 123
-        },
-        {
-          "name": "plan_bytes",
-          "line": 128
-        },
-        {
-          "name": "digest",
-          "line": 146
-        },
-        {
-          "name": "preview",
-          "line": 149
-        },
-        {
-          "name": "result_bytes",
-          "line": 164
-        },
-        {
-          "name": "recipe_spec",
-          "line": 180
-        },
-        {
-          "name": "__post_init__",
-          "line": 241
-        },
-        {
-          "name": "from_github",
-          "line": 286
-        },
-        {
-          "name": "add_files",
-          "line": 310
-        },
-        {
-          "name": "__post_init__",
-          "line": 359
-        },
-        {
-          "name": "from_model",
-          "line": 443
-        },
-        {
-          "name": "require_public_content",
-          "line": 471
-        },
-        {
-          "name": "branch",
-          "line": 483
-        },
-        {
-          "name": "message",
-          "line": 487
-        },
-        {
-          "name": "commit_payload",
-          "line": 490
-        },
-        {
-          "name": "commit_sha_for_tree",
-          "line": 512
-        },
-        {
-          "name": "manifest",
-          "line": 533
-        },
-        {
-          "name": "diff_bytes",
-          "line": 544
-        },
-        {
-          "name": "payload",
-          "line": 564
-        },
-        {
-          "name": "digest",
-          "line": 596
-        },
-        {
-          "name": "preview",
-          "line": 599
-        },
-        {
-          "name": "dispatch",
-          "line": 616
-        },
-        {
-          "name": "classify_observation",
-          "line": 620
-        },
-        {
-          "name": "_require_native_binding",
-          "line": 687
-        },
-        {
-          "name": "_run",
-          "line": 709
-        },
-        {
-          "name": "prepare_patchset",
-          "line": 742
-        },
-        {
-          "name": "for_local_patch",
-          "line": 789
-        },
-        {
-          "name": "_local_proofs",
-          "line": 994
-        },
-        {
-          "name": "_local_history",
-          "line": 1103
-        },
-        {
-          "name": "_historical_local_check",
-          "line": 1145
-        },
-        {
-          "name": "_prospective_local",
-          "line": 1152
-        },
-        {
-          "name": "_local_check",
-          "line": 1158
-        },
-        {
-          "name": "approve_local_patch",
-          "line": 1176
-        },
-        {
-          "name": "_local_warrant",
-          "line": 1221
-        },
-        {
-          "name": "_dispatch_local_patch",
-          "line": 1242
-        },
-        {
-          "name": "_complete_local_patch",
-          "line": 1343
-        },
-        {
-          "name": "__init__",
-          "line": 1471
-        },
-        {
-          "name": "_require_native_local_plan",
-          "line": 1510
-        },
-        {
-          "name": "_require_native_local_source",
-          "line": 1517
-        },
-        {
-          "name": "_local_patch_dependency_root",
-          "line": 1522
-        },
-        {
-          "name": "dependency_root",
-          "line": 1536
-        },
-        {
-          "name": "_local_patch_operation",
-          "line": 1573
-        },
-        {
-          "name": "_native_physical_ref_binding",
-          "line": 1609
-        },
-        {
-          "name": "operation",
-          "line": 1648
-        },
-        {
-          "name": "validate",
-          "line": 1673
-        },
-        {
-          "name": "_save",
-          "line": 1713
-        },
-        {
-          "name": "begin_step",
-          "line": 1753
-        },
-        {
-          "name": "bind_api",
-          "line": 1848
-        },
-        {
-          "name": "record_credential_scope",
-          "line": 1866
-        },
-        {
-          "name": "result",
-          "line": 1891
-        },
-        {
-          "name": "complete",
-          "line": 1910
-        },
-        {
-          "name": "dispatch",
-          "line": 2055
-        },
-        {
-          "name": "reconcile",
-          "line": 2071
-        },
-        {
-          "name": "__post_init__",
-          "line": 2131
-        },
-        {
-          "name": "authority",
-          "line": 2219
-        },
-        {
-          "name": "digest",
-          "line": 2223
-        },
-        {
-          "name": "preview",
-          "line": 2237
-        },
-        {
-          "name": "create_only_plan",
-          "line": 2253
-        },
-        {
-          "name": "__post_init__",
-          "line": 2338
-        },
-        {
-          "name": "digest",
-          "line": 2384
-        },
-        {
-          "name": "capture",
-          "line": 2399
-        },
-        {
-          "name": "verify",
-          "line": 2490
-        },
-        {
-          "name": "export_tree_sha256",
-          "line": 2502
-        },
-        {
-          "name": "verify_export",
-          "line": 2507
-        },
-        {
-          "name": "export",
-          "line": 2516
-        },
-        {
-          "name": "__post_init__",
-          "line": 2619
-        },
-        {
-          "name": "files",
-          "line": 2652
-        },
-        {
-          "name": "operation_id",
-          "line": 2662
-        },
-        {
-          "name": "ref",
-          "line": 2666
-        },
-        {
-          "name": "target_fingerprint",
-          "line": 2670
-        },
-        {
-          "name": "tree_objects",
-          "line": 2682
-        },
-        {
-          "name": "tree_sha",
-          "line": 2715
-        },
-        {
-          "name": "commit_data",
-          "line": 2719
-        },
-        {
-          "name": "commit_sha",
           "line": 2740
         },
         {
-          "name": "objects",
-          "line": 2744
+          "name": "GitSourceSnapshot",
+          "line": 2798
+        },
+        {
+          "name": "_git_target_identity_fd",
+          "line": 3100
+        },
+        {
+          "name": "_git_target_identity",
+          "line": 3165
+        },
+        {
+          "name": "local_patch_target_fingerprint",
+          "line": 3187
+        },
+        {
+          "name": "LocalPatchGitPlan",
+          "line": 3196
+        },
+        {
+          "name": "__post_init__",
+          "line": 50
+        },
+        {
+          "name": "branch",
+          "line": 78
+        },
+        {
+          "name": "message",
+          "line": 82
+        },
+        {
+          "name": "tree_sha",
+          "line": 88
+        },
+        {
+          "name": "commit_sha",
+          "line": 101
+        },
+        {
+          "name": "diff_bytes",
+          "line": 114
+        },
+        {
+          "name": "manifest",
+          "line": 139
+        },
+        {
+          "name": "plan_bytes",
+          "line": 144
         },
         {
           "name": "digest",
-          "line": 2752
+          "line": 162
+        },
+        {
+          "name": "preview",
+          "line": 165
+        },
+        {
+          "name": "result_bytes",
+          "line": 180
+        },
+        {
+          "name": "recipe_spec",
+          "line": 196
+        },
+        {
+          "name": "__post_init__",
+          "line": 257
+        },
+        {
+          "name": "from_github",
+          "line": 302
+        },
+        {
+          "name": "add_files",
+          "line": 326
+        },
+        {
+          "name": "_with_postimages",
+          "line": 337
+        },
+        {
+          "name": "from_regular_blobs",
+          "line": 358
+        },
+        {
+          "name": "__post_init__",
+          "line": 408
+        },
+        {
+          "name": "metadata",
+          "line": 415
+        },
+        {
+          "name": "__post_init__",
+          "line": 428
+        },
+        {
+          "name": "metadata",
+          "line": 434
+        },
+        {
+          "name": "_require_metadata",
+          "line": 464
+        },
+        {
+          "name": "__post_init__",
+          "line": 499
+        },
+        {
+          "name": "from_model",
+          "line": 561
+        },
+        {
+          "name": "require_public_content",
+          "line": 589
+        },
+        {
+          "name": "branch",
+          "line": 601
+        },
+        {
+          "name": "repository",
+          "line": 606
+        },
+        {
+          "name": "repository_id",
+          "line": 610
+        },
+        {
+          "name": "tree_for",
+          "line": 613
+        },
+        {
+          "name": "_all_files",
+          "line": 616
+        },
+        {
+          "name": "tree_updates",
+          "line": 619
+        },
+        {
+          "name": "steps",
+          "line": 627
+        },
+        {
+          "name": "message",
+          "line": 643
+        },
+        {
+          "name": "commit_payload",
+          "line": 646
+        },
+        {
+          "name": "commit_sha_for_tree",
+          "line": 668
+        },
+        {
+          "name": "manifest",
+          "line": 689
+        },
+        {
+          "name": "diff_bytes",
+          "line": 700
+        },
+        {
+          "name": "payload",
+          "line": 723
+        },
+        {
+          "name": "digest",
+          "line": 761
+        },
+        {
+          "name": "preview",
+          "line": 764
+        },
+        {
+          "name": "__post_init__",
+          "line": 785
+        },
+        {
+          "name": "branch",
+          "line": 808
+        },
+        {
+          "name": "tree_for",
+          "line": 811
+        },
+        {
+          "name": "diff_bytes",
+          "line": 825
+        },
+        {
+          "name": "payload",
+          "line": 828
+        },
+        {
+          "name": "__post_init__",
+          "line": 853
+        },
+        {
+          "name": "branch",
+          "line": 876
+        },
+        {
+          "name": "tree_for",
+          "line": 879
+        },
+        {
+          "name": "tree_updates",
+          "line": 896
+        },
+        {
+          "name": "diff_bytes",
+          "line": 901
+        },
+        {
+          "name": "payload",
+          "line": 904
+        },
+        {
+          "name": "__post_init__",
+          "line": 945
+        },
+        {
+          "name": "branch",
+          "line": 955
+        },
+        {
+          "name": "tree_for",
+          "line": 958
+        },
+        {
+          "name": "_all_files",
+          "line": 963
+        },
+        {
+          "name": "tree_updates",
+          "line": 966
+        },
+        {
+          "name": "diff_bytes",
+          "line": 970
+        },
+        {
+          "name": "payload",
+          "line": 974
+        },
+        {
+          "name": "dispatch",
+          "line": 990
+        },
+        {
+          "name": "classify_observation",
+          "line": 994
+        },
+        {
+          "name": "_require_native_binding",
+          "line": 1091
+        },
+        {
+          "name": "_run",
+          "line": 1113
+        },
+        {
+          "name": "prepare_patchset",
+          "line": 1146
+        },
+        {
+          "name": "for_local_patch",
+          "line": 1193
+        },
+        {
+          "name": "_local_proofs",
+          "line": 1425
+        },
+        {
+          "name": "_local_history",
+          "line": 1539
+        },
+        {
+          "name": "_historical_local_check",
+          "line": 1581
+        },
+        {
+          "name": "_prospective_local",
+          "line": 1588
+        },
+        {
+          "name": "_local_check",
+          "line": 1594
+        },
+        {
+          "name": "approve_local_patch",
+          "line": 1612
+        },
+        {
+          "name": "_local_warrant",
+          "line": 1663
+        },
+        {
+          "name": "_dispatch_local_patch",
+          "line": 1684
+        },
+        {
+          "name": "_complete_local_patch",
+          "line": 1786
+        },
+        {
+          "name": "__init__",
+          "line": 1916
+        },
+        {
+          "name": "_require_native_local_plan",
+          "line": 1967
+        },
+        {
+          "name": "_require_native_local_source",
+          "line": 1974
+        },
+        {
+          "name": "_local_patch_dependency_root",
+          "line": 1979
+        },
+        {
+          "name": "dependency_root",
+          "line": 1995
+        },
+        {
+          "name": "_local_patch_operation",
+          "line": 2033
+        },
+        {
+          "name": "_native_physical_ref_binding",
+          "line": 2072
+        },
+        {
+          "name": "operation",
+          "line": 2111
+        },
+        {
+          "name": "validate",
+          "line": 2145
+        },
+        {
+          "name": "_save",
+          "line": 2188
+        },
+        {
+          "name": "begin_step",
+          "line": 2197
+        },
+        {
+          "name": "bind_api",
+          "line": 2256
+        },
+        {
+          "name": "record_credential_scope",
+          "line": 2275
+        },
+        {
+          "name": "result",
+          "line": 2300
+        },
+        {
+          "name": "complete",
+          "line": 2319
+        },
+        {
+          "name": "_complete_remote",
+          "line": 2324
+        },
+        {
+          "name": "dispatch",
+          "line": 2480
+        },
+        {
+          "name": "reconcile",
+          "line": 2502
+        },
+        {
+          "name": "__post_init__",
+          "line": 2568
+        },
+        {
+          "name": "authority",
+          "line": 2656
+        },
+        {
+          "name": "digest",
+          "line": 2660
+        },
+        {
+          "name": "preview",
+          "line": 2674
+        },
+        {
+          "name": "create_only_plan",
+          "line": 2690
+        },
+        {
+          "name": "__post_init__",
+          "line": 2810
+        },
+        {
+          "name": "digest",
+          "line": 2870
+        },
+        {
+          "name": "capture",
+          "line": 2887
+        },
+        {
+          "name": "verify",
+          "line": 2978
+        },
+        {
+          "name": "capture_publication",
+          "line": 2995
+        },
+        {
+          "name": "export_tree_sha256",
+          "line": 3067
+        },
+        {
+          "name": "verify_export",
+          "line": 3072
+        },
+        {
+          "name": "export",
+          "line": 3081
+        },
+        {
+          "name": "__post_init__",
+          "line": 3206
+        },
+        {
+          "name": "files",
+          "line": 3241
+        },
+        {
+          "name": "operation_id",
+          "line": 3251
+        },
+        {
+          "name": "ref",
+          "line": 3255
+        },
+        {
+          "name": "target_fingerprint",
+          "line": 3259
+        },
+        {
+          "name": "tree_objects",
+          "line": 3264
+        },
+        {
+          "name": "tree_sha",
+          "line": 3297
+        },
+        {
+          "name": "commit_data",
+          "line": 3301
+        },
+        {
+          "name": "commit_sha",
+          "line": 3322
+        },
+        {
+          "name": "objects",
+          "line": 3326
+        },
+        {
+          "name": "digest",
+          "line": 3334
         },
         {
           "name": "load",
-          "line": 851
+          "line": 1274
         },
         {
           "name": "proofs",
-          "line": 978
+          "line": 1405
         },
         {
           "name": "mark",
-          "line": 1273
+          "line": 1715
         },
         {
           "name": "save",
-          "line": 1403
+          "line": 1848
         },
         {
           "name": "start",
-          "line": 1811
+          "line": 2219
         },
         {
           "name": "save",
-          "line": 1871
+          "line": 2280
         },
         {
           "name": "save",
-          "line": 1985
+          "line": 2406
         },
         {
           "name": "binding_check",
-          "line": 2291
+          "line": 2761
         },
         {
           "name": "git",
-          "line": 2421
+          "line": 2909
         },
         {
           "name": "current",
-          "line": 2431
+          "line": 2919
+        },
+        {
+          "name": "read",
+          "line": 3009
+        },
+        {
+          "name": "lookup",
+          "line": 3037
         },
         {
           "name": "pure",
-          "line": 724
+          "line": 1128
         },
         {
           "name": "approve",
-          "line": 1195
+          "line": 1635
         }
       ],
       "symbolic_callees": [
@@ -11992,14 +12442,18 @@
         "GitHubCreateOnly",
         "GitSourceSnapshot.capture",
         "GitTreeSnapshot",
+        "GitTreeSnapshot.from_regular_blobs",
         "LinuxSandboxBroker._git_plumbing",
         "LocalPatchGitPlan",
         "MappingProxyType",
         "OperationBinding.bind",
+        "PDF_ARTIFACT_PATH.fullmatch",
         "Path",
         "Path().read_bytes",
         "Reconciliation",
         "Reconciliation.from_dict",
+        "RemoteGitPlan.payload",
+        "SelectedGitPlan",
         "StoredRecord",
         "TransactionContext",
         "ValueError",
@@ -12015,6 +12469,7 @@
         "_git_target_identity",
         "_git_target_identity_fd",
         "_protected_change",
+        "_save_github_record",
         "_secret_path",
         "_snapshot",
         "_text",
@@ -12027,9 +12482,16 @@
         "api.credential.evidence",
         "api.readback",
         "append_domain_event",
+        "base._with_postimages",
         "base.add_files",
+        "base.entries.items",
+        "base.entries.values",
+        "base64.b64encode",
+        "base64.b64encode().decode",
         "before.get",
         "binding_check",
+        "blobs.get",
+        "blobs.items",
         "bytes.fromhex",
         "callable",
         "callback",
@@ -12038,9 +12500,11 @@
         "canonical_sha256",
         "capsules._decode",
         "capture.close",
+        "check_paths",
         "chunks.append",
         "clean.items",
         "clean.values",
+        "clock",
         "cls",
         "cls.__new__",
         "commit.splitlines",
@@ -12064,10 +12528,16 @@
         "datetime.fromtimestamp().isoformat().replace",
         "decode_coding_task_row",
         "dict",
+        "directories.get",
+        "directories.setdefault",
         "e[data].encode",
+        "entries.get",
         "entries.items",
+        "entries.setdefault",
         "entry.get",
+        "entry[data].decode",
         "f.require_bindings",
+        "field",
         "files.append",
         "files.items",
         "folded.add",
@@ -12083,8 +12553,12 @@
         "governor._load",
         "groups.setdefault",
         "groups.setdefault().append",
+        "hashes.keys",
+        "header[data].decode",
         "history.get",
         "identity",
+        "info.decode",
+        "info.decode().split",
         "instance._local_history",
         "instance._local_proofs",
         "instance._run",
@@ -12100,6 +12574,10 @@
         "len",
         "list",
         "list().index",
+        "local_coding.require_proof",
+        "local_coding.retain_approval",
+        "local_coding.retained_operation",
+        "local_patch_target_fingerprint",
         "logical_id",
         "loop.get",
         "loop.pop",
@@ -12112,6 +12590,7 @@
         "name.encode",
         "name.rpartition",
         "names.append",
+        "native_binding.get",
         "normalize_patch_relative_path",
         "object.__setattr__",
         "objects.append",
@@ -12128,11 +12607,9 @@
         "os.stat",
         "owned.append",
         "p.casefold",
-        "p.commit_payload",
-        "p.commit_sha_for_tree",
-        "p.files.items",
         "p.split",
         "p.split()[data].lower",
+        "p.steps",
         "parent.rpartition",
         "path.encode",
         "path.lower",
@@ -12140,19 +12617,29 @@
         "path.split",
         "path.startswith",
         "payload.get",
+        "payload.pop",
         "payload.update",
         "plan.require_public_content",
+        "plan.tree_for",
         "policy.evaluate",
         "policy.recheck",
         "port.dispatch",
         "port.metadata",
+        "preimages.get",
         "preparation.__post_init__",
         "profile.validate_patch",
         "proofs.append",
         "range",
         "raw.split",
+        "re.compile",
         "re.fullmatch",
+        "re.match",
+        "read",
+        "read().split",
+        "read().strip",
+        "read_record",
         "receipt.get",
+        "receipt.update",
         "record.split",
         "release",
         "rendered.append",
@@ -12160,6 +12647,10 @@
         "repository.resolve",
         "repository.stat",
         "require",
+        "require_qualified_pdf_plan",
+        "require_qualified_plan",
+        "require_qualified_selected_plan",
+        "require_review_operation",
         "resolution.outcome.to_dict",
         "result.items",
         "reversed",
@@ -12171,10 +12662,15 @@
         "root_path.resolve",
         "root_path.stat",
         "row.payload.get",
+        "row.split",
         "row[data].encode",
         "rows.items",
+        "selected_entry",
         "self.__post_init__",
+        "self._all_files",
+        "self._all_files().items",
         "self._complete_local_patch",
+        "self._complete_remote",
         "self._local_history",
         "self._local_patch_dependency_root",
         "self._local_patch_operation",
@@ -12182,6 +12678,7 @@
         "self._local_warrant",
         "self._native_physical_ref_binding",
         "self._prospective_local",
+        "self._require_metadata",
         "self._require_native_binding",
         "self._require_native_binding().foundation.owner.coding_tasks._native_git_begin_settlement",
         "self._require_native_binding().foundation.owner.coding_tasks._native_git_effect_check",
@@ -12189,6 +12686,7 @@
         "self._require_native_local_source",
         "self._run",
         "self._save",
+        "self._with_postimages",
         "self.api_factory",
         "self.base_sha.encode",
         "self.body.encode",
@@ -12197,6 +12695,7 @@
         "self.capsules._fresh",
         "self.check",
         "self.commit_payload",
+        "self.commit_sha_for_tree",
         "self.complete",
         "self.core.require",
         "self.diff_bytes",
@@ -12216,15 +12715,27 @@
         "self.message.encode",
         "self.operation",
         "self.owner_check",
+        "self.patch.__post_init__",
+        "self.patch.patchset.canonical_diff.encode",
         "self.patchset.verify_digest",
         "self.payload",
+        "self.pdf.metadata",
         "self.plan.commit_sha_for_tree",
         "self.plan.payload",
         "self.plan.ref.split",
         "self.plan.source.verify",
+        "self.plan.steps",
+        "self.plan.steps().items",
         "self.plan_bytes",
         "self.preparation.__post_init__",
         "self.preparation.patchset.patchset_sha256.encode",
+        "self.publication._readback_api",
+        "self.publication._require_approval",
+        "self.publication._require_clear",
+        "self.raw.endswith",
+        "self.raw.startswith",
+        "self.report.metadata",
+        "self.require_public_content",
         "self.result_bytes",
         "self.runner.run",
         "self.source.source_base_sha.encode",
@@ -12233,10 +12744,13 @@
         "self.title.encode",
         "self.title.strip",
         "self.tree_sha.encode",
+        "self.tree_updates",
         "self.validate",
         "self.verify_export",
         "set",
         "sha256",
+        "shared_reader.observe",
+        "size.isdigit",
         "sorted",
         "source_snapshot.verify",
         "stat.S_ISDIR",
@@ -12244,6 +12758,7 @@
         "str",
         "str().encode",
         "strict_json",
+        "subprocess.run",
         "sum",
         "tree_sha.encode",
         "tuple",
@@ -12252,7 +12767,9 @@
         "tx.replace",
         "type",
         "type().capture",
+        "type().capture_publication",
         "unified_diff",
+        "updates.append",
         "v.encode",
         "value.get",
         "value[data].items",
@@ -12264,106 +12781,158 @@
         "wire_canonical",
         "zip"
       ],
-      "call_site_count": 1048,
-      "call_sites_sha256": "24e32cd00f1b985ce7f220f08c0548ab67b77676cf76946f33cdd719016a9850"
+      "call_site_count": 1366,
+      "call_sites_sha256": "07c40dd0852707a3a79fcab8decba7938fd2ed53294af2d4c09370cfa7641606"
     },
     "runtime/core_admission.py": {
       "path": "runtime/core_admission.py",
-      "git_blob": "35a991e31d992b77d32569fe17ce499b3284acea",
-      "sha256": "7336dad114761542cc1747026908bc36d7f6cf42f6bb75b1f01fcef58bdbc30d",
+      "git_blob": "70617575825fdaae6bc95a9cda6d57b35d34a541",
+      "sha256": "fda6ef251230aae751a1b6d0e3914ae9acf240b7f8ae019213ffb04e428f005d",
       "definitions": [
         {
           "name": "AdmissionError",
-          "line": 21
+          "line": 26
         },
         {
           "name": "Capability",
-          "line": 28
+          "line": 33
         },
         {
           "name": "CoreActor",
-          "line": 42
+          "line": 47
         },
         {
           "name": "_identity",
-          "line": 49
+          "line": 63
         },
         {
           "name": "_utc",
-          "line": 59
+          "line": 73
         },
         {
           "name": "OwnerScope",
-          "line": 70
+          "line": 84
+        },
+        {
+          "name": "DeploymentStoreMode",
+          "line": 98
+        },
+        {
+          "name": "DeploymentStoreBinding",
+          "line": 104
         },
         {
           "name": "LocalOwnerAssignment",
-          "line": 85
+          "line": 143
         },
         {
           "name": "CorePrincipal",
-          "line": 118
+          "line": 185
+        },
+        {
+          "name": "_TestGuestAssignment",
+          "line": 199
         },
         {
           "name": "CoreAdmission",
-          "line": 131
+          "line": 204
         },
         {
           "name": "__init__",
-          "line": 24
+          "line": 29
         },
         {
           "name": "__post_init__",
-          "line": 76
+          "line": 90
         },
         {
           "name": "binding",
-          "line": 80
+          "line": 94
         },
         {
           "name": "__post_init__",
-          "line": 96
+          "line": 116
+        },
+        {
+          "name": "__post_init__",
+          "line": 155
         },
         {
           "name": "__init__",
-          "line": 134
-        },
-        {
-          "name": "configured",
-          "line": 149
-        },
-        {
-          "name": "_signature",
-          "line": 152
-        },
-        {
-          "name": "local_operator",
-          "line": 170
-        },
-        {
-          "name": "critic_candidate",
-          "line": 179
-        },
-        {
-          "name": "_issue",
-          "line": 183
-        },
-        {
-          "name": "require",
           "line": 207
         },
         {
+          "name": "configured",
+          "line": 225
+        },
+        {
+          "name": "has_deployment_store",
+          "line": 229
+        },
+        {
+          "name": "require_deployment_store",
+          "line": 232
+        },
+        {
+          "name": "_signature",
+          "line": 238
+        },
+        {
+          "name": "local_operator",
+          "line": 256
+        },
+        {
+          "name": "critic_candidate",
+          "line": 265
+        },
+        {
+          "name": "remaining_seconds",
+          "line": 269
+        },
+        {
+          "name": "_issue",
+          "line": 273
+        },
+        {
+          "name": "bind_test_guest_enrollment",
+          "line": 297
+        },
+        {
+          "name": "enroll_test_guest",
+          "line": 310
+        },
+        {
+          "name": "test_guest",
+          "line": 339
+        },
+        {
+          "name": "close_test_guest_enrollment",
+          "line": 367
+        },
+        {
+          "name": "_require_test_guest",
+          "line": 374
+        },
+        {
+          "name": "require",
+          "line": 397
+        },
+        {
           "name": "close",
-          "line": 247
+          "line": 439
         },
         {
           "name": "_close_under_execution_gate",
-          "line": 255
+          "line": 447
         }
       ],
       "symbolic_callees": [
+        "<dynamic>.total_seconds",
         "AdmissionError",
         "CorePrincipal",
+        "PurePosixPath",
+        "RLock",
+        "_TestGuestAssignment",
         "_identity",
         "_utc",
         "any",
@@ -12380,18 +12949,30 @@
         "json.dumps().encode",
         "len",
         "list",
+        "max",
+        "min",
+        "object",
         "object.__setattr__",
         "ord",
         "principal.expires_at.isoformat",
         "principal.issued_at.isoformat",
         "principal.scope.binding",
+        "re.fullmatch",
         "secrets.token_bytes",
         "secrets.token_hex",
         "self._clock",
         "self._close_under_execution_gate",
         "self._issue",
+        "self._require_test_guest",
         "self._signature",
+        "self._test_guests.clear",
+        "self._test_guests.get",
+        "self._test_guests.items",
+        "self._test_guests.values",
+        "self.directory.startswith",
+        "self.require",
         "sorted",
+        "str",
         "super",
         "super().__init__",
         "timedelta",
@@ -12400,8 +12981,8 @@
         "value.strip",
         "value.utcoffset"
       ],
-      "call_site_count": 71,
-      "call_sites_sha256": "94834fa886e5fc85a4ac722cde308b87799c259c1c5c8ce0fd5b9b037ff2d43b"
+      "call_site_count": 153,
+      "call_sites_sha256": "29c45eba2bcedd32eb47909b6e509b765792a458a1c92460eba61e7227513c5b"
     },
     "runtime/nonzero_cloudops/views.py": {
       "path": "runtime/nonzero_cloudops/views.py",
@@ -12775,332 +13356,364 @@
     },
     "runtime/mission/coding_tasks.py": {
       "path": "runtime/mission/coding_tasks.py",
-      "git_blob": "36c5efb2bd4d24127d1edbeca7040de997f591df",
-      "sha256": "806a5ef3d903642cc17d71bc8e9ba5a101052fde8bfb416e9a353283f6c710f4",
+      "git_blob": "24eb5b92adf35486c1c312729d8b089012860c33",
+      "sha256": "7409248fc9430e1ea9f4ca9905ee6e316ed2fda82c9b70efecff5f31af4af4a7",
       "definitions": [
         {
           "name": "CodingModelAdmissionDenied",
-          "line": 61
+          "line": 62
         },
         {
           "name": "CodingRun",
-          "line": 66
+          "line": 67
         },
         {
           "name": "decode_coding_task_row",
-          "line": 114
+          "line": 115
         },
         {
           "name": "decode_coding_backend_binding_row",
-          "line": 158
+          "line": 159
         },
         {
           "name": "_loop_audit_binding",
-          "line": 176
+          "line": 177
         },
         {
           "name": "_require_selected_policy_fit",
-          "line": 183
+          "line": 184
         },
         {
           "name": "_read_loop_result",
-          "line": 192
+          "line": 193
         },
         {
           "name": "CodingWorkSnapshot",
-          "line": 229
+          "line": 230
         },
         {
           "name": "CodingLifecycleSnapshot",
-          "line": 239
+          "line": 240
         },
         {
           "name": "CodingDrainReport",
-          "line": 245
+          "line": 246
         },
         {
           "name": "CoreCodingTasks",
-          "line": 251
-        },
-        {
-          "name": "coding_cli_request",
-          "line": 2029
-        },
-        {
-          "name": "run_coding_cli",
-          "line": 2034
-        },
-        {
-          "name": "coding_http_request",
-          "line": 2067
-        },
-        {
-          "name": "run_coding_http_cli",
-          "line": 2159
-        },
-        {
-          "name": "__post_init__",
-          "line": 77
-        },
-        {
-          "name": "__init__",
           "line": 252
         },
         {
+          "name": "coding_cli_request",
+          "line": 2229
+        },
+        {
+          "name": "run_coding_cli",
+          "line": 2234
+        },
+        {
+          "name": "coding_http_request",
+          "line": 2286
+        },
+        {
+          "name": "run_coding_http_cli",
+          "line": 2372
+        },
+        {
+          "name": "__post_init__",
+          "line": 78
+        },
+        {
+          "name": "__init__",
+          "line": 253
+        },
+        {
+          "name": "bind_local_git",
+          "line": 321
+        },
+        {
+          "name": "bind_github_ci",
+          "line": 331
+        },
+        {
+          "name": "bind_github_collaboration",
+          "line": 339
+        },
+        {
+          "name": "bind_coding_mission",
+          "line": 347
+        },
+        {
+          "name": "_github_ci_for",
+          "line": 360
+        },
+        {
           "name": "_require_native_binding",
-          "line": 309
+          "line": 367
         },
         {
           "name": "_require_principal",
-          "line": 320
+          "line": 378
         },
         {
           "name": "_authority",
-          "line": 338
+          "line": 396
         },
         {
           "name": "_run",
-          "line": 359
+          "line": 417
         },
         {
           "name": "_retire_finished",
-          "line": 390
+          "line": 448
         },
         {
           "name": "lifecycle_snapshot",
-          "line": 403
+          "line": 461
         },
         {
           "name": "_stop_serializer",
-          "line": 420
+          "line": 478
         },
         {
           "name": "drain",
-          "line": 425
+          "line": 483
         },
         {
           "name": "_require_coding_backend_host",
-          "line": 451
+          "line": 516
         },
         {
           "name": "bind_coding_backend",
-          "line": 477
+          "line": 542
         },
         {
           "name": "read_coding_backend",
-          "line": 564
+          "line": 629
         },
         {
           "name": "_require_runnable_task",
-          "line": 576
+          "line": 641
         },
         {
           "name": "runtime_view",
-          "line": 599
+          "line": 664
         },
         {
           "name": "_key",
-          "line": 626
+          "line": 696
         },
         {
           "name": "_load",
-          "line": 630
+          "line": 700
         },
         {
           "name": "_signed",
-          "line": 634
+          "line": 704
         },
         {
           "name": "_save",
-          "line": 646
+          "line": 716
         },
         {
           "name": "_view",
-          "line": 678
+          "line": 748
         },
         {
           "name": "_transition",
-          "line": 693
+          "line": 764
         },
         {
           "name": "_append_transition",
-          "line": 742
+          "line": 815
         },
         {
           "name": "_complete_history",
-          "line": 770
+          "line": 843
         },
         {
           "name": "_unresolved_intents",
-          "line": 778
+          "line": 851
         },
         {
           "name": "_start",
-          "line": 787
+          "line": 860
         },
         {
           "name": "_record_loop",
-          "line": 846
+          "line": 932
+        },
+        {
+          "name": "_record_loop_in_transaction",
+          "line": 935
         },
         {
           "name": "_execute",
-          "line": 884
+          "line": 968
         },
         {
           "name": "_execute_body",
-          "line": 895
+          "line": 982
         },
         {
           "name": "_active_cancel",
-          "line": 1034
+          "line": 1144
         },
         {
           "name": "_active_cancel_under_gate",
-          "line": 1039
+          "line": 1149
         },
         {
           "name": "wait",
-          "line": 1063
+          "line": 1173
         },
         {
           "name": "close",
-          "line": 1076
+          "line": 1186
         },
         {
           "name": "_effect",
-          "line": 1079
+          "line": 1189
         },
         {
           "name": "_native_git_reconciliation_parent",
-          "line": 1100
+          "line": 1210
         },
         {
           "name": "_native_git_reconciliation_retirement",
-          "line": 1172
+          "line": 1282
         },
         {
           "name": "_native_git_reconcile",
-          "line": 1188
+          "line": 1298
         },
         {
           "name": "_apply_verified_native_witness_in_transaction",
-          "line": 1299
+          "line": 1409
         },
         {
           "name": "_native_git_effect_entry",
-          "line": 1412
+          "line": 1522
         },
         {
           "name": "_native_git_effect_check",
-          "line": 1451
+          "line": 1561
         },
         {
           "name": "_native_git_start_ack",
-          "line": 1465
+          "line": 1575
         },
         {
           "name": "_native_git_record_cas_ack",
-          "line": 1475
+          "line": 1585
         },
         {
           "name": "_native_git_require_cas_ack",
-          "line": 1489
+          "line": 1599
         },
         {
           "name": "_native_git_begin_settlement",
-          "line": 1495
+          "line": 1605
         },
         {
           "name": "_native_git_effect_request",
-          "line": 1518
+          "line": 1628
         },
         {
           "name": "_controller_request",
-          "line": 1593
+          "line": 1703
         },
         {
           "name": "request",
-          "line": 1714
+          "line": 1851
         },
         {
           "name": "_request",
-          "line": 1721
+          "line": 1859
+        },
+        {
+          "name": "_create_in_transaction",
+          "line": 2119
         },
         {
           "name": "_selected_validation_receipts",
-          "line": 1936
+          "line": 2129
         },
         {
           "name": "attach_review",
-          "line": 1973
+          "line": 2166
         },
         {
           "name": "_attach_review_locked",
-          "line": 1983
+          "line": 2181
         },
         {
           "name": "read",
-          "line": 569
+          "line": 634
         },
         {
           "name": "change",
-          "line": 706
-        },
-        {
-          "name": "save",
-          "line": 863
+          "line": 777
         },
         {
           "name": "read",
-          "line": 1211
+          "line": 1321
         },
         {
           "name": "cancel",
-          "line": 1924
+          "line": 2107
         },
         {
           "name": "inspect",
-          "line": 1989
+          "line": 2187
         },
         {
           "name": "save",
-          "line": 2017
+          "line": 2217
         },
         {
           "name": "pure",
-          "line": 376
+          "line": 434
         },
         {
           "name": "publish",
-          "line": 507
+          "line": 572
         },
         {
           "name": "read",
-          "line": 603
+          "line": 668
         },
         {
           "name": "reconcile_turn",
-          "line": 1744
+          "line": 1938
         },
         {
           "name": "create",
-          "line": 1835
+          "line": 2030
         },
         {
           "name": "read",
-          "line": 1854
+          "line": 2037
         },
         {
           "name": "captured_publish",
-          "line": 553
+          "line": 618
         },
         {
           "name": "require_ready",
-          "line": 797
+          "line": 878
+        },
+        {
+          "name": "cancelled",
+          "line": 1002
+        },
+        {
+          "name": "admitted_task",
+          "line": 1010
         },
         {
           "name": "observe",
-          "line": 924
+          "line": 1034
         }
       ],
       "symbolic_callees": [
@@ -13112,11 +13725,16 @@
         "CodingBackendBindingV1.from_json",
         "CodingBackendChoiceV1.from_dict",
         "CodingDrainReport",
+        "CodingGitHubCollaboration",
         "CodingLifecycleSnapshot",
         "CodingModelAdmissionDenied",
         "CodingRunPolicyV1.from_dict",
         "CodingRunPolicyV1.from_dict().to_dict",
         "CodingWorkSnapshot",
+        "CoreCodingCI",
+        "CoreCodingCPL",
+        "CoreCodingLocalGit",
+        "CoreCodingMission",
         "CoreIntentAdapter",
         "CoreIntentAdapter()._read_binding",
         "DiagnosticParser",
@@ -13134,7 +13752,9 @@
         "_require_selected_policy_fit",
         "access.capture",
         "access.require_capture",
+        "action.startswith",
         "active.get",
+        "active[data]",
         "active[data].cancel",
         "active[data].is_alive",
         "active[data].is_set",
@@ -13150,6 +13770,7 @@
         "bool",
         "callable",
         "callback",
+        "cancelled",
         "canonical_json_bytes",
         "canonical_sha256",
         "capture.close",
@@ -13172,14 +13793,17 @@
         "dict.fromkeys",
         "digest",
         "enumerate",
+        "existing.get",
         "f.require_bindings",
         "failure_boundary",
+        "fields.update",
         "foundation.owner._native_coding.effects.get",
         "foundation.require_bindings",
         "framer.feed",
         "framer.finish",
         "gate.hold",
         "getattr",
+        "github_mission_status",
         "guard.acquire",
         "guard.release",
         "handle.done.is_set",
@@ -13194,6 +13818,7 @@
         "item[data].is_alive",
         "item[data].is_set",
         "item[data].release",
+        "item[data].wait",
         "journal.ledger.core.require",
         "json.dumps",
         "json.loads",
@@ -13209,6 +13834,8 @@
         "mapping.items",
         "max",
         "min",
+        "mission_capabilities.checked_adapter_binding",
+        "mission_capabilities.require_current_adapter_binding",
         "nullcontext",
         "operation.get",
         "os.close",
@@ -13216,6 +13843,7 @@
         "os.getuid",
         "os.open",
         "os.read",
+        "owned[data].set",
         "parent.done.is_set",
         "parent_item.get",
         "parser.add_argument",
@@ -13225,12 +13853,14 @@
         "print",
         "producer.stop",
         "profile.to_dict",
+        "project",
         "publish",
         "range",
         "re.fullmatch",
         "read_validation_evidence",
         "registry._host_sources",
         "replace",
+        "requested_task.startswith",
         "require",
         "require_selected_policy_fit",
         "resolution.outcome.to_dict",
@@ -13267,17 +13897,30 @@
         "self._append_transition",
         "self._attach_review_locked",
         "self._authority",
+        "self._coding_mission.ci_port",
+        "self._coding_mission.claim_coding",
+        "self._coding_mission.mission_id",
+        "self._coding_mission.owns",
+        "self._coding_mission.read_ci",
+        "self._coding_mission.request",
+        "self._coding_mission.require_run_binding",
+        "self._coding_mission.require_stage",
+        "self._coding_mission.require_start",
         "self._complete_history",
         "self._controller_request",
+        "self._create_in_transaction",
         "self._effect",
         "self._effect_ownership.get",
         "self._effect_ownership.pop",
         "self._effect_ownership.values",
         "self._effects.get",
         "self._effects.pop",
+        "self._effects.values",
         "self._execute_body",
         "self._key",
         "self._load",
+        "self._local_git.prepare_effect",
+        "self._local_git.require_run",
         "self._native_git_effect_check",
         "self._native_git_effect_entry",
         "self._native_git_effect_request",
@@ -13285,6 +13928,7 @@
         "self._native_git_reconciliation_parent",
         "self._native_git_require_cas_ack",
         "self._record_loop",
+        "self._record_loop_in_transaction",
         "self._request",
         "self._require_coding_backend_host",
         "self._require_native_binding",
@@ -13309,8 +13953,14 @@
         "self.capsules.prepare",
         "self.clock",
         "self.coding_backend_registry.resolve",
+        "self.cpl.approve",
+        "self.cpl.plan",
+        "self.cpl.read",
         "self.drain",
         "self.effect_factory",
+        "self.github_ci.observe",
+        "self.github_ci.read",
+        "self.github_collaboration.request",
         "self.journal._load",
         "self.journal._run",
         "self.journal.apply_resolution_in_transaction",
@@ -13333,6 +13983,8 @@
         "step.payload.get",
         "str",
         "strict_json",
+        "task.task_id.startswith",
+        "task_id.startswith",
         "thread.join",
         "threading.Event",
         "threading.Lock",
@@ -13354,8 +14006,8 @@
         "worker.review",
         "zip"
       ],
-      "call_site_count": 911,
-      "call_sites_sha256": "7ecdbbb0e992508f2870990008c52b507c0332e4a13e00cb3bb099364ef203b1"
+      "call_site_count": 1011,
+      "call_sites_sha256": "f0abe205943b428dc54b2cdf901f9fd5ca090d9910937b995c87d64481903e4a"
     },
     "tests/test_hybrid_patchset.py": {
       "path": "tests/test_hybrid_patchset.py",
@@ -14520,161 +15172,183 @@
     },
     "runtime/mission/repair_validation.py": {
       "path": "runtime/mission/repair_validation.py",
-      "git_blob": "cefcacfa4d827771b48a6d35910a519b74eb4cee",
-      "sha256": "9d52c268eaa81d06a454d099b2b667869b00a3fd0f596f172e371f2379406608",
+      "git_blob": "f3019d4bc7bf9a933fe6a800190ec772a3f9dde9",
+      "sha256": "450a9ed51a62f440b82cd7c720b02ee0dd48e9265f81d0110b626c302eb841de",
       "definitions": [
         {
           "name": "TrustedTestProfile",
-          "line": 90
+          "line": 91
         },
         {
           "name": "_context",
-          "line": 144
+          "line": 145
         },
         {
           "name": "decode_test_report",
-          "line": 158
+          "line": 159
         },
         {
           "name": "_json_bytes",
-          "line": 207
-        },
-        {
-          "name": "workspace_tree_digest",
-          "line": 228
-        },
-        {
-          "name": "pack_workspace",
-          "line": 264
-        },
-        {
-          "name": "pack_observed_tree",
-          "line": 270
-        },
-        {
-          "name": "PreparedValidationStep",
-          "line": 295
-        },
-        {
-          "name": "_pin_prepared_spec",
-          "line": 320
-        },
-        {
-          "name": "_collect_sandbox_receipt",
-          "line": 353
-        },
-        {
-          "name": "_clean_receipt",
-          "line": 361
-        },
-        {
-          "name": "_settle_sandbox_receipt",
-          "line": 369
-        },
-        {
-          "name": "CoreRepositoryMaterializer",
-          "line": 397
-        },
-        {
-          "name": "_validation_evidence_binding",
-          "line": 582
-        },
-        {
-          "name": "read_validation_evidence",
-          "line": 587
-        },
-        {
-          "name": "_store_validation_evidence",
-          "line": 606
-        },
-        {
-          "name": "CoreSandboxValidation",
-          "line": 632
-        },
-        {
-          "name": "_CoreValidationSession",
-          "line": 833
-        },
-        {
-          "name": "__post_init__",
-          "line": 95
-        },
-        {
-          "name": "digest",
-          "line": 118
-        },
-        {
-          "name": "context",
-          "line": 133
-        },
-        {
-          "name": "pairs",
           "line": 208
         },
         {
+          "name": "workspace_tree_digest",
+          "line": 229
+        },
+        {
+          "name": "pack_workspace",
+          "line": 265
+        },
+        {
+          "name": "pack_observed_tree",
+          "line": 271
+        },
+        {
+          "name": "PreparedValidationStep",
+          "line": 296
+        },
+        {
+          "name": "_pin_prepared_spec",
+          "line": 321
+        },
+        {
+          "name": "_collect_sandbox_receipt",
+          "line": 354
+        },
+        {
+          "name": "compose_managed_sandbox_test",
+          "line": 362
+        },
+        {
+          "name": "_clean_receipt",
+          "line": 407
+        },
+        {
+          "name": "qualified_worker",
+          "line": 415
+        },
+        {
+          "name": "_settle_sandbox_receipt",
+          "line": 429
+        },
+        {
+          "name": "CoreRepositoryMaterializer",
+          "line": 461
+        },
+        {
+          "name": "_validation_evidence_binding",
+          "line": 652
+        },
+        {
+          "name": "read_validation_evidence",
+          "line": 657
+        },
+        {
+          "name": "read_materialization_evidence",
+          "line": 676
+        },
+        {
+          "name": "_store_validation_evidence",
+          "line": 699
+        },
+        {
+          "name": "CoreSandboxValidation",
+          "line": 725
+        },
+        {
+          "name": "_CoreValidationSession",
+          "line": 926
+        },
+        {
           "name": "__post_init__",
-          "line": 301
+          "line": 96
+        },
+        {
+          "name": "digest",
+          "line": 119
+        },
+        {
+          "name": "context",
+          "line": 134
+        },
+        {
+          "name": "pairs",
+          "line": 209
+        },
+        {
+          "name": "__post_init__",
+          "line": 302
         },
         {
           "name": "__init__",
-          "line": 400
+          "line": 464
         },
         {
           "name": "materialize",
-          "line": 447
+          "line": 512
         },
         {
           "name": "save",
-          "line": 613
+          "line": 706
         },
         {
           "name": "__init__",
-          "line": 633
+          "line": 726
         },
         {
           "name": "render",
-          "line": 668
+          "line": 761
         },
         {
           "name": "read_render",
-          "line": 732
+          "line": 825
         },
         {
           "name": "_read_render_record",
-          "line": 745
+          "line": 838
         },
         {
           "name": "open",
-          "line": 777
+          "line": 870
         },
         {
           "name": "__init__",
-          "line": 834
+          "line": 927
         },
         {
           "name": "run",
-          "line": 840
+          "line": 935
         },
         {
           "name": "close",
-          "line": 941
+          "line": 1048
         },
         {
           "name": "save",
-          "line": 547
+          "line": 617
         }
       ],
       "symbolic_callees": [
         "BoundedPatchSetPolicy",
         "BoundedPatchSetPolicy().evaluate",
+        "CoreDualGovernor",
+        "CoreIntentJournal",
+        "CoreLiabilityLedger",
+        "CoreTargetProjection",
+        "CoreToolRoute",
+        "CoreWarrantLedger",
         "EffectWarrant.from_dict",
         "JsonlFramer",
+        "LinuxSandboxBroker",
+        "LocalCoreRecordFactory.for_deployment",
         "MaterializationBindingInput",
         "ObservationBindingInput",
         "OperationBinding.bind",
         "Path",
+        "RLock",
         "Reconciliation.from_dict",
         "StoredRecord",
+        "TransactionRunner",
         "ValidationStep",
         "ValueError",
         "_CoreValidationSession",
@@ -14690,7 +15364,9 @@
         "_validation_evidence_binding",
         "all",
         "append_domain_event",
+        "bool",
         "bounded_int",
+        "broker.close",
         "callable",
         "canonical_json_bytes",
         "canonical_sha256",
@@ -14699,21 +15375,25 @@
         "config.profile().get",
         "config.registry.validate",
         "contains_sensitive_material",
+        "core.require_deployment_store",
         "data.decode",
         "data.get",
         "data.pop",
         "dataclass",
+        "datetime.fromtimestamp",
         "decode_audit",
         "decode_test_report",
         "dict",
         "digest",
         "digest_id",
         "entry[data].encode",
+        "exact_cgroup",
         "expected_spec[data].items",
         "failure_boundary",
         "field",
         "files.items",
         "final.exists",
+        "governor._now",
         "hashlib.sha256",
         "hashlib.sha256().hexdigest",
         "host.finish_step",
@@ -14739,13 +15419,17 @@
         "parser.finish",
         "patchset.verify_digest",
         "path.casefold",
+        "peer.get",
         "profile.get",
+        "qualified_worker",
         "re.fullmatch",
         "read_evidence_file",
         "receipt.get",
+        "receipt.get().get",
         "recipe.__post_init__",
         "recipe.recipe_spec",
         "recipe.verify_observation",
+        "redact_sensitive_text",
         "require",
         "resolved.outcome.to_dict",
         "resources.get",
@@ -14753,6 +15437,7 @@
         "row.payload.get",
         "row.verify",
         "rows.append",
+        "runner.close",
         "sandbox_input_limits",
         "self._read_render_record",
         "self.journal._load",
@@ -14786,6 +15471,8 @@
         "step.route.reconcile",
         "step.route.sandbox_config_for_operation",
         "str",
+        "target_binding",
+        "terminal.get",
         "tree.files.items",
         "tuple",
         "tx.get",
@@ -14796,8 +15483,8 @@
         "warrant.to_dict",
         "workspace_tree_digest"
       ],
-      "call_site_count": 419,
-      "call_sites_sha256": "82e529ee499cdb9412b4c024d8722892c0c767d4a074409a5228ef023bc125fc"
+      "call_site_count": 479,
+      "call_sites_sha256": "05173ba0f3c98d07a3db8b3d7800f22753fb878925e2c51146028d172b800682"
     },
     "runtime/mission/sandbox_contracts.py": {
       "path": "runtime/mission/sandbox_contracts.py",
@@ -15432,312 +16119,372 @@
     },
     "runtime/mission/tools.py": {
       "path": "runtime/mission/tools.py",
-      "git_blob": "943448ed6324915059fed4726ee8dbc07e4222fd",
-      "sha256": "978d022774a0006fb2d3ad4a1ab55606bd9604f1d2b4f9e0c8f6270cf4e12d06",
+      "git_blob": "2810c8c34d11c3d65d570f0044d6c4ad2951ebf1",
+      "sha256": "394563d231a9a5611595c650fcc0ae58d74d3f0d63ca0a34a22de4d09c4cbbc4",
       "definitions": [
         {
           "name": "ToolCapability",
-          "line": 81
+          "line": 87
         },
         {
           "name": "tool_capability",
-          "line": 108
+          "line": 114
         },
         {
           "name": "application_path",
-          "line": 116
+          "line": 122
         },
         {
           "name": "TargetSnapshot",
-          "line": 133
+          "line": 139
         },
         {
           "name": "ToolDispatchLimits",
-          "line": 144
+          "line": 150
         },
         {
           "name": "SessionGrant",
-          "line": 161
+          "line": 167
         },
         {
           "name": "LocalSessionGrant",
-          "line": 214
-        },
-        {
-          "name": "CoreToolRoute",
-          "line": 218
-        },
-        {
-          "name": "__post_init__",
-          "line": 138
-        },
-        {
-          "name": "__post_init__",
-          "line": 154
-        },
-        {
-          "name": "__post_init__",
-          "line": 177
-        },
-        {
-          "name": "to_dict",
-          "line": 195
-        },
-        {
-          "name": "parse",
-          "line": 200
-        },
-        {
-          "name": "digest",
-          "line": 209
-        },
-        {
-          "name": "__init__",
           "line": 220
         },
         {
+          "name": "CoreToolRoute",
+          "line": 224
+        },
+        {
+          "name": "__post_init__",
+          "line": 144
+        },
+        {
+          "name": "__post_init__",
+          "line": 160
+        },
+        {
+          "name": "__post_init__",
+          "line": 183
+        },
+        {
+          "name": "to_dict",
+          "line": 201
+        },
+        {
+          "name": "parse",
+          "line": 206
+        },
+        {
+          "name": "digest",
+          "line": 215
+        },
+        {
+          "name": "__init__",
+          "line": 226
+        },
+        {
           "name": "sandbox_jobs",
-          "line": 270
+          "line": 298
         },
         {
-          "name": "_require_target_binding",
-          "line": 273
-        },
-        {
-          "name": "_target_snapshot",
+          "name": "require_guardian_sandbox",
           "line": 301
         },
         {
-          "name": "_context_target_snapshot",
+          "name": "_require_target_binding",
           "line": 313
         },
         {
+          "name": "_target_snapshot",
+          "line": 345
+        },
+        {
+          "name": "_context_target_snapshot",
+          "line": 357
+        },
+        {
           "name": "_probe_target",
-          "line": 321
+          "line": 365
+        },
+        {
+          "name": "sandbox_target_snapshot",
+          "line": 376
+        },
+        {
+          "name": "prepare_sandbox_target",
+          "line": 382
+        },
+        {
+          "name": "adopt_sandbox_target",
+          "line": 393
         },
         {
           "name": "_legacy_run",
-          "line": 325
+          "line": 404
         },
         {
           "name": "_run",
-          "line": 333
+          "line": 412
         },
         {
           "name": "session_key",
-          "line": 358
+          "line": 437
         },
         {
           "name": "_session",
-          "line": 362
+          "line": 441
         },
         {
           "name": "create_session",
-          "line": 395
+          "line": 477
         },
         {
           "name": "validate_registered_local",
-          "line": 420
+          "line": 506
         },
         {
           "name": "dispatch_registered_local",
-          "line": 447
-        },
-        {
-          "name": "revoke_session",
-          "line": 452
-        },
-        {
-          "name": "_revoke_session",
-          "line": 457
-        },
-        {
-          "name": "operation",
-          "line": 465
-        },
-        {
-          "name": "sandbox_config_for_operation",
-          "line": 482
-        },
-        {
-          "name": "_sandbox_record",
-          "line": 489
-        },
-        {
-          "name": "bind_sandbox_job",
-          "line": 496
-        },
-        {
-          "name": "restore_sandbox_bindings",
-          "line": 577
-        },
-        {
-          "name": "_historical_request",
-          "line": 601
-        },
-        {
-          "name": "sandbox_receipt",
-          "line": 609
-        },
-        {
-          "name": "_sandbox_receipt_after_dispatch",
-          "line": 612
-        },
-        {
-          "name": "_sandbox_receipt",
-          "line": 615
-        },
-        {
-          "name": "_synthetic_operation",
-          "line": 646
-        },
-        {
-          "name": "_operation",
-          "line": 658
-        },
-        {
-          "name": "_snapshot_operation",
-          "line": 691
-        },
-        {
-          "name": "_ddr",
-          "line": 701
-        },
-        {
-          "name": "_context_key",
-          "line": 715
-        },
-        {
-          "name": "_context",
-          "line": 718
-        },
-        {
-          "name": "_mode",
-          "line": 795
-        },
-        {
-          "name": "_sandbox_scope",
-          "line": 801
-        },
-        {
-          "name": "_portable_scope",
-          "line": 816
-        },
-        {
-          "name": "_sandbox_request",
-          "line": 838
-        },
-        {
-          "name": "_sandbox_request_value",
-          "line": 846
-        },
-        {
-          "name": "_native_job",
-          "line": 857
-        },
-        {
-          "name": "authorize",
-          "line": 873
-        },
-        {
-          "name": "authorize_exact",
-          "line": 878
-        },
-        {
-          "name": "_authorize",
-          "line": 892
-        },
-        {
-          "name": "_check",
-          "line": 989
-        },
-        {
-          "name": "_retained",
-          "line": 1020
-        },
-        {
-          "name": "dispatch",
-          "line": 1036
-        },
-        {
-          "name": "_dispatch",
-          "line": 1050
-        },
-        {
-          "name": "inspect",
-          "line": 1166
-        },
-        {
-          "name": "reconcile",
-          "line": 1176
-        },
-        {
-          "name": "_reconcile",
-          "line": 1181
-        },
-        {
-          "name": "checked",
-          "line": 328
-        },
-        {
-          "name": "change",
-          "line": 397
-        },
-        {
-          "name": "change",
-          "line": 458
-        },
-        {
-          "name": "change",
-          "line": 903
-        },
-        {
-          "name": "start",
-          "line": 1058
-        },
-        {
-          "name": "readback",
-          "line": 1109
-        },
-        {
-          "name": "read",
-          "line": 1167
-        },
-        {
-          "name": "read",
-          "line": 1182
-        },
-        {
-          "name": "change",
-          "line": 1225
-        },
-        {
-          "name": "pure",
-          "line": 349
-        },
-        {
-          "name": "save",
           "line": 533
         },
         {
+          "name": "revoke_session",
+          "line": 538
+        },
+        {
+          "name": "_revoke_session",
+          "line": 544
+        },
+        {
+          "name": "operation",
+          "line": 552
+        },
+        {
+          "name": "sandbox_config_for_operation",
+          "line": 569
+        },
+        {
+          "name": "_sandbox_record",
+          "line": 576
+        },
+        {
+          "name": "bind_sandbox_job",
+          "line": 584
+        },
+        {
+          "name": "restore_sandbox_bindings",
+          "line": 665
+        },
+        {
+          "name": "_historical_request",
+          "line": 689
+        },
+        {
+          "name": "sandbox_receipt",
+          "line": 697
+        },
+        {
+          "name": "_sandbox_receipt_after_dispatch",
+          "line": 700
+        },
+        {
+          "name": "_sandbox_receipt",
+          "line": 703
+        },
+        {
+          "name": "_read_sandbox_receipt",
+          "line": 720
+        },
+        {
+          "name": "_synthetic_operation",
+          "line": 736
+        },
+        {
+          "name": "_operation",
+          "line": 748
+        },
+        {
+          "name": "_snapshot_operation",
+          "line": 781
+        },
+        {
+          "name": "_ddr",
+          "line": 791
+        },
+        {
+          "name": "_context_key",
+          "line": 805
+        },
+        {
+          "name": "_context_nonce_key",
+          "line": 808
+        },
+        {
+          "name": "_context",
+          "line": 811
+        },
+        {
+          "name": "_mode",
+          "line": 888
+        },
+        {
+          "name": "_sandbox_scope",
+          "line": 894
+        },
+        {
+          "name": "_portable_scope",
+          "line": 909
+        },
+        {
+          "name": "_sandbox_request",
+          "line": 931
+        },
+        {
+          "name": "_sandbox_request_value",
+          "line": 939
+        },
+        {
+          "name": "_native_job",
+          "line": 950
+        },
+        {
+          "name": "authorize",
+          "line": 970
+        },
+        {
+          "name": "authorize_exact",
+          "line": 975
+        },
+        {
+          "name": "_authorize",
+          "line": 990
+        },
+        {
+          "name": "_check",
+          "line": 1090
+        },
+        {
+          "name": "_retained",
+          "line": 1121
+        },
+        {
+          "name": "dispatch",
+          "line": 1137
+        },
+        {
+          "name": "_dispatch",
+          "line": 1152
+        },
+        {
+          "name": "inspect",
+          "line": 1321
+        },
+        {
+          "name": "reconcile",
+          "line": 1331
+        },
+        {
+          "name": "_reconcile",
+          "line": 1337
+        },
+        {
+          "name": "checked",
+          "line": 407
+        },
+        {
+          "name": "change",
+          "line": 479
+        },
+        {
+          "name": "change",
+          "line": 545
+        },
+        {
+          "name": "change",
+          "line": 1002
+        },
+        {
+          "name": "check_capture",
+          "line": 1160
+        },
+        {
+          "name": "start",
+          "line": 1165
+        },
+        {
+          "name": "readback",
+          "line": 1225
+        },
+        {
           "name": "read",
-          "line": 587
+          "line": 1322
+        },
+        {
+          "name": "read",
+          "line": 1338
+        },
+        {
+          "name": "change",
+          "line": 1416
+        },
+        {
+          "name": "read_target",
+          "line": 369
         },
         {
           "name": "prepare",
-          "line": 1118
+          "line": 387
+        },
+        {
+          "name": "adopt",
+          "line": 398
+        },
+        {
+          "name": "pure",
+          "line": 428
+        },
+        {
+          "name": "save",
+          "line": 621
+        },
+        {
+          "name": "read",
+          "line": 675
+        },
+        {
+          "name": "prepare",
+          "line": 1234
+        },
+        {
+          "name": "read_managed",
+          "line": 1368
+        },
+        {
+          "name": "settle_managed",
+          "line": 1380
+        },
+        {
+          "name": "check_open",
+          "line": 289
         },
         {
           "name": "release_check",
-          "line": 1131
+          "line": 1255
         },
         {
           "name": "record_ack",
-          "line": 1157
+          "line": 1313
         },
         {
           "name": "check",
-          "line": 1133
+          "line": 1259
+        },
+        {
+          "name": "record_sandbox_ack",
+          "line": 1293
+        },
+        {
+          "name": "release",
+          "line": 1271
         }
       ],
       "symbolic_callees": [
@@ -15765,6 +16512,7 @@
         "SandboxDispatchRequest",
         "SandboxOperation.parse",
         "StoredRecord",
+        "TargetExecutionAck",
         "TargetSnapshot",
         "TaskCompletionBinding.parse",
         "ToolDispatchLimits",
@@ -15784,6 +16532,7 @@
         "approval_digest",
         "asdict",
         "audit_descriptor",
+        "binding.check",
         "binding_key",
         "by_id.get",
         "c.get",
@@ -15795,7 +16544,10 @@
         "canonical_sha256",
         "capture.close",
         "capture.config.registry.validate",
+        "check",
+        "check_capture",
         "classify_fault",
+        "clean_receipt",
         "cls",
         "completion.to_dict",
         "context.get",
@@ -15805,6 +16557,8 @@
         "datetime.fromtimestamp",
         "dict",
         "digest_id",
+        "factory.bind_guardian",
+        "factory.close",
         "failure_boundary",
         "getattr",
         "gov._clock",
@@ -15813,6 +16567,8 @@
         "gov._now",
         "grant.to_dict",
         "graph.to_dict",
+        "hashlib.sha256",
+        "hashlib.sha256().hexdigest",
         "identifier",
         "int",
         "isinstance",
@@ -15830,6 +16586,7 @@
         "material.payload.get",
         "min",
         "name.startswith",
+        "nullcontext",
         "opaque_id",
         "operation.get",
         "operation.to_dict",
@@ -15844,6 +16601,8 @@
         "path.name.lower",
         "pending.extend",
         "pending.pop",
+        "projection._registration",
+        "projection.binding.digest",
         "read_binding",
         "read_evidence_file",
         "receipt.get",
@@ -15855,6 +16614,7 @@
         "request.to_dict",
         "require",
         "require_record_audit",
+        "require_target_graph",
         "row.payload.get",
         "sandbox_job.get",
         "seen.add",
@@ -15862,6 +16622,7 @@
         "self._check",
         "self._context",
         "self._context_key",
+        "self._context_nonce_key",
         "self._context_target_snapshot",
         "self._ddr",
         "self._dispatch",
@@ -15872,6 +16633,7 @@
         "self._operation",
         "self._portable_scope",
         "self._probe_target",
+        "self._read_sandbox_receipt",
         "self._reconcile",
         "self._require_target_binding",
         "self._retained",
@@ -15890,7 +16652,9 @@
         "self._target_descriptor.require_ack",
         "self._target_descriptor.require_observation",
         "self._target_snapshot",
+        "self._uncertain_settlements.add",
         "self.clock",
+        "self.core.local_operator",
         "self.core.require",
         "self.executor",
         "self.executor._uncertain_bindings.add",
@@ -15923,9 +16687,13 @@
         "self.scope.binding",
         "self.session_key",
         "self.target_guard",
+        "self.target_settlement._flight",
+        "self.target_settlement._prepare_adoption_in_transaction",
+        "self.target_settlement.adopt_existing_in_transaction",
         "self.target_settlement.apply_resolution_in_transaction",
         "self.target_settlement.before_release_in_transaction",
         "self.target_settlement.check_history_in_transaction",
+        "self.target_settlement.load",
         "self.target_settlement.record_ack_in_transaction",
         "self.target_settlement.start_in_transaction",
         "self.to_dict",
@@ -15933,17 +16701,20 @@
         "set",
         "snapshot.ddr.to_dict",
         "sorted",
+        "start_facts",
         "state.get",
         "state.update",
         "state[data].get",
         "state[data].items",
         "stored_graph[data].get",
         "str",
+        "target_settlement._registration",
         "time.time",
         "tool_capability",
         "tool_variant",
         "trace.to_dict",
         "tuple",
+        "tx._guardian_managed_attempt",
         "tx.get",
         "tx.insert",
         "tx.replace",
@@ -15952,14 +16723,17 @@
         "validate_payload",
         "value.get",
         "values.append",
+        "verify_target_receipt",
         "w.digest",
         "warrant.digest",
+        "warrant.expires_at.timestamp",
         "warrant.operation_hash.removeprefix",
+        "warrant.target_fingerprint.removeprefix",
         "warrant.to_dict",
         "zip"
       ],
-      "call_site_count": 758,
-      "call_sites_sha256": "870d6ca76f8ebf1b20ce6ce83f772f300a18890e7a9133a57df9b723418c0759"
+      "call_site_count": 869,
+      "call_sites_sha256": "752e1012442d76560c51d4027e40a52e1e3de5bb504d35c4c119ca7148ac271b"
     },
     "runtime/mission/verification.py": {
       "path": "runtime/mission/verification.py",
@@ -16148,132 +16922,136 @@
     },
     "runtime/mission/liability.py": {
       "path": "runtime/mission/liability.py",
-      "git_blob": "5c53e97d5ad0a4f5f12357e3ddef77e8e9261a32",
-      "sha256": "42ef38640602f16d9ca175c7c8557254cb572a0bb702c60f7c89d989d7f4a4c9",
+      "git_blob": "81d2bee5ebf5387149f38692786a36158554aa71",
+      "sha256": "a6134a24af5287cddc7062ef6fb16debd7b0589a338d6a0098711ff6b68f3cfc",
       "definitions": [
         {
           "name": "LiabilityError",
-          "line": 28
+          "line": 29
         },
         {
           "name": "require",
-          "line": 35
+          "line": 36
         },
         {
           "name": "Reconciliation",
-          "line": 41
+          "line": 42
         },
         {
           "name": "CoreLiabilityLedger",
-          "line": 79
+          "line": 80
         },
         {
           "name": "__init__",
-          "line": 30
+          "line": 31
         },
         {
           "name": "__post_init__",
-          "line": 52
+          "line": 53
         },
         {
           "name": "to_dict",
-          "line": 66
+          "line": 67
         },
         {
           "name": "from_dict",
-          "line": 71
+          "line": 72
         },
         {
           "name": "__init__",
-          "line": 86
+          "line": 87
         },
         {
           "name": "_key",
-          "line": 92
+          "line": 93
         },
         {
           "name": "_run",
-          "line": 97
+          "line": 98
         },
         {
           "name": "_load",
-          "line": 108
+          "line": 109
         },
         {
           "name": "_save",
-          "line": 140
+          "line": 141
+        },
+        {
+          "name": "require_clear_in_transaction",
+          "line": 149
         },
         {
           "name": "initialize",
-          "line": 148
+          "line": 163
         },
         {
           "name": "record_unknown",
-          "line": 165
+          "line": 180
         },
         {
           "name": "record_unknown_in_transaction",
-          "line": 170
+          "line": 185
         },
         {
           "name": "inspect",
-          "line": 196
+          "line": 211
         },
         {
           "name": "_records",
-          "line": 203
+          "line": 218
         },
         {
           "name": "taint",
-          "line": 207
+          "line": 222
         },
         {
           "name": "completion",
-          "line": 213
+          "line": 228
         },
         {
           "name": "require_completion_in_transaction",
-          "line": 219
+          "line": 234
         },
         {
           "name": "escalate",
-          "line": 253
+          "line": 269
         },
         {
           "name": "reconcile",
-          "line": 265
+          "line": 281
         },
         {
           "name": "apply_resolution_in_transaction",
-          "line": 287
+          "line": 303
         },
         {
           "name": "guarded",
-          "line": 99
+          "line": 100
         },
         {
           "name": "mutation",
-          "line": 156
+          "line": 171
         },
         {
           "name": "read",
-          "line": 197
+          "line": 212
         },
         {
           "name": "read",
-          "line": 208
+          "line": 223
         },
         {
           "name": "read",
-          "line": 214
+          "line": 229
         },
         {
           "name": "mutation",
-          "line": 254
+          "line": 270
         },
         {
           "name": "snapshot",
-          "line": 269
+          "line": 285
         }
       ],
       "symbolic_callees": [
@@ -16286,6 +17064,7 @@
         "Reconciliation.from_dict",
         "StoredRecord",
         "TransactionContext",
+        "all",
         "ancestors.add",
         "any",
         "callable",
@@ -16312,6 +17091,8 @@
         "resolution.to_dict",
         "resolve_liability",
         "resolved.to_dict",
+        "row.payload.get",
+        "row.payload.get().get",
         "self._key",
         "self._load",
         "self._records",
@@ -16329,6 +17110,7 @@
         "sorted",
         "state[data].get",
         "state[data].items",
+        "state[data].values",
         "super",
         "super().__init__",
         "trace.to_dict",
@@ -16340,8 +17122,8 @@
         "value[data].get",
         "variant.from_dict"
       ],
-      "call_site_count": 173,
-      "call_sites_sha256": "3aa531919a287f062e65642c9dc477bf2031b42254d460e564f324309773ccf0"
+      "call_site_count": 184,
+      "call_sites_sha256": "71562bf1679fd2c085ae348d3b9f245d631e8ee3cb65ad1789b89b51188de3a7"
     },
     "runtime/secret_redaction.py": {
       "path": "runtime/secret_redaction.py",
@@ -16416,132 +17198,140 @@
     },
     "runtime/meta_hackathon/runtime_adapter.py": {
       "path": "runtime/meta_hackathon/runtime_adapter.py",
-      "git_blob": "8c017b2536dacc7d3019d7d8919ca6327f611602",
-      "sha256": "4393dce38e3074786e4d391cc2456bafa5fbb37df23a26f866fe732b56d63965",
+      "git_blob": "4e765a9042b71836f2f5ea68822848f329393739",
+      "sha256": "f2afc2fd045458f43cfd912587fb6735d44f13ad25155f4686373c6841501386",
       "definitions": [
         {
           "name": "__getattr__",
-          "line": 41
+          "line": 42
         },
         {
           "name": "sealed_source_path",
-          "line": 219
+          "line": 260
         },
         {
           "name": "current_source",
-          "line": 233
+          "line": 274
         },
         {
           "name": "OfflineMetaComposition",
-          "line": 240
+          "line": 292
         },
         {
           "name": "_desktop_operator_uid",
-          "line": 327
+          "line": 379
         },
         {
           "name": "NativeMobileComposition",
-          "line": 357
+          "line": 409
         },
         {
           "name": "__init__",
-          "line": 241
+          "line": 293
         },
         {
           "name": "enable_unified",
-          "line": 282
+          "line": 334
         },
         {
           "name": "close",
-          "line": 318
+          "line": 370
         },
         {
           "name": "__init__",
-          "line": 364
+          "line": 416
         },
         {
           "name": "_initialize",
-          "line": 445
+          "line": 529
         },
         {
-          "name": "readiness",
-          "line": 537
-        },
-        {
-          "name": "operator_principal",
-          "line": 541
-        },
-        {
-          "name": "_chat_authority",
-          "line": 556
-        },
-        {
-          "name": "_chat_credit_authority",
-          "line": 576
-        },
-        {
-          "name": "qualify_tls",
-          "line": 598
-        },
-        {
-          "name": "_require_qualified_operator",
-          "line": 645
-        },
-        {
-          "name": "public_settings",
-          "line": 651
-        },
-        {
-          "name": "model_calls",
+          "name": "_record_initial_admission",
           "line": 657
         },
         {
+          "name": "readiness",
+          "line": 668
+        },
+        {
+          "name": "operator_principal",
+          "line": 672
+        },
+        {
+          "name": "_chat_authority",
+          "line": 687
+        },
+        {
+          "name": "_chat_credit_authority",
+          "line": 707
+        },
+        {
+          "name": "qualify_tls",
+          "line": 729
+        },
+        {
+          "name": "_require_qualified_operator",
+          "line": 776
+        },
+        {
+          "name": "public_settings",
+          "line": 782
+        },
+        {
+          "name": "model_calls",
+          "line": 788
+        },
+        {
           "name": "operator_auth_status",
-          "line": 663
+          "line": 794
         },
         {
           "name": "renew_operator",
-          "line": 678
+          "line": 809
         },
         {
           "name": "_renew_foundation",
-          "line": 750
+          "line": 882
         },
         {
           "name": "operator_request",
-          "line": 826
-        },
-        {
-          "name": "_operator_request",
-          "line": 834
-        },
-        {
-          "name": "_close_native",
-          "line": 904
-        },
-        {
-          "name": "close",
           "line": 958
         },
         {
+          "name": "_operator_request",
+          "line": 967
+        },
+        {
+          "name": "_close_native",
+          "line": 1043
+        },
+        {
+          "name": "close",
+          "line": 1101
+        },
+        {
           "name": "fixture",
-          "line": 263
+          "line": 315
+        },
+        {
+          "name": "record",
+          "line": 660
         },
         {
           "name": "inspect",
-          "line": 891
+          "line": 1030
         },
         {
           "name": "record",
-          "line": 800
+          "line": 932
         },
         {
           "name": "revoke",
-          "line": 883
+          "line": 1022
         },
         {
           "name": "record",
-          "line": 725
+          "line": 856
         }
       ],
       "symbolic_callees": [
@@ -16553,19 +17343,23 @@
         "ChromeReadAdapter",
         "CoreAdmission",
         "CoreDualGovernor",
+        "CoreIntentJournal",
         "CoreWarrantLedger",
+        "DeploymentStoreBinding",
         "DurableFactory",
         "FixtureReadDriver",
         "GovernorPolicy",
         "Identity",
         "Limits",
         "LocalCoreRecordFactory",
+        "LocalCoreRecordFactory.for_deployment",
         "LocalOwnerAssignment",
         "MetaModelProvider",
         "MissionService",
         "MobileGateway",
         "NativeAuthorityFoundation.bind_owner",
         "NativeCapacityCoreView.read_in_transaction",
+        "NativeStopCasGate",
         "OwnerScope",
         "Pairing",
         "Pairing().owner",
@@ -16588,10 +17382,12 @@
         "base64.b64encode",
         "base64.b64encode().decode",
         "bind_native_coding",
+        "bind_transaction_runner",
         "budget_dispatch",
         "callable",
         "canonical_sha256",
         "capabilities.add",
+        "capabilities.update",
         "certificate.not_valid_after.replace",
         "certificate.not_valid_after.replace().timestamp",
         "certificate.public_bytes",
@@ -16607,9 +17403,13 @@
         "datetime.now().timestamp",
         "device.payload.get",
         "dict",
+        "digests.get",
+        "directory.lstat",
+        "directory.mkdir",
         "dispatch",
         "ec.SECP256R1",
         "ec.generate_private_key",
+        "expected_files.items",
         "failure_boundary",
         "fcntl.flock",
         "foundation.finish_owner",
@@ -16635,6 +17435,7 @@
         "lifecycle.invalidate_admission",
         "line.split",
         "load_host_config",
+        "managed_python.check_spec",
         "models.add",
         "models.discard",
         "models.update",
@@ -16648,6 +17449,7 @@
         "os.getuid",
         "os.open",
         "os.read",
+        "partial",
         "path.exists",
         "path.is_symlink",
         "path.lstat",
@@ -16677,14 +17479,17 @@
         "self._operator_renew_lock.acquire",
         "self._operator_renew_lock.release",
         "self._operator_request",
+        "self._record_initial_admission",
         "self._renew_foundation",
         "self._require_qualified_operator",
+        "self._transport_gate.close",
         "self.broker.close",
         "self.chat_governor.start_epoch",
         "self.close",
         "self.coding_tasks.close",
         "self.core.close",
         "self.core.local_operator",
+        "self.foundation.access.capture",
         "self.foundation.controller.dispatch",
         "self.foundation.governor.inspect",
         "self.foundation.governor.start_epoch",
@@ -16764,8 +17569,8 @@
         "worker.is_alive",
         "x509.load_der_x509_certificate"
       ],
-      "call_site_count": 533,
-      "call_sites_sha256": "472da4d0ac9d901661653fcf477c8cee7a9aba4cd78de3a2939c279341cf3399"
+      "call_site_count": 568,
+      "call_sites_sha256": "181922035eda850240b9b8494bc2ccfbcffee6a31e455e790bb6b9a2daec1811"
     },
     "runtime/mission/dependency_lock.py": {
       "path": "runtime/mission/dependency_lock.py",
@@ -17626,60 +18431,69 @@
     },
     "runtime/mobile_gateway/chrome_console.py": {
       "path": "runtime/mobile_gateway/chrome_console.py",
-      "git_blob": "678deb657d537e6d45e5fa28269c87190cd2fcfe",
-      "sha256": "fba69e08b3002a4898eba337ebea1f4c098c3c01ff0bcc677ea16c8eafd6a2e9",
+      "git_blob": "50704e77cfecb436dd27dd1cba26cacb31391f87",
+      "sha256": "3f8ffad078a094b6a2dc97a6830ada5ce16f3d315bc658796d227fc9e82e113b",
       "definitions": [
         {
           "name": "validate",
-          "line": 21
+          "line": 24
         },
         {
           "name": "launch",
-          "line": 30
+          "line": 33
         },
         {
           "name": "cleanup_owned",
-          "line": 48
+          "line": 51
+        },
+        {
+          "name": "owned_chrome_profile",
+          "line": 63
         },
         {
           "name": "Pipe",
-          "line": 58
+          "line": 100
         },
         {
           "name": "wait_for_document",
-          "line": 97
+          "line": 139
         },
         {
           "name": "open_document",
-          "line": 107
+          "line": 149
         },
         {
           "name": "deliver_once",
-          "line": 118
+          "line": 163
         },
         {
           "name": "run",
-          "line": 131
+          "line": 176
+        },
+        {
+          "name": "remove",
+          "line": 68
         },
         {
           "name": "__init__",
-          "line": 59
+          "line": 101
         },
         {
           "name": "call",
-          "line": 64
+          "line": 106
         },
         {
           "name": "stop_owned",
-          "line": 168
+          "line": 213
         },
         {
           "name": "invoke",
-          "line": 172
+          "line": 217
         }
       ],
-      "call_site_count": 132,
+      "call_site_count": 149,
       "symbolic_callees": [
+        "OSError",
         "Path",
         "Path().resolve",
         "Path.home",
@@ -17697,6 +18511,7 @@
         "deliver_once",
         "directory.is_symlink",
         "directory.lstat",
+        "error.add_note",
         "executable.stat",
         "failure_boundary",
         "invoke",
@@ -17715,20 +18530,26 @@
         "os.read",
         "os.umask",
         "os.write",
+        "owned_chrome_profile",
         "pipe.call",
         "print",
         "process.kill",
         "process.poll",
         "process.terminate",
         "process.wait",
+        "profile.exists",
+        "profile.is_symlink",
+        "profile.lstat",
         "range",
         "re.fullmatch",
+        "remove",
         "result.get",
         "run",
         "select.select",
         "self.buffer.split",
         "self.on_event",
         "set",
+        "shutil.rmtree",
         "signal.signal",
         "stat.S_ISDIR",
         "stat.S_ISREG",
@@ -17738,7 +18559,7 @@
         "str",
         "subprocess.Popen",
         "sys.stdin.buffer.readline",
-        "tempfile.TemporaryDirectory",
+        "tempfile.mkdtemp",
         "time.monotonic",
         "time.sleep",
         "type",
@@ -17748,12 +18569,12 @@
         "value.get().get",
         "wait_for_document"
       ],
-      "call_sites_sha256": "05bcbd6cdf7bb37382ea6742d11d5f9cc6c9ff1b5ac86cba5b8da00b919ea809"
+      "call_sites_sha256": "73c883a25eee3c0accd5edbefb978f7c1e0a9cbeaf40a272583da21b7193ccaf"
     },
     "runtime/mcp_bridge/native_read.py": {
       "path": "runtime/mcp_bridge/native_read.py",
-      "git_blob": "f2b9556bbd6159bfae46352f579aa8345b509be8",
-      "sha256": "2343881455b37910c0b28b24bf0886c877e2c92f0c8aa6792bba0c35bf64e48e",
+      "git_blob": "b3fc099ed7aed38b58ade1872b02c4b970c702a4",
+      "sha256": "e29090c6e611232847085b7adbdc05df69a8381606358644097724b3cd3b9e88",
       "definitions": [
         {
           "name": "_require",
@@ -17804,72 +18625,84 @@
           "line": 324
         },
         {
+          "name": "_verified_tree",
+          "line": 388
+        },
+        {
+          "name": "_verified_text_blob",
+          "line": 408
+        },
+        {
           "name": "_repository_context",
-          "line": 369
+          "line": 422
+        },
+        {
+          "name": "authenticated_code_context",
+          "line": 500
         },
         {
           "name": "context_inventory",
-          "line": 442
+          "line": 545
         },
         {
           "name": "_rich_integer",
-          "line": 462
+          "line": 565
         },
         {
           "name": "_rich_text",
-          "line": 467
+          "line": 570
         },
         {
           "name": "_rich_text_projection",
-          "line": 480
+          "line": 583
         },
         {
           "name": "_validate_text_projection",
-          "line": 491
+          "line": 594
         },
         {
           "name": "_validate_text_provenance",
-          "line": 520
+          "line": 623
         },
         {
           "name": "_rich_repo",
-          "line": 536
+          "line": 639
         },
         {
           "name": "_rich_sha",
-          "line": 542
+          "line": 645
         },
         {
           "name": "_rich_ref",
-          "line": 547
+          "line": 650
         },
         {
           "name": "_rich_url",
-          "line": 557
+          "line": 660
         },
         {
           "name": "_rich_issue",
-          "line": 563
+          "line": 666
         },
         {
           "name": "_rich_optional_count",
-          "line": 589
+          "line": 692
         },
         {
           "name": "_rich_pull",
-          "line": 593
+          "line": 696
         },
         {
           "name": "_rich_action",
-          "line": 622
+          "line": 725
         },
         {
           "name": "_rich_repository_context",
-          "line": 643
+          "line": 746
         },
         {
           "name": "read",
-          "line": 720
+          "line": 823
         },
         {
           "name": "unique_object",
@@ -17885,15 +18718,27 @@
         },
         {
           "name": "get",
-          "line": 374
+          "line": 426
+        },
+        {
+          "name": "project",
+          "line": 513
         },
         {
           "name": "check",
-          "line": 725
+          "line": 828
         },
         {
           "name": "validate",
           "line": 113
+        },
+        {
+          "name": "lookup",
+          "line": 452
+        },
+        {
+          "name": "read_json",
+          "line": 514
         }
       ],
       "symbolic_callees": [
@@ -17901,6 +18746,8 @@
         "<dynamic>.join",
         "CONTEXT_REPOSITORIES.get",
         "CONTEXT_REPOSITORIES.values",
+        "CancellationToken",
+        "GitHubAppReadProvider",
         "Path",
         "Path().absolute",
         "Path().lstat",
@@ -17930,6 +18777,8 @@
         "_validate_rich_context_data",
         "_validate_text_projection",
         "_validate_text_provenance",
+        "_verified_text_blob",
+        "_verified_tree",
         "all",
         "any",
         "authority_check",
@@ -17941,8 +18790,11 @@
         "bytearray",
         "bytes",
         "bytes.fromhex",
+        "canonical",
+        "canonical().decode",
         "check",
         "check_depth",
+        "check_paths",
         "child.kill",
         "child.poll",
         "child.stdout.close",
@@ -17952,6 +18804,7 @@
         "config.exists",
         "config.is_symlink",
         "config.lstat",
+        "contains_credential",
         "contains_sensitive_material",
         "data.extend",
         "data.get",
@@ -17959,8 +18812,11 @@
         "directory.resolve",
         "directory.stat",
         "encoded.append",
+        "entries.get",
+        "entries.items",
         "entry.get",
         "excerpt.encode",
+        "fields.add",
         "file[data].encode",
         "final.get",
         "final[data].get",
@@ -17996,15 +18852,18 @@
         "os.open",
         "os.read",
         "output.decode",
+        "owner_github_app_root",
         "path.encode",
         "preferences.get",
         "project",
+        "provider.read_repository",
         "pwd.getpwuid",
         "quote",
         "raw.decode",
         "raw[data].decode",
         "re.escape",
         "re.fullmatch",
+        "read_json",
         "redacted.encode",
         "redacted.encode()[data].decode",
         "ref.get",
@@ -18016,6 +18875,8 @@
         "row[data].upper",
         "rows.get",
         "seen.add",
+        "selected_entry",
+        "selection_rows",
         "selector.close",
         "selector.register",
         "selector.select",
@@ -18025,11 +18886,14 @@
         "sorted",
         "stat.S_ISREG",
         "str",
+        "strict_json",
         "subprocess.Popen",
         "time.monotonic",
         "tools.append",
+        "transport",
         "tree.get",
         "tree_ref.get",
+        "tuple",
         "type",
         "user.get",
         "validate",
@@ -18044,160 +18908,168 @@
         "yaml.scan",
         "zip"
       ],
-      "call_site_count": 631,
-      "call_sites_sha256": "34105a30cf01c76e53608d8b7e9de9e3d44fb73010b5412a1de788b43bf25c58"
+      "call_site_count": 684,
+      "call_sites_sha256": "9fec0682b61da04d9c4dfb5f59e9920b153387922842201950db0265a63cd70d"
     },
     "runtime/mission/target_projection.py": {
       "path": "runtime/mission/target_projection.py",
-      "git_blob": "3cc2ff795798c39716effc08c8c16b3579376a39",
-      "sha256": "98821a7ba52e70b024e4b9077e7e02e7da85f99c52d2b1693df762f117d3f961",
+      "git_blob": "d9b4439268e3f7bfb5db14acf8c34f2be6fa5fe5",
+      "sha256": "f17f88eaa4a324ed299c1a4019337d2566abb10dfbeac745b18ef844404e3665",
       "definitions": [
         {
           "name": "_json",
-          "line": 67
+          "line": 68
         },
         {
           "name": "_digest",
-          "line": 71
+          "line": 72
         },
         {
           "name": "CoreTargetProjection",
-          "line": 77
+          "line": 78
         },
         {
           "name": "__init__",
-          "line": 80
+          "line": 81
         },
         {
           "name": "history_key",
-          "line": 93
+          "line": 94
         },
         {
           "name": "_revision",
-          "line": 97
+          "line": 98
         },
         {
           "name": "_context",
-          "line": 100
+          "line": 101
         },
         {
           "name": "prepare_existing_adoption",
-          "line": 114
+          "line": 118
+        },
+        {
+          "name": "_prepare_adoption_in_transaction",
+          "line": 138
         },
         {
           "name": "_adoption_gate",
-          "line": 144
+          "line": 150
         },
         {
           "name": "_target_rows",
-          "line": 156
+          "line": 162
         },
         {
           "name": "_require_no_named_adoption",
-          "line": 163
+          "line": 169
         },
         {
           "name": "_require_no_adoption_warrants",
-          "line": 173
+          "line": 179
         },
         {
           "name": "_registration",
-          "line": 187
+          "line": 193
         },
         {
           "name": "_require_adoption_warrant",
-          "line": 208
+          "line": 214
         },
         {
           "name": "_adoption_commitment",
-          "line": 225
+          "line": 231
         },
         {
           "name": "adopt_existing_in_transaction",
-          "line": 229
+          "line": 235
         },
         {
           "name": "_check_registered_genesis",
-          "line": 269
+          "line": 275
         },
         {
           "name": "encode_existing_baseline",
-          "line": 297
+          "line": 303
         },
         {
           "name": "_require_warrant_binding",
-          "line": 309
-        },
-        {
-          "name": "_liability_entry",
           "line": 315
         },
         {
+          "name": "_liability_entry",
+          "line": 321
+        },
+        {
           "name": "_check_no_release_certificate",
-          "line": 325
+          "line": 331
         },
         {
           "name": "_observation",
-          "line": 350
-        },
-        {
-          "name": "_write_observation",
           "line": 356
         },
         {
+          "name": "_write_observation",
+          "line": 362
+        },
+        {
           "name": "_write_operation_binding",
-          "line": 374
+          "line": 380
         },
         {
           "name": "_require_rearm_input",
-          "line": 397
+          "line": 403
         },
         {
           "name": "_details",
-          "line": 434
+          "line": 440
         },
         {
           "name": "_checked_details",
-          "line": 441
+          "line": 447
         },
         {
           "name": "load",
-          "line": 590
+          "line": 599
         },
         {
           "name": "_save_head",
-          "line": 594
+          "line": 603
         },
         {
           "name": "_flight",
-          "line": 598
+          "line": 607
         },
         {
           "name": "start_in_transaction",
-          "line": 606
+          "line": 615
         },
         {
           "name": "before_release_in_transaction",
-          "line": 627
+          "line": 636
         },
         {
           "name": "record_ack_in_transaction",
-          "line": 646
+          "line": 655
         },
         {
           "name": "apply_resolution_in_transaction",
-          "line": 659
+          "line": 668
+        },
+        {
+          "name": "_require_sandbox_ack",
+          "line": 724
         },
         {
           "name": "check_history_in_transaction",
-          "line": 711
+          "line": 731
         },
         {
           "name": "prepare",
-          "line": 130
+          "line": 133
         }
       ],
-      "call_site_count": 409,
+      "call_site_count": 419,
       "symbolic_callees": [
         "EffectWarrant.from_dict",
         "ExistingTargetAdoption",
@@ -18247,9 +19119,7 @@
         "observed.require_ack",
         "observed.to_dict",
         "opaque_id",
-        "projection._adoption_gate",
-        "projection._context",
-        "projection._require_no_named_adoption",
+        "projection._prepare_adoption_in_transaction",
         "projection.runner.run",
         "releases.add",
         "request.digest",
@@ -18273,7 +19143,9 @@
         "self._registration",
         "self._require_adoption_warrant",
         "self._require_no_adoption_warrants",
+        "self._require_no_named_adoption",
         "self._require_rearm_input",
+        "self._require_sandbox_ack",
         "self._require_warrant_binding",
         "self._revision",
         "self._save_head",
@@ -18304,6 +19176,7 @@
         "state[data].items",
         "state[data].values",
         "tuple",
+        "tx._guardian_managed_attempt",
         "tx.get",
         "tx.insert",
         "tx.replace",
@@ -18319,7 +19192,7 @@
         "warrant.to_dict",
         "witness.payload.get"
       ],
-      "call_sites_sha256": "08ec7027af4e771b0ba76d32f0274c026046a072ab7f4d71b5cf0825b6c3e6a7"
+      "call_sites_sha256": "d69123948981090d10653131b974f8fa5e53463ce32ec06a196088e1277be137"
     },
     "runtime/mission/target_settlement.py": {
       "path": "runtime/mission/target_settlement.py",
@@ -19596,386 +20469,415 @@
     },
     "runtime/meta_hackathon/native_authority.py": {
       "path": "runtime/meta_hackathon/native_authority.py",
-      "git_blob": "112810d7c217fe982059f03027c2b9e5ab98b16d",
-      "sha256": "afa60770b1aa1b5491d67648d03b53e7ded567f941636abdc98095e9d270b517",
+      "git_blob": "88cfaaa4694c427731445b01cc7c2037ca093110",
+      "sha256": "04b9d342f4813fe67b62475d7761ef9a7d01ddc46a982f1a628c0a69f186a15c",
       "definitions": [
         {
+          "name": "NativeCaptureDenied",
+          "line": 74
+        },
+        {
           "name": "deny",
-          "line": 71
+          "line": 82
         },
         {
           "name": "_private_bytes",
-          "line": 76
+          "line": 89
         },
         {
           "name": "_path",
-          "line": 109
+          "line": 122
         },
         {
           "name": "_host_bytes",
-          "line": 117
+          "line": 130
         },
         {
           "name": "_directory_identity",
-          "line": 123
+          "line": 136
         },
         {
           "name": "NativePortableBindingConfig",
-          "line": 138
+          "line": 151
         },
         {
           "name": "NativeHostCompositionConfig",
-          "line": 172
+          "line": 185
         },
         {
           "name": "NativeAccessUse",
-          "line": 325
+          "line": 354
         },
         {
           "name": "CapacityStage",
-          "line": 333
+          "line": 362
         },
         {
           "name": "NativePhase",
-          "line": 339
+          "line": 368
         },
         {
           "name": "_Original",
-          "line": 349
+          "line": 378
         },
         {
           "name": "NativeAuthorityCapture",
-          "line": 371
+          "line": 400
         },
         {
           "name": "NativeCapacityFence",
-          "line": 405
+          "line": 440
         },
         {
           "name": "NativeQuiescenceCapture",
-          "line": 419
+          "line": 454
         },
         {
           "name": "NativeCapacityHostCapture",
-          "line": 423
+          "line": 458
         },
         {
           "name": "_original",
-          "line": 449
+          "line": 484
         },
         {
           "name": "NativeCapacityCoreView",
-          "line": 460
+          "line": 495
         },
         {
           "name": "NativeOwnedWorkHandle",
-          "line": 559
+          "line": 605
         },
         {
           "name": "NativeLifecycle",
-          "line": 579
+          "line": 625
         },
         {
           "name": "NativeCoreAccess",
-          "line": 969
+          "line": 1049
         },
         {
           "name": "NativeAuthorityFoundation",
-          "line": 1134
+          "line": 1231
         },
         {
           "name": "_Pending",
-          "line": 1233
+          "line": 1337
         },
         {
           "name": "NativeCapacityOwnerController",
-          "line": 1240
+          "line": 1344
+        },
+        {
+          "name": "__init__",
+          "line": 77
         },
         {
           "name": "from_dict",
-          "line": 149
+          "line": 162
         },
         {
           "name": "from_dict",
-          "line": 183
+          "line": 196
         },
         {
           "name": "load",
-          "line": 273
+          "line": 292
         },
         {
           "name": "to_dict",
-          "line": 280
+          "line": 299
         },
         {
           "name": "digest",
-          "line": 284
+          "line": 303
         },
         {
           "name": "coding_model_ids",
-          "line": 287
+          "line": 306
         },
         {
           "name": "selected_coding",
-          "line": 302
+          "line": 321
+        },
+        {
+          "name": "openrouter_coding",
+          "line": 325
         },
         {
           "name": "observe",
-          "line": 305
+          "line": 328
         },
         {
           "name": "__new__",
-          "line": 352
+          "line": 381
         },
         {
           "name": "__setattr__",
-          "line": 355
+          "line": 384
         },
         {
           "name": "__copy__",
-          "line": 358
+          "line": 387
         },
         {
           "name": "__deepcopy__",
-          "line": 361
+          "line": 390
         },
         {
           "name": "__reduce_ex__",
-          "line": 364
+          "line": 393
         },
         {
           "name": "close",
-          "line": 367
+          "line": 396
+        },
+        {
+          "name": "__enter__",
+          "line": 430
+        },
+        {
+          "name": "__exit__",
+          "line": 433
         },
         {
           "name": "close",
-          "line": 401
+          "line": 436
         },
         {
           "name": "require_live",
-          "line": 439
+          "line": 474
         },
         {
           "name": "close",
-          "line": 442
+          "line": 477
         },
         {
           "name": "to_dict",
-          "line": 463
+          "line": 498
         },
         {
           "name": "digest",
-          "line": 467
+          "line": 502
         },
         {
           "name": "read_in_transaction",
-          "line": 471
+          "line": 506
         },
         {
           "name": "require_idle",
-          "line": 552
-        },
-        {
-          "name": "__init__",
-          "line": 580
-        },
-        {
-          "name": "phase",
-          "line": 595
-        },
-        {
-          "name": "_snapshot",
           "line": 598
         },
         {
+          "name": "__init__",
+          "line": 626
+        },
+        {
+          "name": "phase",
+          "line": 641
+        },
+        {
+          "name": "_snapshot",
+          "line": 644
+        },
+        {
           "name": "_expected_roles",
-          "line": 601
-        },
-        {
-          "name": "bind_producers",
-          "line": 612
-        },
-        {
-          "name": "_coverage",
-          "line": 624
-        },
-        {
-          "name": "operator_call",
           "line": 647
         },
         {
+          "name": "bind_producers",
+          "line": 659
+        },
+        {
+          "name": "_coverage",
+          "line": 671
+        },
+        {
+          "name": "operator_call",
+          "line": 694
+        },
+        {
           "name": "require_ingress",
-          "line": 660
+          "line": 707
         },
         {
           "name": "require_execution",
-          "line": 697
+          "line": 759
         },
         {
           "name": "begin_work",
-          "line": 701
+          "line": 763
         },
         {
           "name": "before_start",
-          "line": 712
+          "line": 774
         },
         {
           "name": "quarantine",
-          "line": 719
+          "line": 781
         },
         {
           "name": "begin_synchronous",
-          "line": 727
+          "line": 789
+        },
+        {
+          "name": "openrouter_work",
+          "line": 823
         },
         {
           "name": "complete_synchronous",
-          "line": 760
+          "line": 840
         },
         {
           "name": "retire_work",
-          "line": 785
+          "line": 865
         },
         {
           "name": "_admission_boundary",
-          "line": 818
+          "line": 898
         },
         {
           "name": "invalidate_admission",
-          "line": 829
+          "line": 909
         },
         {
           "name": "_invalidate_admission_locked",
-          "line": 834
+          "line": 914
         },
         {
           "name": "_cancel_coding_locked",
-          "line": 845
+          "line": 925
         },
         {
           "name": "stop_selected_console_work",
-          "line": 850
+          "line": 930
         },
         {
           "name": "begin_capacity_review",
-          "line": 855
+          "line": 935
         },
         {
           "name": "require_fence",
-          "line": 877
+          "line": 957
         },
         {
           "name": "capture_quiescence",
-          "line": 889
+          "line": 969
         },
         {
           "name": "abort",
-          "line": 912
+          "line": 992
         },
         {
           "name": "complete_capacity_application",
-          "line": 923
+          "line": 1003
         },
         {
           "name": "drain",
-          "line": 937
+          "line": 1017
         },
         {
           "name": "__init__",
-          "line": 970
+          "line": 1050
         },
         {
           "name": "_settlement_phase",
-          "line": 974
+          "line": 1054
         },
         {
           "name": "_register",
-          "line": 980
+          "line": 1060
         },
         {
           "name": "_require_original",
-          "line": 985
+          "line": 1065
         },
         {
           "name": "_close",
-          "line": 996
+          "line": 1076
         },
         {
           "name": "native_row",
-          "line": 1004
+          "line": 1084
         },
         {
           "name": "capture",
-          "line": 1018
+          "line": 1098
         },
         {
           "name": "require_capture",
-          "line": 1082
+          "line": 1173
         },
         {
           "name": "bind_owner",
-          "line": 1136
+          "line": 1233
         },
         {
           "name": "finish_owner",
-          "line": 1171
+          "line": 1273
         },
         {
           "name": "require_bindings",
-          "line": 1178
+          "line": 1280
         },
         {
           "name": "__init__",
-          "line": 1241
+          "line": 1345
         },
         {
           "name": "capture_host",
-          "line": 1245
+          "line": 1349
         },
         {
           "name": "require_host",
-          "line": 1278
+          "line": 1382
         },
         {
           "name": "require_core_view",
-          "line": 1309
+          "line": 1413
         },
         {
           "name": "_readback",
-          "line": 1313
+          "line": 1417
         },
         {
           "name": "_call",
-          "line": 1326
+          "line": 1430
         },
         {
           "name": "dispatch",
-          "line": 1336
+          "line": 1441
+        },
+        {
+          "name": "_sandbox_target",
+          "line": 1543
         },
         {
           "name": "_initialize",
-          "line": 1433
+          "line": 1593
         },
         {
           "name": "identity",
-          "line": 96
+          "line": 109
         },
         {
           "name": "read",
-          "line": 895
+          "line": 975
         },
         {
           "name": "read",
-          "line": 1317
+          "line": 1421
         },
         {
           "name": "approve",
-          "line": 1401
+          "line": 1511
         }
       ],
       "symbolic_callees": [
         "<dynamic>.items",
         "<dynamic>.total_seconds",
         "AdmissionError",
+        "AuthorityScope",
         "CAPACITY_FIELDS.get",
         "CodingBackendRegistry",
         "CoreCodingTasks._native_git_reconciliation_parent",
@@ -19984,21 +20886,26 @@
         "CoreIntentJournal",
         "CoreLiabilityLedger",
         "CoreTargetProjection",
+        "Decimal",
+        "DecisionDependencyRoot",
+        "EffectWarrant",
         "EffectWarrant.from_dict",
         "GitSourceSnapshot",
         "GovernorPolicy",
         "Limits",
+        "Money",
         "NativeCapacityCoreView.read_in_transaction",
         "NativeCapacityOwnerController",
+        "NativeCaptureDenied",
         "NativeCoreAccess",
         "NativeLifecycle",
+        "NativeLineageQualification",
         "NativeOwnedWorkHandle",
         "NativePortableBindingConfig.from_dict",
         "OwnerScope",
         "Path",
         "Path().absolute",
-        "PythonFunctionCase",
-        "PythonRepositoryRecipe",
+        "PythonRepositoryRecipe.from_manifest",
         "ResourceQuery.model_validate",
         "SelectedCodingProfileV2.from_dict",
         "SourceIdentity",
@@ -20017,6 +20924,7 @@
         "agent_operations.retained_in_transaction",
         "all",
         "any",
+        "approval_digest",
         "authorities.append",
         "authority.close",
         "base64.b64decode",
@@ -20026,7 +20934,6 @@
         "canonical_json_bytes",
         "canonical_sha256",
         "captured[data].to_dict",
-        "cases.append",
         "cls",
         "cls.from_dict",
         "codec.capacity_warrant",
@@ -20055,17 +20962,22 @@
         "f.governor._capacity_readback",
         "f.governor.apply_execution_capacity",
         "f.governor.execution_capacity_review",
+        "f.governor.inspect",
         "f.governor.start_epoch",
+        "f.ledger.approve",
         "f.ledger.approve_in_transaction",
+        "f.ledger.clock",
         "f.lifecycle.abort",
         "f.lifecycle.begin_capacity_review",
         "f.lifecycle.complete_capacity_application",
         "f.lifecycle.require_fence",
+        "f.owner.sandbox_route.sandbox_target_snapshot",
         "f.require_bindings",
         "f.runner.run",
         "f.spec.observe",
         "fence.close",
         "fields.items",
+        "fields.remove",
         "files.append",
         "flights.append",
         "foundation.access.native_row",
@@ -20144,14 +21056,24 @@
         "projection.load",
         "query.model_dump",
         "quiescence.close",
+        "r.get",
         "readback.to_dict",
         "receipt.to_dict",
         "recipe.manifest_bytes",
+        "replace",
+        "request.binding.evidence",
+        "request.evidence",
         "request.get",
+        "request.operation",
         "require_native_graph",
         "review.to_dict",
         "roles.update",
         "root.is_relative_to",
+        "roots.items",
+        "roots.values",
+        "route.adopt_sandbox_target",
+        "route.prepare_sandbox_target",
+        "route.require_guardian_sandbox",
         "row.payload.get",
         "row.verify",
         "row[data].encode",
@@ -20174,10 +21096,14 @@
         "self._readback",
         "self._require_original",
         "self._roles.get",
+        "self._sandbox_target",
         "self._settlement_phase",
         "self.abort",
+        "self.begin_synchronous",
         "self.capture_host",
+        "self.close",
         "self.coding_backend_registry._host_sources",
+        "self.complete_synchronous",
         "self.controller.require_host",
         "self.foundation.access._require_original",
         "self.foundation.access.require_capture",
@@ -20207,13 +21133,13 @@
         "source_root.is_relative_to",
         "spec.observe",
         "spec.to_dict",
-        "stages.append",
         "stat.S_IMODE",
         "stat.S_ISREG",
         "state[data].items",
         "state[data].values",
         "str",
         "super",
+        "super().__init__",
         "super().close",
         "target_rows.append",
         "threading.Event",
@@ -20233,11 +21159,12 @@
         "value[data].startswith",
         "value[data].values",
         "view.require_idle",
+        "warrant.to_dict",
         "warrants.get",
         "worker.is_alive"
       ],
-      "call_site_count": 825,
-      "call_sites_sha256": "e3d5a65bbd9b70347d3a121db3ee0755cce97c18997e9c3577563322d1efa068"
+      "call_site_count": 896,
+      "call_sites_sha256": "f3c4a06671bfe6af736f697369cea4c4caf056e3dbe1bf83174d7bddbe5db649"
     },
     "runtime/mission/execution_capacity.py": {
       "path": "runtime/mission/execution_capacity.py",
@@ -20439,8 +21366,8 @@
     },
     "runtime/providers/coding_contracts.py": {
       "path": "runtime/providers/coding_contracts.py",
-      "git_blob": "f639dc1520def0de50aeb839f1112f250b119d78",
-      "sha256": "00797656355330b324b4bf7f7515b104cfb8cdc0572bcd1f51558c9addef8d6a",
+      "git_blob": "e6c56d7823222ae249521b1ba570111b25009032",
+      "sha256": "a871ef86aa9c6cf66f7c5133d6576a58b555a01c09741939ce4ef588465ce323",
       "definitions": [
         {
           "name": "CodingContractError",
@@ -20476,55 +21403,55 @@
         },
         {
           "name": "_validate",
-          "line": 115
+          "line": 117
         },
         {
           "name": "_pairs",
-          "line": 175
+          "line": 177
         },
         {
           "name": "_number_denied",
-          "line": 183
+          "line": 185
         },
         {
           "name": "SelectedCodingProfileV2",
-          "line": 188
+          "line": 190
         },
         {
           "name": "_choice_snapshot",
-          "line": 245
+          "line": 247
         },
         {
           "name": "_policy_snapshot",
-          "line": 264
+          "line": 266
         },
         {
           "name": "_coding_snapshot",
-          "line": 283
+          "line": 285
         },
         {
           "name": "_coding_json",
-          "line": 295
+          "line": 297
         },
         {
           "name": "CodingBackendChoiceV1",
-          "line": 305
+          "line": 307
         },
         {
           "name": "CodingRunPolicyV1",
-          "line": 333
+          "line": 335
         },
         {
           "name": "_binding_snapshot",
-          "line": 360
+          "line": 362
         },
         {
           "name": "CodingBackendBindingV1",
-          "line": 382
+          "line": 384
         },
         {
           "name": "CodingBackendRegistry",
-          "line": 410
+          "line": 412
         },
         {
           "name": "__init__",
@@ -20532,95 +21459,95 @@
         },
         {
           "name": "__init__",
-          "line": 194
+          "line": 196
         },
         {
           "name": "from_dict",
-          "line": 208
+          "line": 210
         },
         {
           "name": "from_json",
-          "line": 212
+          "line": 214
         },
         {
           "name": "to_dict",
-          "line": 221
+          "line": 223
         },
         {
           "name": "selection_digest",
-          "line": 226
+          "line": 228
         },
         {
           "name": "__init__",
-          "line": 311
+          "line": 313
         },
         {
           "name": "from_dict",
-          "line": 317
+          "line": 319
         },
         {
           "name": "from_json",
-          "line": 321
+          "line": 323
         },
         {
           "name": "to_dict",
-          "line": 324
+          "line": 326
         },
         {
           "name": "digest",
-          "line": 328
+          "line": 330
         },
         {
           "name": "__init__",
-          "line": 339
+          "line": 341
         },
         {
           "name": "from_dict",
-          "line": 345
+          "line": 347
         },
         {
           "name": "from_json",
-          "line": 349
+          "line": 351
         },
         {
           "name": "to_dict",
-          "line": 352
+          "line": 354
         },
         {
           "name": "digest",
-          "line": 356
+          "line": 358
         },
         {
           "name": "__init__",
-          "line": 388
+          "line": 390
         },
         {
           "name": "from_dict",
-          "line": 394
+          "line": 396
         },
         {
           "name": "from_json",
-          "line": 398
+          "line": 400
         },
         {
           "name": "to_dict",
-          "line": 401
+          "line": 403
         },
         {
           "name": "digest",
-          "line": 405
+          "line": 407
         },
         {
           "name": "__init__",
-          "line": 415
+          "line": 417
         },
         {
           "name": "_host_sources",
-          "line": 429
+          "line": 431
         },
         {
           "name": "resolve",
-          "line": 433
+          "line": 435
         }
       ],
       "symbolic_callees": [
@@ -20634,6 +21561,8 @@
         "SelectedCodingProfileV2.from_json",
         "_LIMITS.items",
         "_LIMITS.keys",
+        "_SLUG_PART.fullmatch",
+        "_UTC.fullmatch",
         "_coding_json",
         "_coding_snapshot",
         "_fields",
@@ -20644,6 +21573,7 @@
         "_snapshot",
         "_utc",
         "_validate",
+        "all",
         "canonical_json_bytes",
         "canonical_sha256",
         "captured.to_dict",
@@ -20676,81 +21606,100 @@
         "value.keys",
         "value.split"
       ],
-      "call_site_count": 221,
-      "call_sites_sha256": "b2344d1e29648c6eefd6304d93e9574dcaff7e97a25ee84c7efc45576612bfd0"
+      "call_site_count": 229,
+      "call_sites_sha256": "6dd2d1b63f05e8cd63bdeadf1b887b8a464b155ab83bd7f6720361b59aa8b313"
     },
     "runtime/meta_hackathon/native_tools.py": {
       "path": "runtime/meta_hackathon/native_tools.py",
-      "git_blob": "65c8c7952fbb148ba7cf4ecd65a5e2a42e10156d",
-      "sha256": "759436f37899639cc0f3d0fb4e098cb831b5f5ce3ad81451126fb19c4197c89f",
+      "git_blob": "9a681ce2b8b89db4b291166fb0eefda28d6f0b1e",
+      "sha256": "1ce0e4f7af5b16458b3472d30c645e6713c16bc2ea0fb9a17c4a7eebdce2f953",
       "definitions": [
         {
           "name": "_verified_read_result",
-          "line": 17
+          "line": 18
+        },
+        {
+          "name": "_managed_code_context",
+          "line": 59
+        },
+        {
+          "name": "_selected_source",
+          "line": 64
+        },
+        {
+          "name": "_check_selected_read",
+          "line": 73
         },
         {
           "name": "chat_read_context",
-          "line": 52
+          "line": 81
         },
         {
           "name": "registry",
-          "line": 80
+          "line": 129
         },
         {
           "name": "_read_lock",
-          "line": 148
+          "line": 209
         },
         {
           "name": "dispatch",
-          "line": 155
+          "line": 216
         },
         {
           "name": "_record_timeout",
-          "line": 218
+          "line": 287
         },
         {
           "name": "_perform_read",
-          "line": 234
+          "line": 304
         },
         {
           "name": "proposal",
-          "line": 285
+          "line": 363
         },
         {
           "name": "observations",
-          "line": 89
+          "line": 138
         },
         {
           "name": "failed",
-          "line": 220
+          "line": 289
         },
         {
           "name": "reserve",
-          "line": 237
+          "line": 307
         },
         {
           "name": "complete",
-          "line": 272
+          "line": 350
         },
         {
           "name": "save",
-          "line": 339
+          "line": 426
         }
       ],
       "symbolic_callees": [
+        "_check_selected_read",
+        "_managed_code_context",
         "_perform_read",
         "_read_lock",
         "_record_timeout",
+        "_selected_source",
         "_verified_read_result",
         "all",
         "any",
+        "app.get",
         "authorization",
         "binding.get",
         "build_native_cpl_preview",
         "chat.update",
         "chat_dispatch",
+        "chat_read_context",
+        "check",
         "data.get",
         "data.get().get",
+        "enrollment.check_spec",
         "expected.items",
         "fields.add",
         "getattr",
@@ -20760,6 +21709,7 @@
         "host.core.local_operator",
         "host.core.require",
         "host.identity.sign",
+        "host.managed_python.check_spec",
         "host.missions.chat_request",
         "host.mobile._get",
         "host.mobile._record",
@@ -20781,6 +21731,7 @@
         "native_read.CONTEXT_REPOSITORIES.get",
         "native_read._remaining",
         "native_read._require",
+        "native_read.authenticated_code_context",
         "native_read.context_inventory",
         "native_read.read",
         "native_read.validate_context_data",
@@ -20801,7 +21752,9 @@
         "reads.append",
         "receipt.get",
         "registry",
+        "result[data].get",
         "row.payload.get",
+        "selection_rows",
         "set",
         "state[data].values",
         "sum",
@@ -20813,14 +21766,15 @@
         "value.get",
         "view",
         "wire.HEX32.fullmatch",
+        "wire.HEX64.fullmatch",
         "wire.MobileError",
         "wire.canonical",
         "wire.digest",
         "wire.strict_json",
         "wire.verify"
       ],
-      "call_site_count": 210,
-      "call_sites_sha256": "07002e847b9487356e44fc00b7ccda6d97f65fe2255c39f8a67cd826040c743e"
+      "call_site_count": 265,
+      "call_sites_sha256": "01de414aee2f469112b8da512e0f6f3997f521f9684c302841db7566c4e3f518"
     }
   },
   "dispositions": {
@@ -20831,6 +21785,6 @@
     "DUPLICATE_VERIFIED": 16,
     "EXCLUDED_UNSAFE": 2
   },
-  "current_target_binding_note": "NZ13 explicit local REARM current blob/AST identities only: closed policy5 uses the same Core write port, durable executor ACK and independent full readback. Focused 98-case Core/SQLite/guard/ACK controls passed sequentially on Python3.12 and3.11 on working map fabb74f9dd88c81610bb769abad533798aaca5b8d249708bf487377ac61bc979. These current identities do not qualify product physical INIT, policy5 STARTED no-release, source-hidden installed artifacts, Native, model/provider inference or full69 parity. Historical69 assessments/source/MIT remain unchanged; final exact-SHA qualification and owner publication gates are separate. G08 Task2 refreshes only runtime_adapter current blob/AST identity after extending the existing source fence with the recomputed finite F11 physical/Core closure. File equality, focused tests and this metadata do not activate Native/Portable factories or qualify full/product/installed/model gates; historical69 assessments, original source SHA and MIT attribution remain unchanged. Native coding admission Task1 refreshes only the two existing Native modules current blob/AST identities: explicit closed host configV2 retains a same-composition registry and derives model eligibility at the original Core constructor. V1 and the chat/host exclusion remain; eligibility supplies no selection, approval, spending, model call or LIVE certification. Shared S2, S3-S5, physical Native and final Master qualification remain separate. All69 historical source/blob/MIT assessments and source_modules are unchanged. Integrated B704 and bounded mobile denial correction: updated exact target blobs and static call sites. Behavioral scope retains each recorded evidence boundary. Core redaction imports use the shared dependency-free policy. Target blobs and static call sites are current for that import-only change. Final repair_validation import ordering within the same module dependencies. E18 updates the exact CodingTasks and Native authority target identities for the staged START and CONTROL fixes. E18 corrective qualification defers Native host configuration import until explicit Native use.",
+  "current_target_binding_note": "NZ13 explicit local REARM current blob/AST identities only: closed policy5 uses the same Core write port, durable executor ACK and independent full readback. Focused 98-case Core/SQLite/guard/ACK controls passed sequentially on Python3.12 and3.11 on working map fabb74f9dd88c81610bb769abad533798aaca5b8d249708bf487377ac61bc979. These current identities do not qualify product physical INIT, policy5 STARTED no-release, source-hidden installed artifacts, Native, model/provider inference or full69 parity. Historical69 assessments/source/MIT remain unchanged; final exact-SHA qualification and owner publication gates are separate. G08 Task2 refreshes only runtime_adapter current blob/AST identity after extending the existing source fence with the recomputed finite F11 physical/Core closure. File equality, focused tests and this metadata do not activate Native/Portable factories or qualify full/product/installed/model gates; historical69 assessments, original source SHA and MIT attribution remain unchanged. Native coding admission Task1 refreshes only the two existing Native modules current blob/AST identities: explicit closed host configV2 retains a same-composition registry and derives model eligibility at the original Core constructor. V1 and the chat/host exclusion remain; eligibility supplies no selection, approval, spending, model call or LIVE certification. Shared S2, S3-S5, physical Native and final Master qualification remain separate. All69 historical source/blob/MIT assessments and source_modules are unchanged. Integrated B704 and bounded mobile denial correction: updated exact target blobs and static call sites. Behavioral scope retains each recorded evidence boundary. Core redaction imports use the shared dependency-free policy. Target blobs and static call sites are current for that import-only change. Final repair_validation import ordering within the same module dependencies. E18 updates the exact CodingTasks and Native authority target identities for the staged START and CONTROL fixes. E18 corrective qualification defers Native host configuration import until explicit Native use. LIVE-32 reconciles target identities against integration base a7c54b326299dfb407fe46fd3253edbeb1b749a7 and the final coding-contract validation change. The historical source identities and dispositions retain their original scope. See NZ12_TARGET_BINDINGS_LIVE32.md for reviewed target anchors and boundaries. LIVE-33 updates runtime_adapter for the expanded finite source closure and ProviderManager for the strict legacy generation check before request access. The historical mapping and its disposition remain unchanged. See LIVE33_MODEL_BOUNDARY.md.",
   "nz12_binding_before_nz13_sha256": "cfca6195089170934076cd15ac80a5b26786e947338b089dd75926d545b971b2"
 }

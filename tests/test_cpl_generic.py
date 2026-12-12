@@ -66,6 +66,7 @@ class GenericCPLTests(unittest.TestCase):
         else:
             content = 'Mock working draft; not a final answer.'
         value = decode_response(json.dumps({'id':f'local-mock-{len(self.requests)}', 'model':request.requested_model,
+            'usage': {'prompt_tokens': 2, 'completion_tokens': 1, 'total_tokens': 3},
             'choices':[{'message':{'content':content},'finish_reason':'stop'}]}).encode(), request)
         self.before_result(len(self.requests))
         return self.transform(value)
@@ -166,18 +167,31 @@ class GenericCPLTests(unittest.TestCase):
                 self.plan(**changes)
         self.assertEqual(self.requests, [])
 
-    def test_missing_wrong_connection_model_and_scope_fail_closed(self):
-        for changes in [{'provider_connection_id':''},{'provider_connection_id':'foreign'},
-                        {'reported_model':''},{'reported_model':'qa/wrong'},
-                        {'transport_scope':'TEST'},{'identity_status':'UNKNOWN'}]:
-            with self.subTest(changes=changes):
-                self.requests.clear()
-                self.transform = lambda result, changes=changes: replace(result, **changes)
-                final = self.finish(self.plan())
-                self.assertEqual(final['execution_status'], 'FAILED')
-                self.assertEqual(final['error'], 'MODEL_IDENTITY_MISMATCH')
-                self.assertIsNone(final['final_answer'])
-                self.assertEqual(len(self.requests), 1)
+    def assert_identity_rejected(self, **changes):
+        self.transform = lambda result: replace(result, **changes)
+        final = self.finish(self.plan())
+        self.assertEqual(final['execution_status'], 'FAILED')
+        self.assertEqual(final['error'], 'MODEL_IDENTITY_MISMATCH')
+        self.assertIsNone(final['final_answer'])
+        self.assertEqual(len(self.requests), 1)
+
+    def test_missing_connection_fails_closed(self):
+        self.assert_identity_rejected(provider_connection_id='')
+
+    def test_wrong_connection_fails_closed(self):
+        self.assert_identity_rejected(provider_connection_id='foreign')
+
+    def test_missing_model_fails_closed(self):
+        self.assert_identity_rejected(reported_model='')
+
+    def test_wrong_model_fails_closed(self):
+        self.assert_identity_rejected(reported_model='qa/wrong')
+
+    def test_wrong_scope_fails_closed(self):
+        self.assert_identity_rejected(transport_scope='TEST')
+
+    def test_unknown_identity_fails_closed(self):
+        self.assert_identity_rejected(identity_status='UNKNOWN')
 
     def test_unexpected_critic_json_field_prevents_revision(self):
         def transform(result):

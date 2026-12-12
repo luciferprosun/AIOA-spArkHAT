@@ -1,0 +1,62 @@
+# Review-only Linux profile. Load and qualify under a separate owner grant.
+# Path and peer rules must be verified against the actual kernel and distro.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile aioa-direct-chat-supervisor {
+  include <abstractions/base>
+
+  /usr/bin/env rix,
+  /usr/bin/python3.12 mrix,
+  /usr/lib/python3.12/ r,
+  /usr/lib/python3.12/** mr,
+  /usr/lib/x86_64-linux-gnu/** mr,
+  /opt/aioa-direct-chat/image/ r,
+  /opt/aioa-direct-chat/image/** r,
+  /etc/aioa-direct-chat/ r,
+  /etc/aioa-direct-chat/** r,
+  /etc/passwd r,
+  /etc/ssl/certs/ca-certificates.crt r,
+  /etc/pam.d/{polkit-1,common-auth,common-account} r,
+  /etc/polkit-1/rules.d/ r,
+  /etc/polkit-1/rules.d/*.rules r,
+  /usr/share/polkit-1/rules.d/ r,
+  /usr/share/polkit-1/rules.d/*.rules r,
+  /usr/share/polkit-1/actions/*.policy r,
+  /usr/bin/pkcheck r,
+  /run/systemd/sessions/ r,
+  /run/systemd/sessions/* r,
+  /run/aioa-direct-chat-host/ r,
+  /run/aioa-direct-chat-host/{seat-lease,polkit-receipt}.json r,
+  /run/aioa-direct-chat/ rwk,
+  /run/aioa-direct-chat/** rwlk,
+  /var/lib/aioa-direct-chat/ r,
+  /var/lib/aioa-direct-chat/{guardian,question}/ rwk,
+  /var/lib/aioa-direct-chat/{guardian,question}/** rwlk,
+
+  @{PROC}/ r,
+  @{PROC}/sys/kernel/{random/boot_id,cap_last_cap} r,
+  @{PROC}/@{pid}/{stat,status,maps,cgroup,uid_map,gid_map,mountinfo,exe,attr/current} r,
+  @{PROC}/@{pid}/{fd,fdinfo,ns,task}/ r,
+  @{PROC}/@{pid}/{fd,fdinfo,ns,task}/** r,
+  /dev/null rw,
+  /dev/tty0 r,
+  /dev/tty12 rw,
+
+  capability setuid,
+  capability setgid,
+  capability setpcap,
+  capability sys_ptrace,
+  capability dac_override,
+  capability kill,
+  ptrace (read, readby) peer=aioa-direct-chat-supervisor,
+  ptrace (read) peer=unconfined,
+  # Qualify the exact enrolled human subject's security label before use.
+  ptrace (read) peer=aioa-direct-chat-physical-owner,
+  signal (send, receive),
+  network unix seqpacket,
+  network inet stream,
+  network inet6 stream,
+  network inet dgram,
+  network inet6 dgram,
+}

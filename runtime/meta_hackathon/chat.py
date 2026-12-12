@@ -35,11 +35,11 @@ STATES=('PENDING_OWNER','RUNNING','SUCCEEDED','TRUNCATED','FAILED','UNKNOWN','ST
 FILTER=tuple('CHAT_'+s for s in STATES)
 TTL=900
 
-def initialize(service):
+def initialize(service, *, recover=True):
     service._chat_payloads={};service._chat_results={};service._chat_governor=None
     service._chat_session=None
     service._chat_authority=None;service._chat_context_probe=None;service._chat_credit_probe=None
-    for row in _rows(service):
+    for row in _rows(service) if recover else ():
         if row.payload['state'] in ('CHAT_PENDING_OWNER','CHAT_RUNNING'):
             _change(service,row.record_id,('PENDING_OWNER','RUNNING'),'UNKNOWN',{'error':'CHAT_RESTART_READBACK_REQUIRED'})
 

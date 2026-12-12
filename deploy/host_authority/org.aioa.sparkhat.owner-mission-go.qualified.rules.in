@@ -1,0 +1,38 @@
+// Review-only. Keep the dedicated action denied until separately authorized.
+polkit.addRule(function(action, subject) {
+    if (action.id !== "org.aioa.sparkhat.owner-mission-go") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    if (!subject.local || !subject.active || subject.user === "root" || subject.seat !== "seat0") {
+        return polkit.Result.NO;
+    }
+    var offer = action.lookup("aioa.offer_sha256");
+    var challenge = action.lookup("aioa.challenge");
+    var instance = action.lookup("aioa.console_instance");
+    var policy = action.lookup("aioa.policy_sha256");
+    var revision = action.lookup("aioa.enrollment_revision");
+    var go = action.lookup("aioa.go_boottime_ns");
+    var launch = action.lookup("aioa.launch_sha256");
+    var ticks = action.lookup("aioa.subject_start_ticks");
+    var uid = action.lookup("aioa.subject_uid");
+    var attempt = action.lookup("aioa.pending_attempt");
+    var hex = /^[0-9a-f]{64}$/;
+    var number = /^[1-9][0-9]{0,18}$/;
+    if (!hex.test(offer) || !hex.test(challenge) || !hex.test(instance) || !hex.test(policy)
+            || !hex.test(launch) || !hex.test(attempt) || !number.test(revision) || !number.test(go)
+            || !number.test(ticks) || !number.test(uid)) {
+        return polkit.Result.NO;
+    }
+    try {
+        var result = polkit.spawn(["/usr/bin/env", "-i", "LANG=C", "LC_ALL=C",
+            "/usr/bin/python3.12", "-I", "-S", "-B", "/opt/aioa-direct-chat/image/direct-chat-auth-verifier.py",
+            String(subject.pid), subject.user, subject.session, subject.seat, offer, challenge, instance,
+            policy, revision, go, launch, ticks, uid, attempt]);
+        if (result === "AUTH_SELF\n") {
+            return polkit.Result.AUTH_SELF;
+        }
+    } catch (error) {
+        return polkit.Result.NO;
+    }
+    return polkit.Result.NO;
+});

@@ -1,0 +1,10 @@
+{
+  "schema": "aioa.direct-chat.activation.v1",
+  "enrollment_sha256": null,
+  "boot": null,
+  "issued_ns": null,
+  "expires_ns": null,
+  "qualification_grant_sha256": null,
+  "credential": {"identity": null, "size": null, "verity_sha256": null},
+  "mode": null
+}

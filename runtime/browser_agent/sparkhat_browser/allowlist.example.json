@@ -1,0 +1,1 @@
+{"_comment":"EXAMPLE ONLY — copy to an owner-owned file and edit. The allowlist belongs to the owner/operator, not to the model. This example allows loopback only (synthetic login server / local Core), so no system egress proxy is needed. See runtime/browser_agent/sparkhat_browser/egress.py.","allowed_hosts":["127.0.0.1"]}

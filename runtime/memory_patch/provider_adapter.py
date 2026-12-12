@@ -115,7 +115,10 @@ class NativeProviderAdapter:
             timeout_seconds=20,
             transport_scope="TEST",
         )
-        request.validate()
+        from runtime.mission.agent_identity import InvocationRole
+        from runtime.mission.model_entrypoint import ModelEntrypoint
+
+        request = ModelEntrypoint.prepare(request, InvocationRole.SYNTHESIZER)
         cancel = CancellationToken()
         result = self.manager.generate_exact(
             request, cancel, time.monotonic() + request.timeout_seconds

@@ -18,6 +18,7 @@ from lab.archaioa.task_semantics import CompletionState, check_completion
 from runtime.core_admission import Capability, CoreAdmission, OwnerScope
 from runtime.memory_patch.contracts.serialization import canonical_json_bytes, canonical_sha256
 from runtime.memory_patch.errors import ErrorCode, MemoryPatchError
+from runtime.memory_patch.persistence._guardian_writes import guardian_producer
 from runtime.memory_patch.persistence.ports import RecordKind, StoredRecord, TransactionContext, TransactionRunner
 
 KIND = 'aioa-liability-ledger-v1'
@@ -145,6 +146,20 @@ class CoreLiabilityLedger:
         else:
             tx.replace(record, expected_revision=stored.revision)
 
+    def require_clear_in_transaction(self, tx, rows):
+        """Check existing owner-scoped obligations before admitting a new effect."""
+        require(tx.context.scope == self.scope, 'INVALID_LIABILITY_CONTEXT')
+        for row in rows:
+            if row.payload.get('schema') != KIND:
+                continue
+            task_id = row.payload.get('graph', {}).get('task_id')
+            require(type(task_id) is str and row.record_id == self._key(task_id))
+            retained, state = self._load(tx, task_id)
+            require(retained == row and all(entry['record']['status'] == LiabilityStatus.CLOSED.value
+                                            for entry in state['entries'].values()),
+                    'BLOCKED_OWNER_LIABILITY_UNKNOWN')
+
+    @guardian_producer
     def initialize(self, principal, graph):
         """Explicit immutable graph initialization; absent state never means clean.
 
@@ -250,6 +265,7 @@ class CoreLiabilityLedger:
         except ContractValidationError:
             raise LiabilityError('LIABILITY_CONTRACT_INVALID') from None
 
+    @guardian_producer
     def escalate(self, principal, task_id, liability_id):
         def mutation(tx):
             stored, state = self._load(tx, task_id)

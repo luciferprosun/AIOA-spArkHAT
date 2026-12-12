@@ -1,0 +1,346 @@
+"""One owner-bound document read across the anonymous HTTPS worker boundary."""
+from dataclasses import asdict, dataclass
+import hashlib
+from html.parser import HTMLParser
+import re
+import subprocess
+from urllib.parse import unquote
+
+from providers.exact import ExactCallError
+from runtime.browser_agent.chrome_read_adapter import BrowserReadError
+from runtime.browser_agent.chrome_process_read import render_broker_document
+from runtime.memory_patch.contracts.serialization import canonical_sha256
+from runtime.secret_redaction import redact_sensitive_text
+from runtime.tools import public_web
+
+OPERATION = 'browser_mediated_read'
+TRANSPORT = 'MEDIATED_HTTPS_DOCUMENT'
+CHROMIUM_OPERATION = 'browser_chromium_document_read'
+CHROMIUM_TRANSPORT = 'BROKER_FED_CHROMIUM_DOCUMENT'
+LIVE_BLOCKER = 'CHROME_LIVE_BLOCKED_CONTAINMENT'
+_MAX_TITLE = 180
+_MAX_TEXT = 4500
+
+
+@dataclass(frozen=True)
+class NavigationRequest:
+    owner_session_sha256: str
+    request_id: str
+    origin: str
+    url: str
+
+    @classmethod
+    def from_owner(cls, session, request_id, arguments, protected, *, exact_query=False):
+        if (type(session) is not str or not re.fullmatch('[a-f0-9]{64}', session)
+                or type(request_id) is not str or not re.fullmatch('[a-f0-9]{32}', request_id)
+                or type(arguments) is not dict or set(arguments) != {'origin', 'url'}
+                or type(arguments['origin']) is not str):
+            raise ExactCallError('BROWSER_SCOPE_DENIED')
+        scope = cls(session, request_id, arguments['origin'], arguments['url'])
+        public_web.origin_page_url(scope.url, scope.origin, exact_query=exact_query)
+        if protected(unquote(scope.url)):
+            raise ExactCallError('WEB_PROTECTED_VALUE')
+        return scope
+
+    @property
+    def digest(self):
+        return canonical_sha256(asdict(self))
+
+
+class _DocumentText(HTMLParser):
+    _LANDMARKS = frozenset({'main', 'article', 'nav', 'aside', 'footer'})
+    _CHROME = frozenset({'nav', 'aside', 'footer'})
+    _INERT = {'script', 'style', 'template', 'noscript', 'svg', 'iframe', 'object',
+              'audio', 'video', 'canvas', 'select', 'textarea'}
+    _VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link',
+             'meta', 'param', 'source', 'track', 'wbr'}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.title = []
+        self.body = []
+        self._preferred = {'main': [], 'article': []}
+        self._landmarks = []
+        self._depth = dict.fromkeys(self._LANDMARKS, 0)
+        self._malformed_landmarks = False
+        self.suppressed = []
+        self.in_head = False
+        self.in_title = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self._VOID:
+            return
+        if self.suppressed or tag in self._INERT or any(
+                name == 'hidden' or name == 'style' and re.search(
+                    r'(?:display\s*:\s*none|visibility\s*:\s*hidden)\b', value or '', re.I)
+                for name, value in attrs):
+            self.suppressed.append(tag)
+        elif tag == 'head':
+            self.in_head = True
+        elif tag == 'title':
+            self.in_title = True
+        elif not self.in_head and tag in self._LANDMARKS:
+            self._landmarks.append(tag)
+            self._depth[tag] += 1
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        if self.suppressed:
+            if self.suppressed[-1] == tag:
+                self.suppressed.pop()
+        elif tag == 'head':
+            self.in_head = False
+            self.in_title = False
+        elif tag == 'title':
+            self.in_title = False
+        elif not self.in_head and tag in self._LANDMARKS:
+            if not self._landmarks or self._landmarks[-1] != tag:
+                self._malformed_landmarks = True
+            else:
+                self._landmarks.pop()
+                self._depth[tag] -= 1
+
+    def handle_data(self, data):
+        if not self.suppressed:
+            if self.in_title:
+                self.title.append(data)
+            elif not self.in_head:
+                self.body.append(data)
+                if not any(self._depth[tag] for tag in self._CHROME):
+                    for tag, parts in self._preferred.items():
+                        if self._depth[tag]:
+                            parts.append(data)
+
+    def preferred_body(self):
+        # Prefer explicit, balanced semantic landmarks. Keep the original
+        # full-body fallback when the landmarks are absent or malformed.
+        if self._malformed_landmarks or self._landmarks:
+            return None
+        for parts in self._preferred.values():
+            if any(part.strip() for part in parts):
+                return ' '.join(parts)
+        return None
+
+
+def _clean(value, protected):
+    value = ' '.join(''.join(char if char.isprintable() else ' ' for char in value).split())
+    if protected(value):
+        raise ExactCallError('WEB_PROTECTED_VALUE')
+    return redact_sensitive_text(value)
+
+
+@dataclass(frozen=True)
+class DocumentObservation:
+    final_url: str
+    title: str
+    text: str
+    truncated: bool
+    document_sha256: str
+
+
+@dataclass(frozen=True)
+class NavigationReadback:
+    document: DocumentObservation
+    receipt: dict
+
+    def observation(self):
+        return {'schema': 'aioa.browser.mediated-document.v1', 'authority': 'ADVISORY_ONLY',
+                'can_authorize_effects': False, 'content_is_untrusted': True, **asdict(self.document)}
+
+
+@dataclass(frozen=True)
+class ChromiumReadback:
+    document: DocumentObservation
+    content_type: str
+    receipt: dict
+
+    def observation(self):
+        return {'schema': 'aioa.browser.broker-fed-document.v1', 'authority': 'ADVISORY_ONLY',
+                'can_authorize_effects': False, 'content_is_untrusted': True,
+                'render_mode': self.receipt['render_mode'], **asdict(self.document)}
+
+
+@dataclass(frozen=True)
+class OfflineChromiumFixture:
+    """Trusted test composition. A fixture supplies both simulated wire and process ports."""
+
+    wire: object
+    run: object
+
+    def __post_init__(self):
+        if (not callable(self.run) or not all(callable(getattr(self.wire, name, None))
+                for name in ('resolve', 'socket', 'wrap_socket'))):
+            raise ValueError('BROWSER_OFFLINE_FIXTURE_DENIED')
+
+
+def _source():
+    from runtime.meta_hackathon.runtime_adapter import current_source
+
+    try:
+        source_sha, capsule = current_source()
+        if not re.fullmatch('[a-f0-9]{40}', source_sha) or not re.fullmatch('[a-f0-9]{64}', capsule):
+            raise ValueError
+        return source_sha, capsule
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        raise ExactCallError('BROWSER_SOURCE_SEAL_DENIED') from None
+
+
+def _receipt(request, document, source, *, offline=False):
+    receipt = {'operation': OPERATION, 'request_id': request.request_id,
+               'request_sha256': request.digest, 'origin': request.origin, 'transport': TRANSPORT,
+               'state': 'OBSERVED', 'transport_closed': True, 'chromium': LIVE_BLOCKER,
+               'source_sha': source[0], 'capsule_digest': source[1],
+               'data_sha256': canonical_sha256(asdict(document)), 'automatic_retry': False}
+    if offline:
+        receipt['transport_mode'] = 'OFFLINE_FIXTURE'
+    return {**receipt, 'receipt_sha256': canonical_sha256(receipt)}
+
+
+def _render_binding(request, final_url, content_type, body_sha256, source, mode):
+    return canonical_sha256({'operation': CHROMIUM_OPERATION, 'request_sha256': request.digest,
+                             'final_url': final_url, 'content_type': content_type,
+                             'document_sha256': body_sha256, 'source_sha': source[0],
+                             'capsule_digest': source[1], 'render_mode': mode})
+
+
+def _chromium_receipt(request, doc, content_type, source, mode):
+    receipt = {'operation': CHROMIUM_OPERATION, 'request_id': request.request_id,
+               'request_sha256': request.digest, 'origin': request.origin,
+               'transport': CHROMIUM_TRANSPORT, 'state': 'OBSERVED', 'transport_closed': True,
+               'chromium': LIVE_BLOCKER, 'render_mode': mode, 'source_sha': source[0],
+               'capsule_digest': source[1], 'document_sha256': doc.document_sha256,
+               'binding_sha256': _render_binding(request, doc.final_url, content_type,
+                                                 doc.document_sha256, source, mode),
+               'data_sha256': canonical_sha256(asdict(doc)), 'worker_closed': True,
+               'chromium_launched': mode == 'NETWORKLESS_CHROMIUM',
+               'profile_cleanup': 'SIMULATED' if mode == 'OFFLINE_FIXTURE' else 'VERIFIED',
+               'automatic_retry': False}
+    return {**receipt, 'receipt_sha256': canonical_sha256(receipt)}
+
+
+class PublicNavigationBroker:
+    """Host-composed worker port. Core and the existing turn own authorization and STOP."""
+
+    def __init__(self, *, chromium=False, offline_fixture=None, offline_wire=None):
+        if type(chromium) is not bool or (offline_fixture is not None
+                and (not chromium or type(offline_fixture) is not OfflineChromiumFixture)):
+            raise ValueError('BROWSER_CHROMIUM_COMPOSITION_DENIED')
+        if offline_wire is not None and (chromium or not all(callable(getattr(offline_wire, name, None))
+                for name in ('resolve', 'socket', 'wrap_socket'))):
+            raise ValueError('BROWSER_OFFLINE_FIXTURE_DENIED')
+        self._source = _source()
+        self._chromium = chromium
+        self._offline_fixture = offline_fixture
+        self._wire = offline_fixture.wire if offline_fixture else offline_wire
+
+    @property
+    def chromium_enabled(self):
+        return self._chromium
+
+    @property
+    def _render_mode(self):
+        return 'OFFLINE_FIXTURE' if self._offline_fixture else 'NETWORKLESS_CHROMIUM'
+
+    def _check_source(self):
+        if _source() != self._source:
+            raise ExactCallError('BROWSER_SOURCE_SEAL_DENIED')
+
+    def _fetch(self, request, cancel, deadline, protected, *, exact_query=False):
+        cancel.check(deadline)
+        self._check_source()
+        return public_web.fetch_origin_document(
+            request.url, request.origin, cancel, deadline, protected=protected,
+            offline_wire=self._wire, **({'exact_query': True} if exact_query else {}))
+
+    def read(self, request, cancel, deadline, *, protected, exact_query=False):
+        final_url, content_type, body = self._fetch(request, cancel, deadline, protected, exact_query=exact_query)
+        preferred = None
+        if content_type == 'text/html':
+            parser = _DocumentText()
+            parser.feed(body.decode('utf-8', 'replace'))
+            parser.close()
+            title, text = ''.join(parser.title), ' '.join(parser.body)
+            preferred = parser.preferred_body()
+        else:
+            title, text = '', body.decode('utf-8', 'replace')
+        # Keep the protected-value check on the entire original visible
+        # body before narrowing the excerpt supplied to the model.
+        title, text = _clean(title, protected), _clean(text, protected)
+        if preferred is not None:
+            text = _clean(preferred, protected) or text
+        if not text:
+            raise ExactCallError('WEB_NO_TEXT')
+        document = DocumentObservation(final_url, title[:_MAX_TITLE], text[:_MAX_TEXT],
+                                       len(title) > _MAX_TITLE or len(text) > _MAX_TEXT,
+                                       hashlib.sha256(body).hexdigest())
+        cancel.check(deadline)
+        return NavigationReadback(document, _receipt(request, document, self._source,
+                                                     offline=self._wire is not None))
+
+    def verify(self, request, readback, *, protected, exact_query=False):
+        self._check_source()
+        if type(readback) is not NavigationReadback or type(readback.document) is not DocumentObservation:
+            raise ExactCallError('BROWSER_READBACK_DENIED')
+        doc = readback.document
+        public_web.origin_page_url(doc.final_url, request.origin, exact_query=exact_query and doc.final_url == request.url)
+        if (not _valid_document(doc) or type(readback.receipt) is not dict
+                or readback.receipt != _receipt(request, doc, self._source,
+                                                 offline=self._wire is not None)):
+            raise ExactCallError('BROWSER_READBACK_DENIED')
+        received = {key: value for key, value in readback.receipt.items() if key != 'receipt_sha256'}
+        if (canonical_sha256(received) != readback.receipt['receipt_sha256']
+                or any(protected(value) for value in (unquote(doc.final_url), doc.title, doc.text))):
+            raise ExactCallError('BROWSER_READBACK_DENIED')
+        return readback
+
+    def render(self, request, cancel, deadline, *, protected):
+        if not self.chromium_enabled:
+            raise ExactCallError(LIVE_BLOCKER)
+        final_url, content_type, body = self._fetch(request, cancel, deadline, protected)
+        body_sha256 = hashlib.sha256(body).hexdigest()
+        mode = self._render_mode
+        binding = _render_binding(request, final_url, content_type, body_sha256, self._source, mode)
+        fixture = self._offline_fixture
+        try:
+            ack = render_broker_document(body, content_type, binding, self._source, cancel=cancel,
+                                         deadline=deadline, fixture_runner=fixture.run if fixture else None)
+        except BrowserReadError as error:
+            cancel.check(deadline)
+            code = error.code
+            if code == 'CHROME_LOCAL_NET_NAMESPACE_DENIED':
+                raise ExactCallError(LIVE_BLOCKER) from None
+            raise ExactCallError(code) from None
+        # Do not let semantic extraction discard the original protected-value
+        # check. This internal guard text is never published in an observation.
+        _clean(ack['full_text'], protected)
+        title, text = _clean(ack['title'], protected), _clean(ack['text'], protected)
+        if not text:
+            raise ExactCallError('WEB_NO_TEXT')
+        doc = DocumentObservation(final_url, title, text, ack['truncated'], body_sha256)
+        receipt = _chromium_receipt(request, doc, content_type, self._source, mode)
+        cancel.check(deadline)
+        return ChromiumReadback(doc, content_type, receipt)
+
+    def verify_render(self, request, readback, *, protected):
+        self._check_source()
+        if type(readback) is not ChromiumReadback or type(readback.document) is not DocumentObservation:
+            raise ExactCallError('BROWSER_READBACK_DENIED')
+        doc = readback.document
+        public_web.origin_page_url(doc.final_url, request.origin)
+        if (not _valid_document(doc) or readback.content_type not in ('text/html', 'text/plain')
+                or type(readback.receipt) is not dict
+                or readback.receipt != _chromium_receipt(request, doc, readback.content_type,
+                                                         self._source, self._render_mode)
+                or any(protected(value) for value in (unquote(doc.final_url), doc.title, doc.text))):
+            raise ExactCallError('BROWSER_READBACK_DENIED')
+        return readback
+
+
+def _valid_document(doc):
+    return (type(doc.title) is str and len(doc.title) <= _MAX_TITLE
+            and type(doc.text) is str and 0 < len(doc.text) <= _MAX_TEXT
+            and type(doc.truncated) is bool
+            and type(doc.document_sha256) is str and re.fullmatch('[a-f0-9]{64}', doc.document_sha256))

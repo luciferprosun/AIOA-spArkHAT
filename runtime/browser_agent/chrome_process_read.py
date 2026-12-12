@@ -1,12 +1,13 @@
-"""Owned Chrome process for networkless LOCAL UI fixture verification.
+"""Owned Chrome process for networkless local document renders and UI fixtures.
 
-Public browser READ remains blocked: there is no approved external egress
-broker or domain authority. This driver cannot attach, click, type or execute
-model commands. Its fixed worker renders the existing webapp in private Linux
-namespaces with no owner home, credentials or host network mounted.
+Live public navigation remains blocked. The document worker receives one broker
+response over a read-only mount. It runs in private Linux namespaces with no
+owner home, credentials or host network mounted.
 """
+from contextlib import ExitStack
 from datetime import datetime, timezone
 import errno
+import fcntl
 from functools import partial
 import hashlib
 from html.parser import HTMLParser
@@ -14,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import selectors
 import signal
 import socket
@@ -24,6 +26,7 @@ import threading
 import time
 
 from runtime.providers.exact import CancellationToken
+from . import agent_preview_worker
 from .chrome_read_adapter import BrowserReadError
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,31 +36,15 @@ def require(value, code='CHROME_FIXTURE_DENIED'):
     if not value: raise BrowserReadError(code)
 
 
-def run_bounded(argv, cancel, timeout, *, max_bytes=2097152):
+def run_bounded(argv, cancel, timeout, *, max_bytes=2097152, pass_fds=(), hard_deadline=None):
+    if type(cancel) is ChromiumLifecycle:
+        require(hard_deadline is not None and argv[0] == '/usr/bin/bwrap', 'CHROME_LOCAL_LAUNCH_UNKNOWN')
+        deadline = min(hard_deadline, time.monotonic() + timeout)
+        return _run_isolated_chromium(argv, cancel, deadline, max_bytes, pass_fds)
     require(type(cancel) is CancellationToken and not cancel.cancelled, 'BROWSER_STOPPED')
-    process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        stdin=subprocess.DEVNULL, close_fds=True, start_new_session=True,
-        env={'PATH':'/usr/bin:/bin', 'LANG':'C.UTF-8', 'PYTHONDONTWRITEBYTECODE':'1'})
-    selector=None; buffers=[bytearray(),bytearray()]
-    deadline=time.monotonic()+timeout
+    process = _launch_process(argv, subprocess.DEVNULL, pass_fds)
     try:
-        selector=selectors.DefaultSelector()
-        for number,pipe in enumerate((process.stdout,process.stderr)):
-            selector.register(pipe,selectors.EVENT_READ,number)
-        while True:
-            require(not cancel.cancelled,'BROWSER_STOPPED')
-            require(time.monotonic()<deadline,'BROWSER_TIMEOUT_UNKNOWN')
-            # WNOWAIT pins the leader PID until group cleanup, including after
-            # its exit. EOF does not imply process completion or cancel ACK.
-            exited=os.waitid(os.P_PID,process.pid,os.WEXITED|os.WNOHANG|os.WNOWAIT)
-            if not selector.get_map() and exited is not None:break
-            ready=selector.select(.02) if selector.get_map() else ()
-            if not selector.get_map():time.sleep(.01)
-            for key,_ in ready:
-                data=os.read(key.fileobj.fileno(),16384)
-                if not data:selector.unregister(key.fileobj);continue
-                buffers[key.data].extend(data)
-                require(sum(map(len,buffers))<=max_bytes,'BROWSER_OUTPUT_LIMIT_UNKNOWN')
+        raw, stderr = _collect_output(process, cancel, time.monotonic() + timeout, max_bytes)
     finally:
         # Clean descendants even if the leader has exited. It is not reaped
         # until after signalling, so this PGID cannot be reused in the meantime.
@@ -66,9 +53,257 @@ def run_bounded(argv, cancel, timeout, *, max_bytes=2097152):
             except ProcessLookupError:pass
             if sig==signal.SIGTERM:time.sleep(.02)
         process.wait(timeout=1)
-        if selector is not None:selector.close()
         process.stdout.close();process.stderr.close()
-    return process.returncode,bytes(buffers[0]),bytes(buffers[1])
+    return process.returncode, raw, stderr
+
+
+def _launch_process(argv, stdin, pass_fds):
+    return subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        stdin=stdin, close_fds=True, pass_fds=pass_fds, start_new_session=True,
+        env={'PATH':'/usr/bin:/bin', 'LANG':'C.UTF-8', 'PYTHONDONTWRITEBYTECODE':'1'})
+
+
+def _collect_output(process, cancel, deadline, max_bytes):
+    buffers = [bytearray(), bytearray()]
+    with selectors.DefaultSelector() as selector:
+        for number, pipe in enumerate((process.stdout, process.stderr)):
+            selector.register(pipe, selectors.EVENT_READ, number)
+        while True:
+            require(not cancel.cancelled, 'BROWSER_STOPPED')
+            require(time.monotonic() < deadline, 'BROWSER_TIMEOUT_UNKNOWN')
+            # Keep ownership of the leader until cleanup. Pipe EOF proves no
+            # more output and gives no information about process termination.
+            exited = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            if not selector.get_map():
+                if exited is not None:
+                    return bytes(buffers[0]), bytes(buffers[1])
+                time.sleep(.01)
+                continue
+            for key, _ in selector.select(.02):
+                data = os.read(key.fileobj.fileno(), 16384)
+                if not data:
+                    selector.unregister(key.fileobj)
+                    continue
+                buffers[key.data].extend(data)
+                require(sum(map(len, buffers)) <= max_bytes, 'BROWSER_OUTPUT_LIMIT_UNKNOWN')
+
+
+class ChromiumLifecycle:
+    """One Core invocation, with STOP linearized against both launch gates."""
+
+    def __init__(self, parent_cancel=None):
+        self._lock = threading.Lock()
+        self._stopped = threading.Event()
+        self._parent_cancel = parent_cancel
+        self.cleanup = 'NOT_LAUNCHED'
+        self.proof = {}
+
+    @property
+    def cancelled(self):
+        return self._stopped.is_set() or bool(self._parent_cancel and self._parent_cancel.cancelled)
+
+    def cancel(self):
+        with self._lock:
+            self._stopped.set()
+
+    def authorize_launch(self, deadline):
+        with self._lock:
+            require(not self.cancelled, 'BROWSER_STOPPED')
+            require(time.monotonic() < deadline, 'BROWSER_TIMEOUT_UNKNOWN')
+            require(self.cleanup == 'NOT_LAUNCHED', 'CHROME_LOCAL_LAUNCH_UNKNOWN')
+            self.cleanup = 'UNKNOWN'
+
+    def release(self, gate, deadline):
+        with self._lock:
+            require(not self.cancelled, 'BROWSER_STOPPED')
+            require(time.monotonic() < deadline, 'BROWSER_TIMEOUT_UNKNOWN')
+            require(self.cleanup == 'UNKNOWN' and not self.proof['command_released'],
+                    'CHROME_LOCAL_LAUNCH_UNKNOWN')
+            require(gate.write(b'\x01') == 1, 'CHROME_LOCAL_LAUNCH_UNKNOWN')
+            self.proof['command_released'] = True
+
+
+_CHROME_ENTRY = (
+    'import os, sys\n'
+    'if os.read(0, 1) != b"\\x01": os._exit(125)\n'
+    'fd = os.open("/dev/null", os.O_RDONLY)\n'
+    'os.dup2(fd, 0)\n'
+    'os.close(fd)\n'
+    'os.execv(sys.argv[1], sys.argv[1:])\n'
+)
+
+_LAB_ENTRY = (
+    'import os, sys\n'
+    'if os.read(0, 1) != b"\\x01": os._exit(125)\n'
+    'os.execv(sys.argv[1], sys.argv[1:])\n'
+)
+
+
+def _pipe(stack):
+    read_fd, write_fd = os.pipe()
+    return (stack.enter_context(os.fdopen(read_fd, 'rb', buffering=0)),
+            stack.enter_context(os.fdopen(write_fd, 'wb', buffering=0)))
+
+
+def _launcher_info(stream, deadline, cancel):
+    raw = bytearray()
+    while True:
+        remaining = deadline - time.monotonic()
+        require(not cancel.cancelled, 'BROWSER_STOPPED')
+        require(remaining > 0, 'BROWSER_TIMEOUT_UNKNOWN')
+        if not select.select([stream], [], [], min(.02, remaining))[0]:
+            continue
+        chunk = os.read(stream.fileno(), 2048)
+        if not chunk:
+            break
+        raw.extend(chunk)
+        require(len(raw) <= 2048, 'CHROME_NAMESPACE_IDENTITY_UNKNOWN')
+    if not raw:
+        return None
+    try:
+        info = json.loads(raw)
+    except ValueError:
+        raise BrowserReadError('CHROME_NAMESPACE_IDENTITY_UNKNOWN') from None
+    require(type(info) is dict, 'CHROME_NAMESPACE_IDENTITY_UNKNOWN')
+    return info
+
+
+def _namespace_identity(process, info, pidfd):
+    child = info.get('child-pid')
+    status = Path(f'/proc/{child}/status').read_text()
+    pinned = Path(f'/proc/self/fdinfo/{pidfd}').read_text()
+    parents = re.findall(r'^PPid:\s*([0-9]+)$', status, re.M)
+    pids = re.search(r'^NSpid:[\t ]+([0-9\t ]+)$', status, re.M)
+    namespace_pids = pids[1].split() if pids is not None else []
+    pin_pids = re.findall(r'^Pid:\s*([0-9]+)$', pinned, re.M)
+    proc = Path(f'/proc/{child}/ns')
+    own = Path('/proc/self/ns')
+    require(parents == [str(process.pid)] and len(namespace_pids) >= 2
+            and namespace_pids[0] == str(child) and namespace_pids[-1] == '1'
+            and pin_pids == [str(child)]
+            and os.getpgid(process.pid) == process.pid and os.getpgid(child) == process.pid
+            and not select.select([pidfd], [], [], 0)[0], 'CHROME_NAMESPACE_IDENTITY_UNKNOWN')
+    for kind in ('pid', 'net'):
+        identity = info.get(kind + '-namespace')
+        require(type(identity) is int and identity > 0
+                and os.readlink(proc / kind) == f'{kind}:[{identity}]'
+                and os.readlink(own / kind) != f'{kind}:[{identity}]',
+                'CHROME_NAMESPACE_IDENTITY_UNKNOWN')
+
+
+def _cleanup_chromium(process, initfd, proof):
+    # PID-namespace init exit requires the kernel to kill and reap namespace
+    # members, including descendants that started another process group.
+    deadline = time.monotonic() + 1
+    if initfd is not None:
+        try:
+            if not select.select([initfd], [], [], 0)[0]:
+                try:
+                    signal.pidfd_send_signal(initfd, signal.SIGKILL)
+                    proof['init_signal'] = 'SIGKILL_DELIVERED'
+                except ProcessLookupError:
+                    proof['init_signal'] = 'EXIT_RACE'
+            else:
+                proof['init_signal'] = 'ALREADY_EXITED'
+            proof['namespace_exited'] = bool(select.select([initfd], [], [],
+                max(0, deadline - time.monotonic()))[0])
+        except OSError:
+            proof['init_signal'] = 'UNKNOWN'
+    if not proof.get('namespace_exited'):
+        # Best effort for the known launcher group while its leader PID is
+        # still ours. A group signal cannot establish namespace cleanup.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    try:
+        proof['launcher_exit'] = process.wait(timeout=max(0, deadline - time.monotonic()))
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    try:
+        os.killpg(process.pid, 0)
+    except ProcessLookupError:
+        proof['group_empty'] = True
+    except OSError:
+        proof['group_empty'] = False
+    else:
+        proof['group_empty'] = False
+    return bool(proof.get('namespace_exited') and proof['group_empty'])
+
+
+def _run_isolated_chromium(argv, cancel, deadline, max_bytes, pass_fds, *, converse=None, fence=None):
+    with ExitStack() as stack:
+        info, info_write = _pipe(stack)
+        gate_read, gate = _pipe(stack)
+        argv = [argv[0], '--info-fd', str(info_write.fileno()), *argv[1:]]
+        cancel.authorize_launch(deadline)
+        process = _launch_process(argv, gate_read, (*pass_fds, info_write.fileno()))
+        proof = cancel.proof
+        proof.update(launcher_pid=process.pid, command_released=False)
+        initfd = None
+        try:
+            info_write.close()
+            gate_read.close()
+            metadata = _launcher_info(info, deadline, cancel)
+            if metadata is not None:
+                child = metadata.get('child-pid')
+                require(type(child) is int and child > 1, 'CHROME_NAMESPACE_IDENTITY_UNKNOWN')
+                candidate = os.pidfd_open(child)
+                stack.callback(os.close, candidate)
+                _namespace_identity(process, metadata, candidate)
+                initfd = candidate
+                proof.update(init_pid=child, pid_namespace=metadata['pid-namespace'],
+                             net_namespace=metadata['net-namespace'])
+                if converse is None:
+                    cancel.release(gate, deadline)
+                else:
+                    with fence:
+                        cancel._parent_cancel.check(deadline)
+                        cancel.release(gate, deadline)
+                    _lab_conversation(process, gate, cancel._parent_cancel, deadline, converse, fence)
+            raw, stderr = _collect_output(process, cancel, deadline, max_bytes)
+        finally:
+            try:
+                if _cleanup_chromium(process, initfd, proof):
+                    cancel.cleanup = 'VERIFIED'
+            finally:
+                process.stdout.close()
+                process.stderr.close()
+        return process.returncode, raw, stderr
+
+
+def _lab_conversation(process, gate, cancel, deadline, converse, fence):
+    pending = bytearray()
+    diagnostics = 0
+    with selectors.DefaultSelector() as selector:
+        selector.register(process.stdout, selectors.EVENT_READ)
+        selector.register(process.stderr, selectors.EVENT_READ)
+
+        def exchange(frame):
+            nonlocal diagnostics
+            require(len(frame) <= 1024, 'LAB_COMMAND_DENIED')
+            # One request is outstanding. The atomic frame fits within PIPE_BUF.
+            with fence:
+                cancel.check(deadline)
+                require(gate.write(frame) == len(frame), 'LAB_ACK_UNKNOWN')
+            while b'\n' not in pending:
+                cancel.check(deadline)
+                for key, _ in selector.select(.02):
+                    block = os.read(key.fd, 4096)
+                    if key.fileobj is process.stderr:
+                        diagnostics += len(block)
+                        require(diagnostics <= 65536, 'LAB_ACK_UNKNOWN')
+                        if not block:
+                            selector.unregister(key.fileobj)
+                    else:
+                        require(block and len(pending) + len(block) <= 4096, 'LAB_ACK_UNKNOWN')
+                        pending.extend(block)
+            line, _, extra = pending.partition(b'\n')
+            require(not extra, 'LAB_ACK_UNKNOWN')
+            pending.clear()
+            return bytes(line)
+
+        converse(exchange)
 
 
 def sandbox_command(output, width, height, source_sha):
@@ -125,6 +360,279 @@ class NetworklessChromeReadDriver:
         require(value.get('scope')=='LOCAL_UI_BROWSER_TESTED' and value.get('external_network') is False
                 and value.get('source_sha')==source_sha and value.get('ui',{}).get('passed') is True)
         return value
+
+
+# Fixed by the local TEST profile. No caller-supplied path, URL or page bytes.
+MISSION_FIXTURE_URL = 'file:///fixture.html'
+MISSION_FIXTURE_TITLE = 'PH-RAPID local synthetic page'
+MISSION_FIXTURE_TEXT = 'The synthetic greenhouse sensor reads 27 degrees.'
+_MISSION_CHROME_TIMEOUT = 8
+
+
+def _mission_document(title, content, invocation, *, body_end=''):
+    return (
+        '<!DOCTYPE html>\n<html><head><meta charset="utf-8">'
+        '<meta http-equiv="Content-Security-Policy" '
+        "content=\"default-src 'none'; form-action 'none'; base-uri 'none'\">"
+        f'<title>{title}</title></head>'
+        f'<body><main data-invocation="{invocation}">{content}</main>{body_end}</body></html>\n'
+    )
+
+
+def mission_fixture_sha256():
+    return hashlib.sha256(_mission_document(MISSION_FIXTURE_TITLE, MISSION_FIXTURE_TEXT,
+                                            '0' * 64).encode()).hexdigest()
+
+
+def _expected_mission_dom(invocation):
+    # Chromium parses the input's final LF in the "after after body" state
+    # and appends it to the body. Dump-dom then adds its own final LF.
+    require(type(invocation) is str and re.fullmatch('[a-f0-9]{64}', invocation),
+            'CHROME_LOCAL_READBACK_UNKNOWN')
+    return _mission_document(MISSION_FIXTURE_TITLE, MISSION_FIXTURE_TEXT, invocation,
+                             body_end='\n').encode('ascii')
+
+
+def _verify_mission_dom(raw, invocation):
+    expected = _expected_mission_dom(invocation)
+    require(type(raw) is bytes and len(raw) == len(expected) and raw == expected,
+            'CHROME_LOCAL_READBACK_UNKNOWN')
+    return {
+        'environment': 'LOCAL_CHROMIUM_TEST', 'url': MISSION_FIXTURE_URL,
+        'title': MISSION_FIXTURE_TITLE, 'text': MISSION_FIXTURE_TEXT,
+        'fixture_sha256': mission_fixture_sha256(), 'dom_sha256': hashlib.sha256(raw).hexdigest(),
+        'raw_dom': raw.decode('ascii'),
+        'invocation_sha256': invocation, 'verification': 'EXACT_FIXED_DOM',
+    }
+
+
+def _networkless_browser_argv():
+    argv = [
+        '/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session',
+        '--cap-drop', 'ALL', '--clearenv', '--setenv', 'PATH', '/usr/bin:/bin',
+        '--setenv', 'HOME', '/tmp/home', '--setenv', 'LANG', 'C.UTF-8',
+    ]
+    for name in ('/usr', '/bin', '/lib', '/lib64', '/opt/google/chrome', '/etc/ld.so.cache',
+                 '/etc/fonts', '/etc/localtime'):
+        if Path(name).exists():
+            argv += ['--ro-bind', name, name]
+    return argv
+
+
+_PRIVATE_PROFILE = [
+    '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--dir', '/tmp/home',
+    '--dir', '/tmp/ph09-profile', '--chmod', '0700', '/tmp/ph09-profile', '--chdir', '/',
+]
+
+
+_PREVIEW_CLEANUP_HELD = threading.Event()
+
+
+def agent_preview_blocker():
+    if _PREVIEW_CLEANUP_HELD.is_set():
+        return 'CHROME_CLEANUP_UNKNOWN'
+    if not all(Path(path).is_file() for path in ('/usr/bin/bwrap', '/opt/google/chrome/chrome')):
+        return 'CHROME_LOCAL_DEPENDENCY_UNAVAILABLE'
+    return None
+
+
+def _sealed_input(stack, name, data):
+    fd = os.memfd_create(name, os.MFD_ALLOW_SEALING | os.MFD_CLOEXEC)
+    handle = stack.enter_context(os.fdopen(fd, 'w+b'))
+    handle.write(data)
+    handle.flush()
+    handle.seek(0)
+    fcntl.fcntl(fd, fcntl.F_ADD_SEALS,
+                fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+    return fd
+
+
+def render_broker_document(body, content_type, binding, source, *, cancel, deadline, fixture_runner=None):
+    """Run the source-sealed worker and require a bound acknowledgement after cleanup."""
+    from runtime.meta_hackathon.runtime_adapter import current_source, sealed_source_path
+
+    cancel.check(deadline)
+    blocker = agent_preview_blocker() if fixture_runner is None else None
+    require(blocker is None, blocker)
+    require(type(body) is bytes and len(body) <= agent_preview_worker.DOCUMENT_LIMIT
+            and content_type in ('text/html', 'text/plain')
+            and type(binding) is str and re.fullmatch('[a-f0-9]{64}', binding))
+    worker = 'runtime/browser_agent/agent_preview_worker.py'
+    try:
+        code = sealed_source_path(worker, root=ROOT).read_bytes()
+        require(current_source(expected_files={worker: hashlib.sha256(code).hexdigest()}) == source,
+                'CHROME_SOURCE_SEAL_DENIED')
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise BrowserReadError('CHROME_SOURCE_SEAL_DENIED') from None
+    body_sha256 = hashlib.sha256(body).hexdigest()
+    lifecycle = ChromiumLifecycle(cancel)
+    runner = run_bounded if fixture_runner is None else fixture_runner
+    with ExitStack() as stack:
+        try:
+            worker_fd = _sealed_input(stack, 'aioa-document-worker', code)
+            body_fd = _sealed_input(stack, 'aioa-document-body', body)
+            argv = [
+                *_networkless_browser_argv(), '--setenv', 'AIOA_HOST_NETNS', os.readlink('/proc/self/ns/net'),
+                '--ro-bind-data', str(worker_fd), '/document_worker.py',
+                '--ro-bind-data', str(body_fd), '/document-response', *_PRIVATE_PROFILE,
+                '--', '/usr/bin/python3', '-I', '-S', '-B', '-c', _CHROME_ENTRY,
+                '/usr/bin/python3', '-I', '-S', '-B', '/document_worker.py',
+                '--document', content_type, binding, body_sha256,
+            ]
+            status, raw, stderr = runner(argv, lifecycle, _MISSION_CHROME_TIMEOUT, max_bytes=65536,
+                                         pass_fds=(worker_fd, body_fd), hard_deadline=deadline)
+        except (OSError, subprocess.SubprocessError):
+            raise BrowserReadError('CHROME_LOCAL_LAUNCH_UNKNOWN') from None
+        finally:
+            if fixture_runner is None and lifecycle.proof.get('command_released') and lifecycle.cleanup != 'VERIFIED':
+                _PREVIEW_CLEANUP_HELD.set()
+    cancel.check(deadline)
+    if status != 0 and b'Failed to create NETLINK_ROUTE socket' in stderr:
+        raise BrowserReadError('CHROME_LOCAL_NET_NAMESPACE_DENIED')
+    require(lifecycle.cleanup == 'VERIFIED' and lifecycle.proof.get('command_released') is True,
+            'CHROME_CLEANUP_UNKNOWN')
+    require(status == 0, 'CHROME_DOCUMENT_PROCESS_UNKNOWN')
+    require(type(raw) is bytes and len(raw) <= 65536, 'CHROME_DOCUMENT_READBACK_UNKNOWN')
+    try:
+        result = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise BrowserReadError('CHROME_DOCUMENT_READBACK_UNKNOWN') from None
+    require(type(result) is dict and set(result) == {
+                'url', 'binding', 'body_sha256', 'title', 'text', 'full_text', 'truncated', 'closed'}
+            and result['url'] == agent_preview_worker.DOCUMENT_URL and result['binding'] == binding
+            and result['body_sha256'] == body_sha256 and result['closed'] is True
+            and type(result['title']) is str and len(result['title']) <= agent_preview_worker.TITLE_LIMIT
+            and type(result['text']) is str and len(result['text']) <= agent_preview_worker.TEXT_LIMIT
+            and type(result['full_text']) is str and len(result['full_text']) <= agent_preview_worker.TEXT_LIMIT
+            and type(result['truncated']) is bool, 'CHROME_DOCUMENT_READBACK_UNKNOWN')
+    return result
+
+
+def read_agent_preview(request, *, cancel, deadline):
+    """Run the fixed synthetic workflow inside the owned Chromium namespace."""
+    from runtime.meta_hackathon.runtime_adapter import current_source, sealed_source_path
+
+    blocker = agent_preview_blocker()
+    require(blocker is None, blocker)
+    require(type(request) is dict and set(request) == {'sample_text', 'follow_details', 'screenshot'}
+            and type(request['sample_text']) is str and len(request['sample_text']) <= 64
+            and type(request['follow_details']) is bool and type(request['screenshot']) is bool)
+    worker = 'runtime/browser_agent/agent_preview_worker.py'
+    try:
+        source = current_source()
+        code = sealed_source_path(worker, root=ROOT).read_bytes()
+    except (OSError, ValueError):
+        raise BrowserReadError('CHROME_SOURCE_SEAL_DENIED') from None
+    with os.fdopen(os.memfd_create('aioa-browser-preview-worker'), 'w+b') as handle:
+        handle.write(code)
+        handle.seek(0)
+        fd = handle.fileno()
+        argv = [
+            *_networkless_browser_argv(), '--ro-bind-data', str(fd), '/preview_worker.py',
+            *_PRIVATE_PROFILE, '--', '/usr/bin/python3', '-I', '-S', '-B', '-c', _CHROME_ENTRY,
+            '/usr/bin/python3', '-I', '-S', '-B', '/preview_worker.py', json.dumps(request),
+        ]
+        lifecycle = ChromiumLifecycle(cancel)
+        try:
+            status, raw, stderr = run_bounded(argv, lifecycle, 22, max_bytes=300000,
+                                              pass_fds=(fd,), hard_deadline=deadline)
+        except OSError:
+            raise BrowserReadError('CHROME_LOCAL_LAUNCH_UNKNOWN') from None
+        finally:
+            if lifecycle.proof.get('command_released') and lifecycle.cleanup != 'VERIFIED':
+                _PREVIEW_CLEANUP_HELD.set()
+        if status != 0 and b'Failed to create NETLINK_ROUTE socket' in stderr:
+            raise BrowserReadError('CHROME_LOCAL_NET_NAMESPACE_DENIED')
+        require(status == 0, 'CHROME_LOCAL_PROCESS_UNKNOWN')
+        require(lifecycle.cleanup == 'VERIFIED' and lifecycle.proof.get('command_released'),
+                'CHROME_CLEANUP_UNKNOWN')
+        require(not cancel.cancelled, 'BROWSER_STOPPED')
+        try:
+            require(current_source() == source, 'CHROME_SOURCE_SEAL_DENIED')
+        except (OSError, ValueError):
+            raise BrowserReadError('CHROME_SOURCE_SEAL_DENIED') from None
+        try:
+            result = json.loads(raw)
+        except ValueError:
+            raise BrowserReadError('CHROME_LOCAL_READBACK_UNKNOWN') from None
+        return result, source
+
+
+def run_agent_lab(source, binding, converse, *, cancel, deadline, fence):
+    """Run one private Lab conversation through the existing PID/net admission."""
+    from runtime.meta_hackathon.runtime_adapter import current_source, sealed_source_path
+
+    cancel.check(deadline)
+    blocker = agent_preview_blocker()
+    require(blocker is None, blocker)
+    require(type(binding) is str and re.fullmatch('[a-f0-9]{64}', binding), 'LAB_BINDING_DENIED')
+    worker = 'runtime/browser_agent/agent_preview_worker.py'
+    lifecycle = ChromiumLifecycle(cancel)
+    try:
+        code = sealed_source_path(worker, root=ROOT).read_bytes()
+        require(current_source(expected_files={worker: hashlib.sha256(code).hexdigest()}) == source,
+                'CHROME_SOURCE_SEAL_DENIED')
+        with ExitStack() as stack:
+            fd = _sealed_input(stack, 'aioa-lab-worker', code)
+            argv = [
+                *_networkless_browser_argv(), '--setenv', 'AIOA_HOST_NETNS', os.readlink('/proc/self/ns/net'),
+                '--ro-bind-data', str(fd), '/preview_worker.py', *_PRIVATE_PROFILE,
+                '--', '/usr/bin/python3', '-I', '-S', '-B', '-c', _LAB_ENTRY,
+                '/usr/bin/python3', '-I', '-S', '-B', '/preview_worker.py', '--interact-lab', binding,
+            ]
+            status, trailing, stderr = _run_isolated_chromium(
+                argv, lifecycle, deadline, 65536, (fd,), converse=converse, fence=fence)
+        if (status != 0 and not lifecycle.proof.get('command_released')
+                and b'Failed to create NETLINK_ROUTE socket' in stderr):
+            raise BrowserReadError('CHROME_LOCAL_NET_NAMESPACE_DENIED')
+        require(status == 0 and not trailing and lifecycle.proof.get('command_released')
+                and lifecycle.cleanup == 'VERIFIED', 'LAB_CLEANUP_UNKNOWN')
+        cancel.check(deadline)
+    except BrowserReadError:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise BrowserReadError('LAB_WORKER_UNKNOWN') from None
+    finally:
+        if lifecycle.proof.get('command_released') and lifecycle.cleanup != 'VERIFIED':
+            _PREVIEW_CLEANUP_HELD.set()
+
+
+def read_mission_fixture(invocation, *, cancel, deadline):
+    """Render one passive local document with an owned, tmpfs-only profile."""
+    require(type(invocation) is str and re.fullmatch('[a-f0-9]{64}', invocation))
+    require(type(cancel) is ChromiumLifecycle and not cancel.cancelled, 'BROWSER_STOPPED')
+    require(time.monotonic() < deadline, 'BROWSER_TIMEOUT_UNKNOWN')
+    with os.fdopen(os.memfd_create('aioa-ph09-fixture'), 'w+b') as fixture:
+        fixture.write(_mission_document(MISSION_FIXTURE_TITLE, MISSION_FIXTURE_TEXT, invocation).encode())
+        fixture.seek(0)
+        fixture_fd = fixture.fileno()
+        argv = [
+            *_networkless_browser_argv(), '--ro-bind-data', str(fixture_fd), '/fixture.html',
+            *_PRIVATE_PROFILE, '--',
+            '/usr/bin/python3', '-I', '-S', '-B', '-c', _CHROME_ENTRY,
+            '/opt/google/chrome/chrome', '--headless', '--disable-gpu', '--disable-dev-shm-usage',
+            '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+            '--disable-sync', '--disable-extensions', '--disable-component-update',
+            '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND',
+            '--user-data-dir=/tmp/ph09-profile', '--dump-dom', MISSION_FIXTURE_URL,
+        ]
+        timeout = min(_MISSION_CHROME_TIMEOUT, deadline - time.monotonic())
+        require(timeout > 0, 'BROWSER_TIMEOUT_UNKNOWN')
+        try:
+            status, raw, stderr = run_bounded(argv, cancel, timeout, max_bytes=65536,
+                                              pass_fds=(fixture_fd,), hard_deadline=deadline)
+        except OSError:
+            raise BrowserReadError('CHROME_LOCAL_LAUNCH_UNKNOWN') from None
+        require(not cancel.cancelled, 'BROWSER_STOPPED')
+        require(time.monotonic() < deadline, 'BROWSER_TIMEOUT_UNKNOWN')
+        if status != 0:
+            # Release only fixed diagnostic codes. Never project raw process stderr.
+            if b'bwrap: loopback: Failed to create NETLINK_ROUTE socket: Operation not permitted' in stderr:
+                raise BrowserReadError('CHROME_LOCAL_NET_NAMESPACE_DENIED')
+            raise BrowserReadError('CHROME_LOCAL_PROCESS_UNKNOWN')
+        require(cancel.cleanup == 'VERIFIED' and cancel.proof.get('command_released'),
+                'CHROME_CLEANUP_UNKNOWN')
+        return _verify_mission_dom(raw, invocation)
 
 
 class _ProofParser(HTMLParser):

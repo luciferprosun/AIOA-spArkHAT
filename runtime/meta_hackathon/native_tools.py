@@ -8,6 +8,7 @@ from contextlib import contextmanager
 
 from runtime.core_admission import Capability
 from runtime.mcp_bridge import native_read, official_read
+from runtime.memory_patch.persistence._guardian_native import native_producer
 from runtime.memory_patch.errors import ErrorCode, MemoryPatchError
 from runtime.memory_patch.persistence.ports import RecordKind
 from runtime.mobile_gateway import wire
@@ -21,6 +22,12 @@ def _verified_read_result(host, payload, request_id):
         result = payload['result']
         receipt = result['receipt']
         fields = {'request_id', 'operation', 'source_sha', 'capsule_digest'}
+        if binding.get('operation') == 'github.code_context' and 'selection_sha256' in binding:
+            fields.add('selection_sha256')
+            if (not isinstance(binding['selection_sha256'], str) or not wire.HEX64.fullmatch(binding['selection_sha256'])
+                    or result['data'].get('selection_sha256') != binding['selection_sha256']
+                    or receipt.get('transport') != 'LIVE_GITHUB_APP_GET'):
+                raise wire.MobileError(409)
         if binding['operation'] == official_read.OPERATION:
             fields.add('permit_digest')
             if (binding['request_id'] != official_read.REQUEST_ID
@@ -49,6 +56,28 @@ def _verified_read_result(host, payload, request_id):
         raise wire.MobileError(409) from None
 
 
+def _managed_code_context(host, operation):
+    foundation = getattr(host, 'foundation', None)
+    return foundation is not None and foundation.spec.openrouter_coding and operation == 'github.code_context'
+
+
+def _selected_source(host, operation):
+    if _managed_code_context(host, operation):
+        source = host.foundation.spec.source_snapshot
+        if source.selected_paths:
+            host.managed_python.check_spec(host.foundation.spec)
+            return source
+    return None
+
+
+def _check_selected_read(host, selected):
+    host._require_qualified_operator()
+    enrollment = host.managed_python
+    native_read._require(host.foundation.spec.source_snapshot is selected
+        and enrollment.not_before <= time.time() < enrollment.expires_at, 'GITHUB_SELECTION_ENROLLMENT_EXPIRED')
+    enrollment.check_spec(host.foundation.spec)
+
+
 def chat_read_context(host,request_id):
     """Resolve an exact existing receipt, never caller-supplied tool output.
 
@@ -64,13 +93,33 @@ def chat_read_context(host,request_id):
     operation=receipt.get('operation')
     native_read._require(operation in ('github.repository', *native_read.VERIFIED_CONTEXT_OPERATIONS), 'CHAT_READ_BINDING_MISMATCH')
     expected={'schema':'aioa.native-tool-read-receipt.v1','request_id':request_id,'operation':operation,
-        'effect':'READ','authority':'LOCAL_NATIVE_OWNER_READ','transport':'LIVE_GITHUB_GET',
+        'effect':'READ','authority':'LOCAL_NATIVE_OWNER_READ',
+        'transport':'LIVE_GITHUB_APP_GET' if _managed_code_context(host, operation) else 'LIVE_GITHUB_GET',
         'source_sha':host.source[0],'capsule_digest':host.source[1],'core_instance_id':host.instance_id,
         'owner_scope_digest':host.mobile.owner_scope_digest,'automatic_retry':False}
     native_read._require(all(receipt.get(k)==v for k,v in expected.items()),'CHAT_READ_BINDING_MISMATCH')
+    if _managed_code_context(host, operation):
+        from runtime.mission.git_publish import AIOA_GITHUB_APP_ID, AIOA_GITHUB_INSTALLATION_ID
+
+        app = receipt.get('app_read')
+        native_read._require(type(app) is dict and app.get('app_id') == AIOA_GITHUB_APP_ID
+            and app.get('installation_id') == AIOA_GITHUB_INSTALLATION_ID
+            and type(app.get('scope_readback_sha256')) is str and wire.HEX64.fullmatch(app['scope_readback_sha256']),
+            'GITHUB_INSTALLATION_BINDING')
     observed=receipt.get('observed_at');now=int(time.time())
     native_read._require(type(observed) is int and observed<=now<observed+300,'CHAT_READ_EXPIRED')
     native_read.validate_context_data(operation,data)
+    selected = _selected_source(host, operation)
+    if selected is not None:
+        from runtime.mission.selected_publication import selection_rows
+        _check_selected_read(host, selected)
+        native_read._require(data.get('selection_sha256') == selected.digest
+            and receipt.get('selection_sha256') == selected.digest
+            and (data['commit_sha'], data['tree_sha']) == (selected.source_base_sha, selected.git_tree_sha)
+            and data['files'] == selection_rows(selected), 'GITHUB_SELECTION_READ_CHANGED')
+    else:
+        native_read._require('selection_sha256' not in data and 'selection_sha256' not in receipt,
+                             'GITHUB_SELECTION_READ_CHANGED')
     return {'schema':'aioa.chat.read-context.v1','trust':'UNTRUSTED_READ_DATA','request_id':request_id,
         'operation':operation,'observed_at':observed,'expires_at':observed+300,
         'source_sha':host.source[0],'capsule_digest':host.source[1],
@@ -98,13 +147,25 @@ def registry(host):
             receipt = _verified_read_result(host, payload, key.removeprefix('native-tool-read-'))['receipt']
         except wire.MobileError:
             continue
-        if (receipt.get('transport') == 'LIVE_GITHUB_GET'
-                and receipt['source_sha'] == host.source[0]
+        if receipt.get('transport') == 'LIVE_GITHUB_APP_GET' and _managed_code_context(host, receipt['operation']):
+            try:
+                chat_read_context(host, receipt['request_id'])
+            except (ValueError, wire.MobileError):
+                continue
+        elif receipt.get('transport') != 'LIVE_GITHUB_GET':
+            continue
+        if (
+                receipt['source_sha'] == host.source[0]
                 and receipt['capsule_digest'] == host.source[1]
                 and receipt.get('core_instance_id') == host.instance_id):
             reads.append(receipt)
     github={'status':'NOT_RUN','enabled':True,'repository':native_read.REPOSITORY,
             'context_inventory':native_read.context_inventory()}
+    selected = _selected_source(host, 'github.code_context')
+    if selected is not None:
+        from runtime.mission.selected_publication import selection_rows
+        github['enrolled_selection'] = {'base_ref': selected.ref, 'base_sha': selected.source_base_sha,
+            'tree_sha': selected.git_tree_sha, 'source_sha256': selected.digest, 'files': selection_rows(selected)}
     if reads:
         last=max(reads,key=lambda r:r['observed_at'])
         github.update(status='VERIFIED_READ',request_id=last['request_id'],observed_at=last['observed_at'],
@@ -189,7 +250,12 @@ def dispatch(host, owner, value):
             result['error_code']='TOOL_READ_TIMEOUT'
         return result
     official = value.get('operation') == official_read.OPERATION
+    selected = _selected_source(host, value.get('operation'))
     fields = {'op', 'request_id', 'operation'} | ({'approval'} if official else set())
+    if selected is not None:
+        fields.add('selection_sha256')
+        _check_selected_read(host, selected)
+        native_read._require(value.get('selection_sha256') == selected.digest, 'GITHUB_SELECTION_READ_CHANGED')
     if set(value) != fields:
         raise wire.MobileError(400)
     request, operation = value['request_id'], value['operation']
@@ -199,6 +265,8 @@ def dispatch(host, owner, value):
     key = 'native-tool-read-'+request
     binding = {'request_id': request, 'operation': operation,
                'source_sha': host.source[0], 'capsule_digest': host.source[1]}
+    if selected is not None:
+        binding['selection_sha256'] = selected.digest
     approval = None
     if official:
         if request != official_read.REQUEST_ID:
@@ -215,6 +283,7 @@ def dispatch(host, owner, value):
         raise
 
 
+@native_producer
 def _record_timeout(host,key,binding):
     """Same uncertain request/AUDIT/OUTBOX; never change VERIFIED or retry IO."""
     def failed(tx):
@@ -231,6 +300,7 @@ def _record_timeout(host,key,binding):
     host.mobile._run(Capability.COMMIT,failed)
 
 
+@native_producer
 def _perform_read(host,key,binding,operation,deadline,*,approval=None):
     with _read_lock(host.missions._lock,deadline):
         host.operator_principal()
@@ -251,6 +321,12 @@ def _perform_read(host,key,binding,operation,deadline,*,approval=None):
         from .runtime_adapter import ROOT
         if operation == official_read.OPERATION:
             value = official_read.run(host, approval, deadline)
+        elif _managed_code_context(host, operation):
+            selected = _selected_source(host, operation)
+            check = host._require_qualified_operator if selected is None else lambda: _check_selected_read(host, selected)
+            value = native_read.authenticated_code_context(check, deadline,
+                **({'selected_source': selected} if selected is not None else {}))
+            check()
         else:
             value = native_read.read(operation, ROOT, check=host._require_qualified_operator,
                                      deadline=deadline)  # Never inside retryable transaction.
@@ -265,6 +341,8 @@ def _perform_read(host,key,binding,operation,deadline,*,approval=None):
                    'core_instance_id': host.instance_id, 'owner_scope_digest': host.mobile.owner_scope_digest,
                    'observed_at': now, 'data_sha256': wire.digest(wire.canonical(value['data'])),
                    'transport': value['transport'], 'automatic_retry': False}
+        if _managed_code_context(host, operation):
+            receipt['app_read'] = value['app_read']
         result = {'data': value['data'], 'receipt': receipt, 'signature': host.identity.sign(receipt)}
         limit = official_read.BUDGET['receipt_bytes'] if approval else 48000
         if len(wire.canonical(result)) > limit:
@@ -284,6 +362,15 @@ def _perform_read(host,key,binding,operation,deadline,*,approval=None):
 
 def proposal(host, value):
     """Parse current verified Muse output as data. It grants zero authority."""
+    coding_fields = {'op', 'request_id', 'chat_request_id', 'read_request_id', 'title', 'body'}
+    if set(value) == coding_fields or (set(value) == coding_fields | {'include_spark_report'}
+                                       and value['include_spark_report'] is True):
+        if any(type(value[key]) is not str or not wire.HEX32.fullmatch(value[key])
+               for key in ('request_id', 'chat_request_id', 'read_request_id')):
+            raise wire.MobileError(400)
+        from .github_write import propose
+
+        return propose(host, value)
     if set(value) != {'op', 'request_id', 'chat_request_id'} or any(
             type(value[k]) is not str or not wire.HEX32.fullmatch(value[k]) for k in ('request_id', 'chat_request_id')):
         raise wire.MobileError(400)

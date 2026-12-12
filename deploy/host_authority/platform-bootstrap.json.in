@@ -1,0 +1,34 @@
+{
+  "schema": "aioa.host-authority-platform.bootstrap-candidate.v1",
+  "status": "BLOCKED_AUTH",
+  "activatable": false,
+  "entry_point": "runtime.host_authority_platform.open_protected_endpoint",
+  "protocol": {
+    "schema": "aioa.host-authority-platform.v1",
+    "version": 1,
+    "maximum_packet_bytes": 16384,
+    "transport": "private inherited AF_UNIX SOCK_SEQPACKET pair with SO_PASSCRED",
+    "descriptor_transfer": false
+  },
+  "supervisor": {
+    "auto_start": false,
+    "deployment_identity": null,
+    "separate_nonroot_identities": ["broker", "core", "console"],
+    "inherited_channels": null,
+    "local_and_peer_pidfds": null,
+    "boot_and_process_pins": null,
+    "runtime_and_dependency_manifest": null,
+    "owner_enrollment": null,
+    "protected_terminal_and_session": null,
+    "independent_host_qualification": null
+  },
+  "policykit": {
+    "action": "org.aioa.sparkhat.owner-mission-go",
+    "default": "no",
+    "qualified_flow_requires": "fresh auth_self for the exact local subject and displayed decision",
+    "authorization_retention": false,
+    "admin_fallback": false,
+    "effective_policy_evidence": null
+  },
+  "effect_authority": false
+}

@@ -1,0 +1,46 @@
+{
+  "schema": "aioa.direct-chat.account-qualification-evidence.v1",
+  "status": "UNVERIFIED",
+  "authority": "NONE",
+  "approved_all_in_nano_usd": null,
+  "exact_route": {
+    "connection": "openrouter",
+    "model": "qwen/qwen4-35b-a3b",
+    "upstream": "alibaba",
+    "region_to_qualify": "global",
+    "post": "https://openrouter.ai/api/v1/chat/completions",
+    "get": "https://openrouter.ai/api/v1/generation",
+    "generation_requests": 1,
+    "readback_requests": 1,
+    "fallbacks": 0,
+    "tools": [],
+    "retries": 0
+  },
+  "protected_record_envelope": {
+    "keys": ["observed", "independent_evidence_sha256"],
+    "digest_binding": "SHA-256 of canonical ASCII JSON. Each evidence digest points to an independently reviewed private receipt.",
+    "actual_records": null
+  },
+  "observed_field_sets": {
+    "effective-workspace.json": ["workspace_id", "credential_sha256", "model", "upstream", "endpoint", "region", "route_sha256", "byok", "presets", "plugins", "tools", "fallback", "price_caps_enforced"],
+    "token-meter.json": ["model", "upstream", "input_bound", "output_bound", "native_completion_excludes_reasoning", "completion_tokens_include_reasoning", "max_tokens_caps_visible_plus_reasoning"],
+    "settlement-contract.json": ["endpoint", "same_workspace", "lookup", "total_cost", "native_usage_and_reasoning_available"],
+    "billing-evidence.json": ["workspace_id", "currency", "hard_available_nano_usd", "expires_utc", "request_nano_usd", "extra_nano_usd", "tax_bps", "rounding_nano_usd"],
+    "owner-readiness.json": ["plan_sha256", "session_sha256", "source_sha256", "proposed_limit_nano_usd"]
+  },
+  "minimum_private_receipts": {
+    "workspace": ["workspace_id", "credential_provisioning_identity", "credential_sha256", "exclusive_key_scope", "service_tier", "route_digest", "account_switches", "workspace_hard_ceiling_nano_usd", "captured_utc"],
+    "tariff": ["catalog_sha256", "retrieved_at_utc", "model", "upstream", "endpoint", "context_length", "max_completion_tokens", "prompt_usd_per_token", "completion_usd_per_token", "input_cache_read_usd_per_token", "input_cache_write_usd_per_token", "request_usd", "other_fees_nano_usd", "tax_bps", "rounding_nano_usd", "enforced_max_price_wire_units", "source_and_receipt_sha256"],
+    "token_meter": ["request_max_tokens", "input_admission_units_and_token_bound_evidence", "post_prompt_tokens", "post_completion_tokens", "post_reasoning_tokens", "get_native_prompt_tokens", "get_native_completion_tokens", "get_native_reasoning_tokens", "visible_plus_reasoning_cap_evidence", "schema_and_receipt_sha256"],
+    "billing": ["workspace_id", "currency", "account_hard_cap_nano_usd", "remaining_credit_nano_usd", "reset_or_expiry_utc", "existing_liability_nano_usd", "complete_fixed_and_variable_fee_nano_usd", "tax_bps", "rounding_nano_usd", "ledger_line_and_invoice_reconciliation_sha256", "captured_utc"],
+    "tested_original_readback": ["workspace_id", "request_sha256", "post_response_sha256", "original_generation_id", "original_get_response_sha256", "model", "provider_name", "data_region", "post_usage_cost_usd", "get_total_cost_usd", "get_usage_usd", "invoiced_total_usd", "effect_counters", "original_id_readback_elapsed_ms", "captured_utc"],
+    "exact_turn": ["plan_sha256", "session_sha256", "source_sha256", "quote_sha256", "governor_policy_sha256", "epoch", "reviewed_utc", "expires_utc", "reserved_nano_usd", "owner_grant_receipt_sha256"]
+  },
+  "generation_dependent_evidence": {
+    "status": "SEPARATE_OWNER_AUTHORIZATION_REQUIRED",
+    "missing": "A real, original-ID response and matching complete same-workspace charge for one bounded text generation, with actual token and routing observations.",
+    "executed": false,
+    "maximum_spend_nano_usd": null,
+    "observed_receipt_sha256": null
+  }
+}

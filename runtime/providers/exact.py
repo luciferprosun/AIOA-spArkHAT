@@ -15,10 +15,18 @@ import ssl
 import threading
 import time
 from contextlib import nullcontext
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
+from decimal import Decimal
+import hashlib
+import hmac
 from urllib.parse import urlsplit
 
 from .messages import ChatMessage
+from runtime.mission.model_entrypoint import AgentInvocationContext, ModelEntrypoint
+
+
+NOSANA_MODEL_ID = 'qwen/qwen3.8-27b'
+PAID_QUESTION_MODEL = 'qwen/qwen4-35b-a3b'
 
 
 def sanitize_diagnostics(value) -> dict:
@@ -33,8 +41,8 @@ def sanitize_diagnostics(value) -> dict:
     result = {}
     def safe_string(item):
         return (type(item) is str and len(item) <= 180
-                and not re.search(r'(?i)(bearer|sk-|akia|asia|neb_|nebius_|v1\.[A-Za-z0-9_-]{16,}\.|secret|password|authorization)', item))
-    if value.get('provider') in ('nebius', 'openrouter'):
+                and not re.search(r'(?i)(bearer|sk-|akia|asia|neb_|nebius_|nos_|v1\.[A-Za-z0-9_-]{16,}\.|secret|password|authorization)', item))
+    if value.get('provider') in ('nebius', 'nosana', 'openrouter'):
         result['provider'] = value['provider']
     for key in ('requested_model', 'reported_model'):
         item = value.get(key)
@@ -105,8 +113,11 @@ class CancellationToken:
             self.cancel()
 
     def cancel(self):
-        self._event.set()
+        self._signal()
         self.interrupt_transport()
+
+    def _signal(self):
+        self._event.set()
 
     def interrupt_transport(self):
         with self._lock:
@@ -135,11 +146,16 @@ class ExactRequest:
     response_schema_json: str | None = None
     transport_scope: str = 'LIVE'
     bound_reasoning_tokens: bool = False
+    free_openrouter_route: str | None = None
+    require_framed_response: bool = False
+    direct_chat: bool = False
+    invocation: AgentInvocationContext | None = field(default=None, repr=False, compare=False)
 
     def validate(self):
-        if type(self.bound_reasoning_tokens) is not bool:
+        if any(type(value) is not bool for value in (self.bound_reasoning_tokens, self.require_framed_response,
+                                                     self.direct_chat)):
             raise ExactCallError('INVALID_REQUEST_LIMIT')
-        if self.provider_connection_id not in {'openrouter', 'nebius'}:
+        if self.provider_connection_id not in {'openrouter', 'nebius', 'nosana', 'openai-compat'}:
             raise ExactCallError('UNSUPPORTED_STRICT_CPL')
         if (not isinstance(self.requested_model, str)
                 or len(self.requested_model) > 180
@@ -147,6 +163,17 @@ class ExactRequest:
                 or (self.provider_connection_id == 'openrouter'
                     and self.requested_model.lower() in {'openrouter/auto', 'openrouter/free', 'openrouter/router', 'free/router'})):
             raise ExactCallError('EXACT_MODEL_REQUIRED')
+        if self.provider_connection_id == 'openai-compat':
+            from .openai_compatible import LLAMA_MODEL
+
+            if (self.requested_model != LLAMA_MODEL or self.response_schema_json is not None
+                    or self.bound_reasoning_tokens):
+                raise ExactCallError('MOD_COMPAT_DIRECT_CHAT_REQUIRED')
+        if self.provider_connection_id == 'nosana':
+            if self.requested_model != NOSANA_MODEL_ID:
+                raise ExactCallError('NOSANA_MODEL_NOT_PINNED')
+            if self.transport_scope != 'TEST':
+                raise ExactCallError('NOSANA_LIVE_QUALIFICATION_REQUIRED')
         for value, maximum in [(self.max_output_tokens, 4096),
                                (self.max_input_tokens, 65536), (self.max_response_bytes, 262144)]:
             if type(value) is not int or not 1 <= value <= maximum:
@@ -156,12 +183,29 @@ class ExactRequest:
             raise ExactCallError('INVALID_TIMEOUT')
         if self.transport_scope not in {'TEST', 'LIVE'}:
             raise ExactCallError('INVALID_TRANSPORT_SCOPE')
+        if self.require_framed_response and (self.provider_connection_id != 'openrouter'
+                                             or self.transport_scope != 'LIVE'
+                                             or not self.requested_model.endswith(':free')):
+            raise ExactCallError('FREE_OPENROUTER_BINDING_DENIED')
+        if self.free_openrouter_route is not None and (
+                self.provider_connection_id != 'openrouter' or self.transport_scope != 'LIVE'
+                or not self.requested_model.endswith(':free')
+                or type(self.free_openrouter_route) is not str
+                or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,62}', self.free_openrouter_route)):
+            raise ExactCallError('FREE_OPENROUTER_BINDING_DENIED')
         if not isinstance(self.messages, tuple) or not 1 <= len(self.messages) <= 8:
             raise ExactCallError('INVALID_MESSAGES')
         for message in self.messages:
             if (not isinstance(message, ChatMessage) or message.role not in {'system', 'user', 'assistant'}
                     or not isinstance(message.content, str) or not message.content.strip()):
                 raise ExactCallError('INVALID_MESSAGES')
+        if self.direct_chat and (
+                self.provider_connection_id != 'openrouter' or self.response_schema_json is not None
+                or self.free_openrouter_route is not None or self.bound_reasoning_tokens
+                or self.require_framed_response or len(self.messages) % 2
+                or tuple(message.role for message in self.messages)
+                != ('system', 'user') + ('assistant', 'user') * (len(self.messages) // 2 - 1)):
+            raise ExactCallError('DIRECT_CHAT_REQUEST_INVALID')
         # Conservative admission units, including framing, never a claim of
         # measured usage. Live policy must explicitly acknowledge this bound.
         if self.input_bound() > self.max_input_tokens:
@@ -184,10 +228,13 @@ class ProviderResult:
     finish_reason: str
     transport_scope: str
     latency_ms: int | None = None
+    cost_usd: str | None = None
 
     def metadata(self):
         payload = asdict(self)
         payload.pop('content')
+        if self.cost_usd is None:
+            payload.pop('cost_usd')
         return payload
 
 
@@ -232,6 +279,25 @@ def decode_response(raw: bytes, request: ExactRequest) -> ProviderResult:
         if len(content.encode('utf-8')) > request.max_output_tokens * 16:
             raise ExactCallError('OUTPUT_SIZE_EXCEEDED')
         usage = payload.get('usage')
+        cost = None
+        if request.free_openrouter_route is not None:
+            # A zero-price request still needs independent usage and billing readback.
+            reported_provider = payload.get('provider')
+            billed = usage.get('cost') if type(usage) is dict else None
+            if (not isinstance(reported_provider, str)
+                    or reported_provider.lower() != request.free_openrouter_route
+                    or type(billed) not in (int, float, str)
+                    or len(str(billed)) > 32):
+                raise ExactCallError('FREE_OPENROUTER_RECEIPT_REQUIRED')
+            try:
+                zero = Decimal(str(billed)) == 0
+            except ArithmeticError:
+                zero = False
+            if not zero:
+                raise ExactCallError('FREE_OPENROUTER_COST_NOT_ZERO')
+            if not {'prompt_tokens', 'completion_tokens', 'total_tokens', 'cost'} <= set(usage):
+                raise ExactCallError('FREE_OPENROUTER_RECEIPT_REQUIRED')
+            cost = '0'
         if usage is not None:
             if not isinstance(usage, dict):
                 raise ValueError('usage must be an object')
@@ -245,8 +311,16 @@ def decode_response(raw: bytes, request: ExactRequest) -> ProviderResult:
         request_id = payload.get('id')
         if request_id is not None and (not isinstance(request_id, str) or len(request_id) > 256):
             raise ValueError('invalid request id')
+        if request.provider_connection_id == 'nosana' and (
+                not request_id or request_id != request_id.strip() or usage is None
+                or set(usage) != {'prompt_tokens', 'completion_tokens', 'total_tokens'}
+                or usage['total_tokens'] != usage['prompt_tokens'] + usage['completion_tokens']):
+            raise ExactCallError('NOSANA_FIXTURE_RECEIPT_REQUIRED')
+        if cost is not None and not request_id:
+            raise ExactCallError('FREE_OPENROUTER_RECEIPT_REQUIRED')
         return ProviderResult(content.strip(), request.provider_connection_id, request.requested_model,
-                              reported, 'EXACT_MATCH', request_id, usage, 'stop', request.transport_scope)
+                              reported, 'EXACT_MATCH', request_id, usage, 'stop', request.transport_scope,
+                              cost_usd=cost)
     except ExactCallError as error:
         raise ExactCallError(error.code, safe_metadata=metadata) from None
     except (UnicodeError, ValueError, KeyError, TypeError, IndexError, RecursionError) as error:
@@ -263,6 +337,12 @@ def exact_request_body(request: ExactRequest) -> bytes:
     # Nebius documents this field as bounding visible AND reasoning tokens.
     # Opt-in preserves existing non-reasoning transport contracts.
     payload['max_completion_tokens' if request.bound_reasoning_tokens else 'max_tokens'] = request.max_output_tokens
+    if request.free_openrouter_route is not None:
+        payload['provider'] = {'only': [request.free_openrouter_route], 'allow_fallbacks': False,
+                               'require_parameters': True,
+                               'max_price': {'prompt': '0', 'completion': '0', 'request': '0'}}
+        payload['plugins'] = [{'id': name, 'enabled': False}
+                              for name in ('web', 'file-parser', 'response-healing')]
     if request.response_schema_json is not None:
         try:
             schema = json.loads(request.response_schema_json)
@@ -304,14 +384,127 @@ class _SettlementHTTPResponse(http.client.HTTPResponse):
         raise ExactCallError('INCOMPLETE_HTTP_TRAILERS')
 
 
+def _read_paid_frame(response, limit, check):
+    """Accept a single length or completely framed chunked JSON response."""
+    lengths = response.headers.get_all('Content-Length', [])
+    encodings = response.headers.get_all('Transfer-Encoding', [])
+    content_types = response.headers.get_all('Content-Type', [])
+    if (response.status != 200 or response.version != 11 or len(content_types) != 1
+            or content_types[0].partition(';')[0].strip().lower() != 'application/json'
+            or response.headers.get_all('Content-Encoding', [])
+            or len(lengths) + len(encodings) != 1):
+        raise ExactCallError('PAID_HTTP_RESPONSE_HELD')
+    length = None
+    if lengths:
+        if response.chunked or not re.fullmatch(r'[0-9]{1,6}', lengths[0]):
+            raise ExactCallError('UNSUPPORTED_HTTP_FRAMING')
+        length = int(lengths[0])
+        if not 0 < length <= limit:
+            raise ExactCallError('HTTP_BODY_LIMIT_EXCEEDED')
+    elif encodings[0].lower() != 'chunked' or not response.chunked:
+        raise ExactCallError('UNSUPPORTED_HTTP_FRAMING')
+    body = bytearray()
+    while not response.isclosed():
+        if len(body) == length:
+            break
+        check()
+        chunk = response.read1(min(8192, limit + 1 - len(body)))
+        if not chunk:
+            break
+        body.extend(chunk)
+        if len(body) > limit:
+            raise ExactCallError('HTTP_BODY_LIMIT_EXCEEDED')
+    if not body or (len(body) != length if length is not None else not response.trailers_complete):
+        raise ExactCallError('INCOMPLETE_HTTP_BODY')
+    return bytes(body)
+
+
+def _exchange_paid_direct(manager, execution, call, provider, cancel, deadline):
+    """Private wire entry. The owning Core claims each exact I/O edge once."""
+    from runtime.host_authority_platform.core import require_direct_chat_authority
+
+    from .paid_openrouter import COMPLETIONS_URL, GENERATION_URL, _PaidDirectProvider
+
+    require_direct_chat_authority(execution, manager, 'connect', call)
+    parsed = urlsplit(call.url)
+    if (type(provider) is not _PaidDirectProvider
+            or provider.authorization_sha256 != execution.admission.authorization_sha256):
+        raise ExactCallError('DIRECT_CHAT_PROVIDER_BINDING_CHANGED')
+    key = provider.credential
+    if (type(key) is not str or re.fullmatch(r'sk-or-v1-[0-9a-f]{64}', key) is None
+            or not hmac.compare_digest(hashlib.sha256(key.encode('ascii')).hexdigest(), execution.credential_sha256)):
+        raise ExactCallError('DIRECT_CHAT_CREDENTIAL_CHANGED')
+    if (call.method == 'POST' and call.url == COMPLETIONS_URL and type(call.body) is bytes):
+        ModelEntrypoint.wire(execution.call.exact, call.body)
+        path = parsed.path
+    elif (call.method == 'GET' and call.url == GENERATION_URL + '?' + parsed.query and call.body is None
+          and re.fullmatch(r'id=gen-[0-9A-Za-z-]{1,112}', parsed.query)):
+        path = parsed.path + '?' + parsed.query
+    else:
+        raise ExactCallError('PAID_REQUEST_BINDING_CHANGED')
+    call_deadline = min(deadline, time.monotonic() + call.timeout_seconds)
+    cancel.check(call_deadline)
+    connection = http.client.HTTPSConnection('openrouter.ai', timeout=max(.001, call_deadline - time.monotonic()),
+                                             context=ssl.create_default_context(cafile='/etc/ssl/certs/ca-certificates.crt'))
+    connection.response_class = _SettlementHTTPResponse
+    connection.auto_open = 0
+    watchdog = threading.Timer(max(.001, call_deadline - time.monotonic()), cancel.interrupt_transport)
+    watchdog.daemon = True
+    try:
+        cancel.attach(connection)
+        watchdog.start()
+        connection.connect()
+        cancel.track_socket(connection.sock)
+
+        def check():
+            cancel.check(call_deadline)
+            if connection.sock is not None:
+                connection.sock.settimeout(max(.001, call_deadline - time.monotonic()))
+
+        check()
+        require_direct_chat_authority(execution, manager, 'send', call)
+        check()
+        headers = {'Authorization': 'Bearer ' + key, 'Accept': 'application/json', 'Accept-Encoding': 'identity'}
+        if call.method == 'POST':
+            headers['Content-Type'] = 'application/json'
+        connection.request(call.method, path, call.body, headers)
+        check()
+        return _read_paid_frame(connection.getresponse(), call.max_response_bytes, check)
+    except (TimeoutError, socket.timeout):
+        raise ExactCallError('CANCELLED' if cancel.cancelled else 'TRANSPORT_TIMEOUT') from None
+    except (OSError, http.client.HTTPException, ValueError):
+        raise ExactCallError('CANCELLED' if cancel.cancelled else 'PAID_TRANSPORT_HELD') from None
+    finally:
+        watchdog.cancel()
+        cancel.detach()
+        connection.close()
+
+
 def generate_http_exact(adapter, request: ExactRequest, cancel: CancellationToken,
                         deadline: float, *, fixture: bool = False, before_send=None,
                         begin_post=None) -> ProviderResult:
     request.validate()
+    if request.direct_chat:
+        if not fixture:
+            from runtime.host_authority_platform.core import require_direct_chat_authority
+
+            require_direct_chat_authority()
+        if before_send is None or begin_post is None:
+            raise ExactCallError('DIRECT_CHAT_FIXTURE_FENCE_REQUIRED')
+    if (request.provider_connection_id == 'openrouter' and request.requested_model.lower() == PAID_QUESTION_MODEL
+            and not fixture):
+        raise ExactCallError('PAID_HOST_AUTHORITY_REQUIRED')
     cancel.check(deadline)
+    if request.require_framed_response and (fixture or request.free_openrouter_route is None):
+        raise ExactCallError('FREE_OPENROUTER_BINDING_DENIED')
     if (adapter.provider != request.provider_connection_id
             or adapter.model != request.requested_model):
         raise ExactCallError('CONNECTION_BINDING_MISMATCH')
+    if request.provider_connection_id == 'nosana' and not fixture:
+        raise ExactCallError('NOSANA_LIVE_QUALIFICATION_REQUIRED')
+    compat = request.provider_connection_id == 'openai-compat'
+    if compat and (not adapter.api_key or any(adapter.api_key in message.content for message in request.messages)):
+        raise ExactCallError('MOD_PROTECTED_VALUE')
     parsed = urlsplit(adapter.base_url)
     if fixture:
         if (request.transport_scope != 'TEST' or parsed.scheme != 'http'
@@ -333,12 +526,17 @@ def generate_http_exact(adapter, request: ExactRequest, cancel: CancellationToke
         raise ExactCallError('INVALID_ENDPOINT')
     started = time.monotonic()
     body = exact_request_body(request)
+    if request.invocation is not None or not fixture:
+        invocation_receipt = ModelEntrypoint.wire(request, body)
+    else:
+        invocation_receipt = None
     timeout = min(request.timeout_seconds, deadline - time.monotonic())
     call_deadline = min(deadline, time.monotonic() + timeout)
     connection_class = http.client.HTTPConnection if fixture else http.client.HTTPSConnection
     kwargs = {} if fixture else {'context': ssl.create_default_context()}
     connection = connection_class(parsed.hostname, parsed.port, timeout=max(.001, timeout), **kwargs)
-    if begin_post is not None:
+    require_frame = begin_post is not None or request.require_framed_response
+    if require_frame:
         connection.response_class = _SettlementHTTPResponse
     connection.auto_open = 0  # A cancelled connection must never silently reconnect.
     cancel.attach(connection)
@@ -352,10 +550,15 @@ def generate_http_exact(adapter, request: ExactRequest, cancel: CancellationToke
     watchdog.daemon = True
     watchdog.start()
 
-    def check_call():
-        cancel.check(call_deadline)
-        if expired.is_set():
-            raise ExactCallError('TRANSPORT_TIMEOUT')
+    def check_call(safe_metadata=None):
+        try:
+            cancel.check(call_deadline)
+            if expired.is_set():
+                raise ExactCallError('TRANSPORT_TIMEOUT')
+        except ExactCallError as error:
+            if safe_metadata is None:
+                raise
+            raise ExactCallError(error.code, safe_metadata=safe_metadata) from None
 
     http_status = None
     try:
@@ -373,23 +576,32 @@ def generate_http_exact(adapter, request: ExactRequest, cancel: CancellationToke
             check_call()
             if begin_post is not None:
                 begin_post()
-            connection.request('POST', parsed.path.rstrip('/') + '/chat/completions', body,
-                               {'Authorization': 'Bearer ' + adapter.api_key,
-                                'Content-Type': 'application/json', 'Accept': 'application/json'})
+            headers = {'Authorization': 'Bearer ' + adapter.api_key,
+                       'Content-Type': 'application/json', 'Accept': 'application/json'}
+            if request.direct_chat:
+                headers['X-AIOA-Fixture-Profile'] = 'direct-chat-v1'
+            connection.request('POST', parsed.path.rstrip('/') + '/chat/completions', body, headers)
         check_call()
         response = connection.getresponse()
         http_status = response.status
         length = response.getheader('Content-Length')
-        if begin_post is not None:
+        if require_frame:
             encoding = response.getheader('Transfer-Encoding')
             if (encoding is not None and (encoding.lower() != 'chunked' or length is not None)
                     or response.chunked != (encoding is not None)):
                 raise ExactCallError('UNSUPPORTED_HTTP_FRAMING')
-        if length is not None and (not length.isdigit() or int(length) > request.max_response_bytes):
+        if request.require_framed_response and length is None and not response.chunked:
+            raise ExactCallError('INCOMPLETE_HTTP_FRAMING')
+        if length is not None and ((request.require_framed_response and not length.isascii())
+                                   or not length.isdigit() or int(length) > request.max_response_bytes):
             raise ExactCallError('HTTP_BODY_LIMIT_EXCEEDED')
+        expected_length = int(length) if length is not None else None
         chunks = []
         received = 0
         while not response.isclosed():
+            if request.require_framed_response and (received == expected_length
+                    or (response.chunked and getattr(response, 'trailers_complete', False) is True)):
+                break
             check_call()
             if transport_socket is not None:
                 transport_socket.settimeout(max(.001, call_deadline - time.monotonic()))
@@ -400,23 +612,39 @@ def generate_http_exact(adapter, request: ExactRequest, cancel: CancellationToke
             received += len(chunk)
             if received > request.max_response_bytes:
                 raise ExactCallError('HTTP_BODY_LIMIT_EXCEEDED')
-        if length is not None and received != int(length):
+        if expected_length is not None and received != expected_length:
             raise ExactCallError('INCOMPLETE_HTTP_BODY')
         # For a paid coding call, a complete HTTP frame is already evidence.
         # Cancellation-induced EOF on a close-delimited response is ambiguous.
         framed = (length is not None and not response.chunked
                   or getattr(response, 'trailers_complete', False) is True)
-        if begin_post is None or not framed:
+        if not require_frame or not framed:
             check_call()
-        if begin_post is not None and not framed:
+        if require_frame and not framed:
             raise ExactCallError('INCOMPLETE_HTTP_FRAMING')
         if response.status != 200:
+            if request.require_framed_response:
+                check_call()
             # The error body has already been bounded. Do not expose it at all.
             raise ExactCallError(f'PROVIDER_HTTP_{response.status}')
-        result = decode_response(b''.join(chunks), request)
+        try:
+            result = decode_response(b''.join(chunks), request)
+        except ExactCallError as error:
+            if request.require_framed_response:
+                check_call(error.safe_metadata)
+            raise
+        if compat and any(adapter.api_key in value for value in (result.content, result.request_id or '')):
+            raise ExactCallError('MOD_SENSITIVE_RESPONSE')
+        if request.require_framed_response:
+            # A complete, independently framed response can identify the
+            # original request. A stopped call cannot deliver its result.
+            check_call({'request_id': result.request_id})
+        if invocation_receipt is not None:
+            ModelEntrypoint.observe(request, invocation_receipt, usage=result.usage, cost=result.cost_usd)
         return replace(result, latency_ms=max(0, int((time.monotonic() - started) * 1000)))
     except ExactCallError as error:
-        raise ExactCallError(error.code, safe_metadata={**error.safe_metadata,
+        metadata = {} if compat else error.safe_metadata
+        raise ExactCallError(error.code, safe_metadata={**metadata,
             'latency_ms': max(0, int((time.monotonic() - started) * 1000)),
             'http_status': http_status}) from None
     except (TimeoutError, socket.timeout):

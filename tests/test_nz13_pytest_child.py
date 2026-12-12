@@ -125,11 +125,11 @@ class PytestChildTests(unittest.TestCase):
 
     def test_host_framework_entrypoint_refuses_before_importing_pytest(self):
         module = self.api()
-        self.assertNotIn('pytest', sys.modules)
+        prior = sys.modules.get('pytest')
         with patch.object(module.importlib, 'import_module', side_effect=AssertionError('NO_PACKAGE_IMPORT')), \
                 self.assertRaisesRegex(ValueError, '^SANDBOX_ONLY_RECIPE$'):
             module.run_pytest()
-        self.assertNotIn('pytest', sys.modules)
+        self.assertIs(sys.modules.get('pytest'), prior)
 
 
     def test_actual_function_producer_counts_v4_lf_and_keeps_legacy_boundary(self):
