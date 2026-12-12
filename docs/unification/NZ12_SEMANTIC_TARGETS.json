@@ -17198,8 +17198,8 @@
     },
     "runtime/meta_hackathon/runtime_adapter.py": {
       "path": "runtime/meta_hackathon/runtime_adapter.py",
-      "git_blob": "4e765a9042b71836f2f5ea68822848f329393739",
-      "sha256": "f2afc2fd045458f43cfd912587fb6735d44f13ad25155f4686373c6841501386",
+      "git_blob": "1c2d19250788b58a74c57b9031adeaec3329115c",
+      "sha256": "a6776c54cd986819be241e33e2e7040f6776e190d580e35514366e4dfaf0cc77",
       "definitions": [
         {
           "name": "__getattr__",
@@ -17207,131 +17207,131 @@
         },
         {
           "name": "sealed_source_path",
-          "line": 260
+          "line": 263
         },
         {
           "name": "current_source",
-          "line": 274
+          "line": 277
         },
         {
           "name": "OfflineMetaComposition",
-          "line": 292
+          "line": 295
         },
         {
           "name": "_desktop_operator_uid",
-          "line": 379
+          "line": 382
         },
         {
           "name": "NativeMobileComposition",
-          "line": 409
+          "line": 412
         },
         {
           "name": "__init__",
-          "line": 293
+          "line": 296
         },
         {
           "name": "enable_unified",
-          "line": 334
+          "line": 337
         },
         {
           "name": "close",
-          "line": 370
+          "line": 373
         },
         {
           "name": "__init__",
-          "line": 416
+          "line": 419
         },
         {
           "name": "_initialize",
-          "line": 529
+          "line": 532
         },
         {
           "name": "_record_initial_admission",
-          "line": 657
-        },
-        {
-          "name": "readiness",
-          "line": 668
-        },
-        {
-          "name": "operator_principal",
-          "line": 672
-        },
-        {
-          "name": "_chat_authority",
-          "line": 687
-        },
-        {
-          "name": "_chat_credit_authority",
-          "line": 707
-        },
-        {
-          "name": "qualify_tls",
-          "line": 729
-        },
-        {
-          "name": "_require_qualified_operator",
-          "line": 776
-        },
-        {
-          "name": "public_settings",
-          "line": 782
-        },
-        {
-          "name": "model_calls",
-          "line": 788
-        },
-        {
-          "name": "operator_auth_status",
-          "line": 794
-        },
-        {
-          "name": "renew_operator",
-          "line": 809
-        },
-        {
-          "name": "_renew_foundation",
-          "line": 882
-        },
-        {
-          "name": "operator_request",
-          "line": 958
-        },
-        {
-          "name": "_operator_request",
-          "line": 967
-        },
-        {
-          "name": "_close_native",
-          "line": 1043
-        },
-        {
-          "name": "close",
-          "line": 1101
-        },
-        {
-          "name": "fixture",
-          "line": 315
-        },
-        {
-          "name": "record",
           "line": 660
         },
         {
-          "name": "inspect",
-          "line": 1030
+          "name": "readiness",
+          "line": 671
+        },
+        {
+          "name": "operator_principal",
+          "line": 675
+        },
+        {
+          "name": "_chat_authority",
+          "line": 690
+        },
+        {
+          "name": "_chat_credit_authority",
+          "line": 710
+        },
+        {
+          "name": "qualify_tls",
+          "line": 732
+        },
+        {
+          "name": "_require_qualified_operator",
+          "line": 779
+        },
+        {
+          "name": "public_settings",
+          "line": 785
+        },
+        {
+          "name": "model_calls",
+          "line": 791
+        },
+        {
+          "name": "operator_auth_status",
+          "line": 797
+        },
+        {
+          "name": "renew_operator",
+          "line": 812
+        },
+        {
+          "name": "_renew_foundation",
+          "line": 885
+        },
+        {
+          "name": "operator_request",
+          "line": 961
+        },
+        {
+          "name": "_operator_request",
+          "line": 970
+        },
+        {
+          "name": "_close_native",
+          "line": 1046
+        },
+        {
+          "name": "close",
+          "line": 1104
+        },
+        {
+          "name": "fixture",
+          "line": 318
         },
         {
           "name": "record",
-          "line": 932
+          "line": 663
+        },
+        {
+          "name": "inspect",
+          "line": 1033
+        },
+        {
+          "name": "record",
+          "line": 935
         },
         {
           "name": "revoke",
-          "line": 1022
+          "line": 1025
         },
         {
           "name": "record",
-          "line": 856
+          "line": 859
         }
       ],
       "symbolic_callees": [
@@ -17570,7 +17570,7 @@
         "x509.load_der_x509_certificate"
       ],
       "call_site_count": 568,
-      "call_sites_sha256": "181922035eda850240b9b8494bc2ccfbcffee6a31e455e790bb6b9a2daec1811"
+      "call_sites_sha256": "f75c75c0d1e107db4a245631dc3e4364bfe93e7fc5a25e0bd5bafe944efcd14c"
     },
     "runtime/mission/dependency_lock.py": {
       "path": "runtime/mission/dependency_lock.py",

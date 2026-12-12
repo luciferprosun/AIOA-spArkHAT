@@ -143,14 +143,26 @@ class SparkhatBrowser:
         self._playwright: Playwright | None = None
         self._context: BrowserContext | None = None
         self._page: Page | None = None
+        self._qualification = None
 
     # -- lifecycle ----------------------------------------------------
-    def launch(self, start_url: str | None = None) -> Page:
+    def launch(self, start_url: str | None = None, *, qualification=None) -> Page:
         """Launch a persistent context. Raises ProfileLocked if the
         profile is already in use. Returns the first page."""
-        require_qualified_launch(self.allowlist, exact_urls=isinstance(self.allowlist, SessionURLs),
-                                 download_capture=self._download_sink is not None,
-                                 proxy_configured=any(arg.startswith("--proxy-") for arg in self.extra_chromium_args))
+        flags = self.extra_chromium_args
+        if qualification is None:
+            require_qualified_launch(self.allowlist, exact_urls=isinstance(self.allowlist, SessionURLs),
+                                     download_capture=self._download_sink is not None,
+                                     proxy_configured=any(arg.startswith("--proxy-") for arg in flags))
+        else:
+            from .p1_launch import PrivateQualification
+
+            if (type(qualification) is not PrivateQualification or start_url is not None or not self.headless
+                    or flags or self._download_sink is not None
+                    or self.executable_path != "/opt/google/chrome/chrome"):
+                raise BlockedUrl("P1_LAUNCH_SCOPE_DENIED")
+            qualification.check(self.profile.profile_dir)
+            flags = (*qualification.proxy, "--disable-background-networking", "--disable-component-update")
         if self._context is not None:
             raise RuntimeError("OWNER_BROWSER_ALREADY_RUNNING")
         if start_url:
@@ -164,7 +176,7 @@ class SparkhatBrowser:
             launch_kwargs: dict = {
                 "user_data_dir": str(self.profile.profile_dir),
                 "headless": self.headless,
-                "args": [*CHROMIUM_ARGS, *self.extra_chromium_args],
+                "args": [*CHROMIUM_ARGS, *flags],
                 "accept_downloads": self._download_sink is not None,
                 "service_workers": "block",
                 # Opt back INTO the sandbox: Playwright disables it
@@ -173,8 +185,15 @@ class SparkhatBrowser:
             }
             if self.executable_path:
                 launch_kwargs["executable_path"] = self.executable_path
+            if qualification is not None:
+                # The single worker installs the private Fetch policy before
+                # requesting any navigation. The relay cannot dial upstream
+                # before its parent validates this live process.
+                launch_kwargs.update(java_script_enabled=False, permissions=[],
+                                     ignore_default_args=["--disable-popup-blocking"])
             self._context = self._playwright.chromium.launch_persistent_context(**launch_kwargs)
-            self._context.route("**/*", self._route_handler)
+            if qualification is None:
+                self._context.route("**/*", self._route_handler)
             self._context.route_web_socket("**/*", lambda socket: socket.close(code=1008))
             self.profile.require_running()
             if self._download_sink is not None:
@@ -183,7 +202,10 @@ class SparkhatBrowser:
                     self._watch_downloads(page)
             self.profile.write_status("agent_active")
             pages = self._context.pages
+            if qualification is not None and (len(pages) > 1 or any(page.url != "about:blank" for page in pages)):
+                raise BlockedUrl("P1_INITIAL_PAGE_DENIED")
             self._page = pages[0] if pages else self._context.new_page()
+            self._qualification = qualification
             if start_url:
                 self.goto(start_url)
             return self._page
@@ -252,6 +274,8 @@ class SparkhatBrowser:
     # -- navigation / agent actions (post-login only) -----------------
     def goto(self, url: str, **kwargs):
         """Navigation guard: blocked URLs raise before any request."""
+        if self._qualification is not None:
+            self._qualification.scope.check_url(url, allowed=lambda: not self.profile.stop_requested())
         self.allowlist.check(url)
         if self.profile.stop_requested():
             raise BlockedUrl("OWNER_BROWSER_STOPPED")
@@ -410,6 +434,7 @@ class SparkhatBrowser:
         finally:
             self._context = None
             self._page = None
+            self._qualification = None
         try:
             if self._playwright is not None:
                 self._playwright.stop()

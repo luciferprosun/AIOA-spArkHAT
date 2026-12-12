@@ -300,6 +300,72 @@ def verify_public_processes(scope: PublicHttpsScope, *, launcher_pid: int, chrom
         raise ValueError(SYSTEM_EGRESS_UNVERIFIED) from None
 
 
+class PublicProcessBinding:
+    """Recheck the live relay and namespace against the launcher-owned proof."""
+
+    def __init__(self, scope, lifecycle, *, chromium_pid, broker_pid, port, profile, allowed):
+        from runtime.browser_agent.chrome_process_read import ChromiumLifecycle
+
+        if type(lifecycle) is not ChromiumLifecycle or not lifecycle.proof.get("command_released"):
+            raise BlockedUrl(SYSTEM_EGRESS_UNVERIFIED)
+        open_pidfd = getattr(os, "pidfd_open", None)
+        if not callable(open_pidfd):
+            raise BlockedUrl("P1_PIDFD_UNAVAILABLE")
+        self._scope = scope
+        self._lifecycle = lifecycle
+        self._identities = (chromium_pid, broker_pid)
+        self._port = port
+        self._profile = profile
+        self._allowed = allowed
+        self._descriptors = []
+        try:
+            for pid in (lifecycle.proof["init_pid"], chromium_pid, broker_pid):
+                if type(pid) is not int or pid <= 1:
+                    raise BlockedUrl(SYSTEM_EGRESS_UNVERIFIED)
+                self._descriptors.append(open_pidfd(pid))
+            self._record = self._measure()
+        except BaseException:
+            self.close()
+            raise
+
+    def _active(self):
+        return (not self._lifecycle.cancelled and self._lifecycle.cleanup == "UNKNOWN"
+                and len(self._descriptors) == 3 and not select.select(self._descriptors, [], [], 0)[0]
+                and self._allowed())
+
+    def _measure(self):
+        proof = self._lifecycle.proof
+        result = verify_public_processes(
+            self._scope, launcher_pid=proof["init_pid"], chromium_pid=self._identities[0],
+            broker_pid=self._identities[1], port=self._port, profile=self._profile, allowed=self._active)
+        if (result["network_namespace"] != f'net:[{proof["net_namespace"]}]'
+                or result["pid_namespace"] != f'pid:[{proof["pid_namespace"]}]'):
+            raise BlockedUrl(SYSTEM_EGRESS_UNVERIFIED)
+        return result
+
+    def admit_relay(self, peer_pid, scope):
+        if scope is not self._scope or peer_pid != self._identities[1]:
+            return False
+        observed = self._measure()
+        return all(observed[key] == self._record[key] for key in (
+            "scope_sha256", "launcher_pid", "chromium_pid", "broker_pid", "broker_port", "listener",
+            "network_namespace", "pid_namespace", "mount_namespace", "chromium_argv_sha256",
+        ))
+
+    def require_current(self):
+        if not self._active():
+            raise BlockedUrl(SYSTEM_EGRESS_UNVERIFIED)
+
+    def close(self):
+        descriptors, self._descriptors = self._descriptors, []
+        for fd in descriptors:
+            os.close(fd)
+
+    @property
+    def receipt(self):
+        return self._record.copy()
+
+
 @dataclass(frozen=True)
 class LoopbackRequestPolicy:
     """Exact request admission for a single disposable HTTP fixture origin.
