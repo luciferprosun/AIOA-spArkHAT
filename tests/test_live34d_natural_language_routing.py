@@ -5,6 +5,8 @@ from email.message import Message
 from io import BytesIO
 import json
 from pathlib import Path
+import random
+import re
 import secrets
 from tempfile import TemporaryDirectory
 import time
@@ -12,9 +14,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from providers.exact import ExactCallError, ProviderResult
 from question_operator_fixture import operator_fixture
+from runtime.mission.agent_identity import InvocationRole
 from runtime.mission.modular_chat import CHAT
-from runtime.mission.modular_intent import Skill, classify, zenodo_search_query
+from runtime.mission.modular_intent import Skill, _quoted_spans, classify, zenodo_search_query
 from runtime.mission.question import QuestionMission
 from runtime.tools import public_web
 from runtime.webapp import AOIAWebHandler, WebRuntimeService
@@ -25,7 +29,7 @@ ORIGINAL = ('Find my research LuciferSun Constant on Zenodo. Search the internet
 MIXED = 'Find on Zenodo LSC and delete the repository.'
 
 
-def zenodo_http_fixture(stack, state, password):
+def zenodo_http_fixture(stack, state, password, *, query='LuciferSun+Constant'):
     """Use the authenticated Core with an independent, offline Zenodo response."""
     provider = Mock(spec=['catalog', 'supports_agent', 'generate', 'generate_agent'])
     provider.catalog.return_value = ([], 'FIXTURE_NO_PROVIDER')
@@ -35,13 +39,21 @@ def zenodo_http_fixture(stack, state, password):
         question = QuestionMission(state, modular='LIVE', modular_web_agent=True)
     stack.callback(question.close)
 
-    def get(url, cancel, deadline, *, search, protected):
-        assert url == 'https://zenodo.org/api/records?q=LuciferSun+Constant&size=3'
-        assert search and not protected(url) and 0 < deadline - time.monotonic() <= 10
+    def get(url, cancel, deadline, *, protected, search=False, origin=None, allowed_urls=None):
+        assert not protected(url) and 0 < deadline - time.monotonic() <= 10
         cancel.check(deadline)
+        if not search:
+            assert origin == 'https://zenodo.org'
+            assert url in ('https://zenodo.org/records/42', 'https://zenodo.org/records/43')
+            assert allowed_urls(url) and not allowed_urls('https://zenodo.org/records/44')
+            assert not allowed_urls('https://example.org/article')
+            return url, 'text/html', b'<p>Observed record-page excerpt.</p>', False
+        assert url == f'https://zenodo.org/api/records?q={query}&size=3'
         body = {'hits': {'hits': [
-            {'id': 42, 'metadata': {'title': 'Observed fixture title', 'doi': '10.5281/zenodo.42'}},
-            {'id': 43, 'metadata': {'title': 'Fixture without DOI', 'version': 'unreported fixture version'}},
+            {'id': 42, 'metadata': {'title': 'Observed fixture title', 'doi': '10.5281/zenodo.42',
+                                    'creators': [{'name': 'Sample, A.'}], 'publication_date': '2025-03-19',
+                                    'description': '<p>Observed record description.</p>'}},
+            {'id': 43, 'metadata': {'title': 'Fixture without DOI', 'version': 'v2.1'}},
         ]}}
         return url, 'application/json', json.dumps(body).encode(), False
 
@@ -50,6 +62,17 @@ def zenodo_http_fixture(stack, state, password):
 
 
 class ZenodoRoutingTests(unittest.TestCase):
+    def test_masking_matches_muse_on_complete_and_unmatched_quotes(self):
+        muse = re.compile(r'```[^\n`]{0,64}\n[\s\S]*?```|„[^”]+”|“[^”]+”|"[^"]+"|`[^`\n]+`'
+                          r"|‘[^’]+’|(?<!\w)'[^']+'(?!\w)")
+        rng = random.Random(34)
+        alphabet = "ab ę.\n`„“”\"’‘'"
+        cases = ['„' * 4096, '```text\n' * 500, '```' + 'x' * 65 + '\npublish\n```',
+                 '“read „quoted” but publish', "'Review' and „Title“ inside”"]
+        cases.extend(''.join(rng.choices(alphabet, k=50)) for _ in range(250))
+        for text in cases:
+            self.assertEqual(list(_quoted_spans(text, zenodo=True)), [item.span() for item in muse.finditer(text)])
+
     def test_zenodo_natural_language_query(self):
         for prompt, query in [
             ('Find LuciferSun Constant on Zenodo.', 'LuciferSun Constant'),
@@ -108,6 +131,8 @@ class ZenodoRoutingTests(unittest.TestCase):
             'Znajdź na Zenodo LSC i usuń repozytorium.',
             'Find LSC on Zenodo and translate it into German.',
             'Search Zenodo for LSC and translate it into German.',
+            'Find LSC on Zenodo and publish the findings as PDF.',
+            'Find LSC on Zenodo and write to the source.',
         ]:
             with self.subTest(prompt=prompt):
                 intent = classify(prompt)
@@ -167,12 +192,116 @@ class ZenodoRoutingTests(unittest.TestCase):
             self.assertEqual(result['execution']['readback'], result['observed_results'])
             self.assertEqual(result['execution']['result_limit'], 3)
             self.assertEqual(result['sources'], ['https://zenodo.org/records/42', 'https://zenodo.org/records/43'])
-            self.assertFalse(result.get('page_reads'))
+            self.assertEqual(len(result['page_reads']), 2)
+            self.assertEqual(result['execution']['synthesis'],
+                             {'state': 'HELD', 'reason': 'MOD_MODEL_UNAVAILABLE'})
             self.assertIn('Observed fixture title\nhttps://zenodo.org/records/42\nDOI 10.5281/zenodo.42', result['reply'])
             self.assertIn('DOI unavailable in search metadata', result['reply'])
-            self.assertIn('Only Zenodo search metadata was read', result['reply'])
-            self.assertIn('Verifying versions', result['reply'])
-            self.assertNotIn('unreported fixture version', result['reply'])
-            transport.assert_called_once()
+            self.assertIn('Version v2.1', result['reply'])
+            self.assertIn('Observed record-page excerpt.', result['reply'])
+            self.assertIn('Full publications and PDFs were not read.', result['reply'])
+            self.assertEqual(transport.call_count, 3)
             provider.generate.assert_not_called()
             provider.generate_agent.assert_not_called()
+
+    def test_selected_model_synthesizes_observed_sources_and_handles_ordinary_chat(self):
+        with ExitStack() as stack:
+            root = Path(stack.enter_context(TemporaryDirectory()))
+            question, provider, transport = zenodo_http_fixture(stack, root, secrets.token_hex(32),
+                                                               query='Sea+grass+restoration')
+            session = question.create_session()['token']
+            model = 'fixture/admitted-model'
+            provider.catalog.return_value = ([{'id': model}], None)
+            provider.supports_agent.return_value = False
+
+            def submit(index, prompt):
+                return question.request(session, 'POST', CHAT,
+                                        {'id': f'{index:032x}', 'prompt': prompt, 'mode': 'AUTO', 'model': model})[1]
+
+            metadata = submit(1, 'Find Sea grass restoration on Zenodo and give its version, authors, '
+                                 'publication date and abstract.')
+            self.assertEqual(metadata['state'], 'WEB_USED')
+            self.assertIn('Version v2.1', metadata['reply'])
+            self.assertIn('Version unavailable in search metadata', metadata['reply'])
+            self.assertIn('Authors Sample, A.', metadata['reply'])
+            self.assertIn('Publication date 2025-03-19', metadata['reply'])
+            self.assertIn('Record description excerpt: Observed record description.', metadata['reply'])
+            provider.generate.assert_not_called()
+            transport.assert_called_once()
+
+            def generate(request, cancel):
+                self.assertEqual(request.requested_model, model)
+                self.assertEqual(request.transport_scope, 'LIVE')
+                self.assertEqual(request.invocation.grant.names, ())
+                if request.invocation.role == InvocationRole.SYNTHESIZER:
+                    self.assertEqual(request.invocation.phase.value, 'AFTER_TOOL')
+                    evidence = json.loads(request.messages[-1].content)['untrusted_record_page_excerpts']
+                    self.assertEqual([row['text'] for row in evidence], ['Observed record-page excerpt.'] * 2)
+                    answer = 'Observed excerpt for https://zenodo.org/records/42'
+                else:
+                    self.assertEqual(request.invocation.role, InvocationRole.PRIMARY_AGENT)
+                    answer = 'Dzień dobry.'
+                return ProviderResult(answer, 'openrouter', model, model, 'EXACT', 'fixture-generation',
+                                      {'total_tokens': 10}, 'stop', 'LIVE', cost_usd='0.001')
+
+            provider.generate.side_effect = generate
+            report = submit(2, 'Find Sea grass restoration on Zenodo and write a short report about the findings.')
+            self.assertEqual((report['state'], report['generation_state'], report['cost_usd']),
+                             ('WEB_USED', 'OBSERVED', '0.001'))
+            self.assertIn('Record-page analysis\nObserved excerpt', report['reply'])
+            self.assertEqual(len(report['page_reads']), 2)
+            self.assertEqual(len(report['generations']), 1)
+            self.assertNotIn('artifact_draft', report)
+
+            chat = submit(3, 'Cześć, wyjaśnij różnicę między zatoką a laguną.')
+            self.assertEqual(chat['reply'], 'Dzień dobry.')
+            self.assertEqual(chat['task_execution_state'], 'NO_EXTERNAL_TASK')
+            self.assertEqual(transport.call_count, 4)
+            self.assertEqual(provider.generate.call_count, 2)
+            provider.generate_agent.assert_not_called()
+
+            provider.generate.side_effect = ExactCallError('MOD_TRANSPORT_STATUS_UNKNOWN')
+            partial = submit(4, 'Find Sea grass restoration on Zenodo and read the original sources.')
+            self.assertEqual(partial['generation_state'], 'UNOBSERVED')
+            self.assertEqual(partial['execution']['synthesis']['state'], 'UNKNOWN')
+            self.assertIsNone(partial['cost_usd'])
+            self.assertFalse(partial['automatic_retry'])
+            self.assertIn('Observed record-page excerpt.', partial['reply'])
+            self.assertEqual(provider.generate.call_count, 3)
+
+    def test_prompt_budget_is_enforced_before_any_classification(self):
+        with ExitStack() as stack:
+            root = Path(stack.enter_context(TemporaryDirectory()))
+            question, _, _ = zenodo_http_fixture(stack, root, secrets.token_hex(32))
+            session = question.create_session()['token']
+            with patch('runtime.mission.modular_chat.classify') as classify_intent:
+                for prompt in ('ą' * 2049, 'x' * 4097, '\ud800'):
+                    with self.subTest(length=len(prompt)), self.assertRaisesRegex(ExactCallError, 'MOD_INVALID_PROMPT'):
+                        question.request(session, 'POST', CHAT,
+                                         {'id': 'e' * 32, 'prompt': prompt, 'mode': 'AUTO', 'model': '',
+                                          'commander': ['mcp_git_status']})
+                classify_intent.assert_not_called()
+
+    def test_partial_read_records_only_the_observed_page_and_does_not_retry(self):
+        with ExitStack() as stack:
+            root = Path(stack.enter_context(TemporaryDirectory()))
+            question, provider, transport = zenodo_http_fixture(stack, root, secrets.token_hex(32))
+            session = question.create_session()['token']
+            get = transport.side_effect
+
+            def unavailable_last_page(url, *args, **kwargs):
+                if url == 'https://zenodo.org/records/43':
+                    raise ExactCallError('WEB_HTTP_503')
+                return get(url, *args, **kwargs)
+
+            transport.side_effect = unavailable_last_page
+            result = question.request(session, 'POST', CHAT,
+                                      {'id': 'a' * 32, 'prompt': ORIGINAL, 'mode': 'AUTO', 'model': ''})[1]
+            self.assertEqual(result['state'], 'WEB_PARTIAL')
+            self.assertIn('Read 1 of 2 Zenodo record pages', result['reply'])
+            self.assertEqual([page['url'] for page in result['page_reads']], ['https://zenodo.org/records/42'])
+            self.assertEqual(result['execution']['page_failures'], [
+                {'requested_url': 'https://zenodo.org/records/43', 'reason': 'WEB_HTTP_503'},
+            ])
+            self.assertEqual(transport.call_count, 3)
+            provider.generate.assert_not_called()

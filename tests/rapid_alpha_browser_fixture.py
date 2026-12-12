@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import stat
 import sys
 
 from runtime.mission.alpha_sessions import ALPHA_POLICY_SCHEMA
@@ -129,7 +130,7 @@ def serve_coding(root, state, owner_reads, operator_password):
         case.doCleanups()
 
 
-def main(root, mode='alpha'):
+def main(root, mode='alpha', operator_fd=None):
     if mode == 'alpha' and socket.if_nameindex() != [(1, 'lo')]:
         raise SystemExit('The browser fixture requires a loopback-only network namespace.')
     if mode == 'python-test' and (sys.version.split()[0] != '3.12.3' or os.geteuid() == 0):
@@ -142,12 +143,27 @@ def main(root, mode='alpha'):
         from contextlib import ExitStack
         from test_live34d_natural_language_routing import zenodo_http_fixture
 
+        if (operator_fd is None or not 1 <= len(operator_fd) <= 10
+                or not operator_fd.isascii() or not operator_fd.isdecimal()):
+            raise SystemExit('The live34d fixture requires an inherited operator pipe.')
+        descriptor = int(operator_fd)
+        try:
+            valid = 3 <= descriptor <= 0x7fffffff and stat.S_ISFIFO(os.fstat(descriptor).st_mode)
+        except OSError:
+            valid = False
+        if not valid:
+            raise SystemExit('The live34d fixture requires an inherited operator pipe.')
         with ExitStack() as stack:
-            question, _, _ = zenodo_http_fixture(stack, state, password)
-            operator_file = root / 'browser-operator.env'
-            operator_file.write_text('AIOA_QUESTION_TOKEN=' + password + '\n', encoding='ascii')
-            serve(question, {'operator_file': str(operator_file), 'transport': 'FIXTURE'})
+            try:
+                question, _, _ = zenodo_http_fixture(stack, state, password)
+                if os.write(descriptor, password.encode('ascii')) != 64:
+                    raise SystemExit('The operator pipe write was incomplete.')
+            finally:
+                os.close(descriptor)
+            serve(question, {'transport': 'FIXTURE'})
         return
+    if operator_fd is not None:
+        raise SystemExit('The operator pipe is reserved for the live34d fixture.')
     owner_root = root / 'owner'
     owner_files = prepare_workspace(owner_root, {'owner.txt': 'Private fixture scope.'})
     owner_reads = PublicFileReads(owner_root, owner_files)

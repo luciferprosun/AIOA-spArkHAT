@@ -28,6 +28,16 @@ HTTPS = re.compile(r'https://[^\s<>"\x27`„”’]+', re.IGNORECASE)
 ACTION = re.compile(r'^(?:(?:please|prosz[eę])[ ,]+)?(?:(?:can|cn|could|would) you |(?:czy )?mo[zż]esz )?', re.I)
 DISCUSSION = re.compile(r'^(?:what|why|how|explain|describe|compare|co|czym|jak|dlaczego|wyjaśnij|opisz|porównaj)\b', re.I)
 _SALUTATION = re.compile(r'^(?:hello|hi|hey|cze[sś][cć]|hej|dzie[nń] dobry)(?:[\s,!]+(?=\S))', re.I)
+PROMPT_BYTES = 4096
+
+
+def prompt_within_budget(text):
+    if type(text) is not str or len(text) > PROMPT_BYTES or not text.strip():
+        return False
+    try:
+        return len(text.encode('utf-8')) <= PROMPT_BYTES
+    except UnicodeEncodeError:
+        return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,9 +52,10 @@ class IntentFrame:
         prose = _SALUTATION.sub('', text.strip(), count=1)
         action = ACTION.sub('', prose, count=1)
         patterns = (('https', HTTPS), ('doi', _DOI), ('repository', REPO_NAME),
-                    ('branch', REPO_BRANCH), ('path', REPO_FILE), ('quoted', _QUOTED))
+                    ('branch', REPO_BRANCH), ('path', REPO_FILE))
         targets = tuple((kind, match.start(), match.end()) for kind, pattern in patterns
-                        for match in pattern.finditer(text))
+                        for match in pattern.finditer(text)) + tuple(
+                            ('quoted', start, end) for start, end in _quoted_spans(text))
         return cls(text, action, linguistic(HTTPS.sub('', action)), targets)
 
 
@@ -114,21 +125,38 @@ _REPORT_TAIL_SPLIT = re.compile(rf'[.!?,;]\s+|(?<!\S)(?={_CLAUSE_JOIN})', re.I)
 # Zenodo search ("... and provide the DOI and direct link"). Anything outside
 # this vocabulary keeps the request at NEEDS_SCOPE; protected effects such as
 # downloads or publication are never admitted through this tail.
+_REPORT_COMPOSE = (
+    r'(?:(?:write|prepare|create|make|draft) (?:a )?(?:(?:short|concise) )?report|'
+    r'(?:przygotuj|napisz) (?:krotki )?raport)')
 _REPORT_VERB = (
     r'(?:provide|give|show|list|report|return|include|search|read|check|verify|review|'
     r'summari[sz]e|tell|send me|podaj|poka[zż]|wypisz|wymie[nń]|zwr[oó][cć]|do[lł][aą]cz|'
     r'przeczytaj|sprawd[zź]|zweryfikuj|podsumuj|stre[sś][cć]|przeszukaj|przegl[aą]daj|'
-    r'szukaj|wy[sś]lij mi)')
+    r'szukaj|wy[sś]lij mi|analy[sz]e|przeanalizuj|'
+    r'(?:write|prepare|create|make|draft) (?:a )?(?:(?:short|concise) )?report|'
+    r'(?:przygotuj|napisz) (?:kr[oó]tki )?raport)')
 _REPORT_TAIL_START = re.compile(rf'^{_REPORT_VERB}\b', re.I)
 _OBSERVED_SOURCES_ONLY = re.compile(r'\s+based only on the sources you actually read[.!?]*$', re.I)
+_SOURCE_READ = re.compile(
+    r'\b(?:read|review|summari[sz]e|analy[sz]e|przeczytaj|podsumuj|stresc|przeanalizuj|'
+    r'(?:verify|check) (?:the )?(?:original )?(?:sources?|pages?|records?)|'
+    r'(?:sprawdz|zweryfikuj) (?:oryginalne )?(?:zrodla?|strony?)|'
+    rf'{_REPORT_COMPOSE}|a (?:short |concise )?report|(?:krotki )?raport)\b')
+_METADATA_FIELDS = {
+    'authors': re.compile(r'\b(?:authors?|autorzy|autorow)\b'),
+    'publication_date': re.compile(r'\b(?:date|data|date publikacji)\b'),
+    'abstract': re.compile(r'\b(?:abstract|abstrakt)\b'),
+}
 _REPORT_WORDS = frozenset(
     'provide give show list report return include search read check verify review summarize '
     'summarise tell send podaj pokaz wypisz wymien zwroc dolacz przeczytaj sprawdz zweryfikuj '
     'podsumuj stresc przeszukaj przegladaj szukaj wyslij '
     'title version doi direct link url source sources original author authors date publication '
-    'abstract summary internet web online tytul wersje wersja zrodla zrodlo oryginalne '
+    'abstract summary internet web online record records result results page pages paper papers findings about '
+    'tytul wersje wersja zrodla zrodlo zrodel oryginalne strone strony wyniki wynikach podstawie abstrakt '
     'autorow autorzy data publikacji streszczenie podsumowanie bezposredni sieci siec '
     'and i oraz a takze then nastepnie potem also please prosze the its it them me mi je ich '
+    'analyze analyse przeanalizuj short concise report krotki raport '
     'tego tej ten ta to of for with all wszystkie na w z ze do'.split())
 _PROTECTED_TAIL = re.compile(
     r'\b(?:download|publish|push|merge|delete|deploy|upload|commit|email|install|execute|'
@@ -143,15 +171,19 @@ def _readonly_tail(text):
     folded = linguistic(_OBSERVED_SOURCES_ONLY.sub('', text))
     if _PROTECTED_TAIL.search(folded):
         return False
+    folded = re.sub(rf'\b{_REPORT_COMPOSE}\b', 'report', folded)
     return all(word in _REPORT_WORDS for word in re.findall(r'\w+', folded))
 
 
-def _zenodo_subject(text, *, follows_subject=False):
+def _zenodo_subject(text, tails, *, follows_subject=False):
     """Keep one subject and validate any separate instruction."""
-    masked = _ZENODO_QUOTED.sub(lambda match: '_' * len(match[0]), text)
+    masked = _mask_quoted(text, zenodo=True, preserve_offsets=True)
     match = _REPORT_TAIL_SPLIT.search(masked)
     if follows_subject and _REPORT_TAIL_START.match(text):
-        return '' if _readonly_tail(text) else None
+        if not _readonly_tail(text):
+            return None
+        tails.append(text)
+        return ''
     if not match:
         return text.strip(' ?.!,;')
     head, tail = text[:match.start()].strip(' ?.!,;'), text[match.end():]
@@ -159,20 +191,26 @@ def _zenodo_subject(text, *, follows_subject=False):
     tail = re.sub(rf'^(?!(?:or|lub|albo)\b){_CLAUSE_JOIN}', '', tail, count=1, flags=re.I)
     if not _readonly_tail(tail):
         return None
+    tails.append(tail)
     return head
 
 
 def searches_zenodo(prompt):
     action = IntentFrame.parse(prompt).action
-    prose = _ZENODO_QUOTED.sub(' ', HTTPS.sub(' ', action))
+    prose = _mask_quoted(HTTPS.sub(' ', action), zenodo=True)
     return bool(_ZENODO.search(prose) and _SEARCH_ACTION.match(prose) and not DISCUSSION.match(prose))
 
 
 def zenodo_search_query(prompt):
     """Derive one bounded search query from the current owner message."""
+    plan = _zenodo_search_plan(prompt)
+    return plan[0] if plan else None
+
+
+def _zenodo_search_plan(prompt):
     action = IntentFrame.parse(prompt).action
     verb = _SEARCH_ACTION.match(action)
-    masked = _ZENODO_QUOTED.sub(lambda match: '_' * len(match[0]), action)
+    masked = _mask_quoted(action, zenodo=True, preserve_offsets=True)
     scopes = list(_ZENODO_SCOPE.finditer(masked))
     if not verb or len(scopes) != 1 or not action.isprintable() or HTTPS.search(action):
         return None
@@ -182,22 +220,26 @@ def zenodo_search_query(prompt):
     if re.fullmatch(r'(?:co[sś]\s+)?(?:w internecie|online)|co[sś]', before, re.I):
         before = ''
         after = after.lstrip('? ')
-    before = _zenodo_subject(before)
+    tails = []
+    before = _zenodo_subject(before, tails)
     if before == '':
         after = after.removeprefix(',').lstrip()
-    after = _zenodo_subject(after, follows_subject=bool(before))
+    after = _zenodo_subject(after, tails, follows_subject=bool(before))
     if before is None or after is None or (before and after):
         return None
     query = _SEARCH_FILLER.sub('', before or after)
-    quoted = _ZENODO_QUOTED.fullmatch(query)
+    first_quote = next(_quoted_spans(query, zenodo=True), None)
+    quoted = first_quote == (0, len(query))
     if (not query or len(query.encode()) > 200 or not any(char.isalnum() for char in query)
             or not quoted and (
-                _ZENODO_QUOTED.search(query)
+                first_quote
                 or re.search(r'[;?"`„“”‘]|^(?:co[sś]|something|anything|papers?|records?|'
                           r'articles?|works?|research|artyku[lł]|publikacj[aeę])$', query, re.I)
                 or _PROTECTED_TAIL.search(linguistic(query)))):
         return None
-    return query
+    reporting = linguistic(' '.join(tails))
+    fields = tuple(field for field, matcher in _METADATA_FIELDS.items() if matcher.search(reporting))
+    return query, bool(_SOURCE_READ.search(reporting)), fields
 
 _READ_VERBS = ('read|fetch|open|visit|summari[sz]e|check|review|verify|use|przeczytaj|otwórz|'
                'odczytaj|streść|sprawdź|podsumuj|zbadaj|użyj')
@@ -229,8 +271,54 @@ BARE_README = re.compile(r'(?<![\w/.-])README(?![\w/.-])', re.I)
 EXPLICIT_REPO_FILE = re.compile(r'\b(?:file|plik)\w*\s+`([^`\n]+)`', re.I)
 REPO_BRANCH = re.compile(r'\b(?:branch|gałąź|gałęzi)\s+`?([\w./-]+)`?', re.I)
 _DOI = re.compile(r'\b10\.[0-9]{4,9}/[^\s<>"`]+', re.I)
-_QUOTED = re.compile(r'```[^\n]*\n[\s\S]*?```|„[^”]+”|“[^”]+”|"[^"]+"|`[^`\n]+`')
-_ZENODO_QUOTED = re.compile(rf"{_QUOTED.pattern}|‘[^’]+’|(?<!\w)'[^']+'(?!\w)")
+# The 64-character fence info limit is local intent policy.
+_FENCE_OPEN = re.compile(r'```[^\n`]{0,64}\n')
+_QUOTE_END = {'„': '”', '“': '”', '"': '"', '`': '`'}
+_ZENODO_QUOTE_END = {**_QUOTE_END, '‘': '’', "'": "'"}
+_CLOSING_QUOTES = frozenset(_ZENODO_QUOTE_END.values())
+
+
+def _word_at(text, index):
+    return 0 <= index < len(text) and (text[index].isalnum() or text[index] == '_')
+
+
+def _quoted_spans(text, *, zenodo=False):
+    """Find the same leftmost complete spans without rescanning unmatched tails."""
+    closers = _ZENODO_QUOTE_END if zenodo else _QUOTE_END
+    upcoming = {}
+    ends = [0] * len(text)
+    next_fence = line_fence = next_line = len(text)
+    for index in range(len(text) - 1, -1, -1):
+        char = text[index]
+        if char == '\n':
+            next_line, line_fence = index, next_fence
+        if char == '`' and text.startswith('```', index):
+            next_fence = index
+            if line_fence < len(text) and _FENCE_OPEN.match(text, index):
+                ends[index] = line_fence + 3
+        if not ends[index] and char in closers:
+            end = upcoming.get(closers[char], len(text))
+            if (index + 1 < end < len(text) and (char != '`' or end < next_line)
+                    and (char != "'" or not (_word_at(text, index - 1) or _word_at(text, end + 1)))):
+                ends[index] = end + 1
+        if char in _CLOSING_QUOTES:
+            upcoming[char] = index
+    previous_end = 0
+    for start, end in enumerate(ends):
+        if end and start >= previous_end:
+            yield start, end
+            previous_end = end
+
+
+def _mask_quoted(text, *, zenodo=False, preserve_offsets=False):
+    parts = []
+    last = 0
+    for start, end in _quoted_spans(text, zenodo=zenodo):
+        parts.extend((text[last:start], '_' * (end - start) if preserve_offsets else ' '))
+        last = end
+    return ''.join((*parts, text[last:])) if parts else text
+
+
 _READ_PROPOSAL = re.compile(r'(?:take a (?:look|peek) at|have a look at|zerknij na|rzuc okiem na)[\s?.:!<>]*')
 INTENT_PLAN_SCHEMA = {
     'name': 'aioa_intent_plan', 'strict': True, 'schema': {
@@ -285,6 +373,8 @@ class Intent:
     github: tuple[str, str, str] | None = None
     python_execution: bool = False
     zenodo_query: str | None = None
+    zenodo_read: bool = False
+    zenodo_metadata: tuple[str, ...] = ()
     github_tools: tuple[str, ...] = ()
     github_replacement: tuple[str, str] | None = None
     capability_question: bool = False
@@ -453,8 +543,11 @@ def classify(prompt, *, files=False, connector=False, github_grant=False, recent
         return Intent(Skill.CODING, 'MOD_REPOSITORY_EDIT_HELD' if target and target[2]
                       else 'MOD_EXACT_REPOSITORY_PATH_REQUIRED', github=target)
     if searches_zenodo(action) and not (files or connector):
-        query = zenodo_search_query(prompt)
-        return Intent(Skill.WEB, None if query else 'ZENODO_QUERY_SELECTION_REQUIRED', zenodo_query=query)
+        plan = _zenodo_search_plan(prompt)
+        if plan is None:
+            return Intent(Skill.WEB, 'ZENODO_QUERY_SELECTION_REQUIRED')
+        query, read_sources, fields = plan
+        return Intent(Skill.WEB, zenodo_query=query, zenodo_read=read_sources, zenodo_metadata=fields)
     if not DISCUSSION.match(prose) and (MISSION.match(prose) or not drafting and STAGES.search(prose)):
         return Intent(Skill.MISSION)
     if CONNECTOR.search(prose) and not DISCUSSION.match(prose) and not connector:
@@ -494,7 +587,7 @@ def classify(prompt, *, files=False, connector=False, github_grant=False, recent
             return Intent(Skill.WEB, 'MOD_EXACT_SOURCE_REQUIRED')
         return Intent(Skill.WEB, source=source, exact_read=next(iter(urls)))
     if not DISCUSSION.match(prose) and (
-            WEB.search(_QUOTED.sub(' ', prose)) or searches_zenodo(action)
+            WEB.search(_mask_quoted(prose)) or searches_zenodo(action)
             or _SEARCH_ACTION.match(prose) and re.search(r'\b(?:w internecie|online)\b', prose, re.I)
             or urls and (READ.match(prose) or not prose.strip(' .?!'))):
         return Intent(Skill.WEB, source=source)

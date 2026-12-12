@@ -2,23 +2,23 @@ import assert from 'node:assert/strict';
 import {readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
+import {readOperatorPipe} from './live34d_operator_pipe.mjs';
 
 // Use a single new tab on an existing local Chromium DevTools instance.
-const [origin, operatorFile, evidence, debugPort = '9222', profileCheck] = process.argv.slice(2);
+const [origin, operatorSource, evidence, debugPort = '9222', profileCheck] = process.argv.slice(2);
 assert.match(origin ?? '', /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/);
 assert.match(debugPort, /^[1-9]\d{0,4}$/);
-assert.ok(operatorFile && evidence);
-assert.equal(typeof WebSocket, 'function', 'Use Node.js 22 or newer for the DevTools WebSocket');
-const privateProfile = operatorFile !== '-';
+assert.ok(operatorSource && evidence);
+const privateProfile = operatorSource !== '-';
 const catalogCheck = profileCheck === 'catalog-fixture';
 const readinessCheck = profileCheck === 'private-chat-readiness';
 const productCheck = profileCheck === 'functional-product';
 const zenodoCheck = profileCheck === 'live34d-zenodo';
 const ownerModelCheck = profileCheck === 'owner-model-control' || productCheck;
-const operator = privateProfile
-  ? /^AIOA_QUESTION_TOKEN=([a-f0-9]{64})\n$/.exec(await readFile(operatorFile, 'ascii'))?.[1]
-  : null;
+const operator = zenodoCheck ? readOperatorPipe(operatorSource) : privateProfile
+  ? /^AIOA_QUESTION_TOKEN=([a-f0-9]{64})\n$/.exec(await readFile(operatorSource, 'ascii'))?.[1] : null;
 if (privateProfile && !operator) throw new Error('Invalid TEST operator file');
+assert.equal(typeof WebSocket, 'function', 'Use Node.js 22 or newer for the DevTools WebSocket');
 process.umask(0o077);
 
 const endpoint = `http://127.0.0.1:${debugPort}/json/version`;
@@ -198,6 +198,8 @@ async function qualifyZenodo() {
     if (index === 0) {
       assert.equal(result.generation_state, 'NOT_REQUESTED');
       assert.deepEqual(result.sources, ['https://zenodo.org/records/42', 'https://zenodo.org/records/43']);
+      assert.deepEqual(result.page_reads.map(page => page.url), result.sources);
+      assert.ok(result.page_reads.every(page => /^[0-9a-f]{64}$/.test(page.receipt_sha256)));
     } else {
       assert.equal(result.reason, 'ZENODO_QUERY_SELECTION_REQUIRED');
       assert.equal(result.execution, undefined);

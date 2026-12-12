@@ -2,6 +2,7 @@
 import http.client
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import date
 import hashlib
 from html.parser import HTMLParser
 import ipaddress
@@ -26,6 +27,7 @@ _SEARCH_ENDPOINTS = {
     _ZENODO_HOST: '/api/records',
 }
 _MAX_BYTES = 512 * 1024
+EXACT_PAGE_EXCERPT_BYTES = 3000
 _RESOLVERS = threading.BoundedSemaphore(2)
 _DOCUMENT_STEP = ContextVar('owner_document_step', default=None)
 _LABEL = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
@@ -500,16 +502,26 @@ def _visible(text):
     return ' '.join(' '.join(parser.parts).split())
 
 
-def fetch_page(url, cancel, deadline, *, protected):
-    url, content_type, body, truncated = _get(url, cancel, deadline, protected=protected)
-    body = body.decode('utf-8', 'replace')
-    text = _visible(body) if content_type == 'text/html' else ' '.join(body.split())
+def fetch_page(url, cancel, deadline, *, protected, exact=False):
+    scope = {}
+    if exact:
+        scope = {'origin': f'https://{page_url(url).hostname}', 'allowed_urls': lambda target: target == url}
+    final_url, content_type, body, truncated = _get(url, cancel, deadline, protected=protected, **scope)
+    decoded = body.decode('utf-8', 'replace')
+    text = _visible(decoded) if content_type == 'text/html' else ' '.join(decoded.split())
     if not text:
         raise ExactCallError('WEB_NO_TEXT')
     if protected(text, detect_common=False):
         raise ExactCallError('WEB_PROTECTED_VALUE')
     text = redact_sensitive_text(text)
-    return {'url': url, 'text': text[:4500], 'truncated': truncated or len(text) > 4500}
+    if exact:
+        if final_url != url:
+            raise ExactCallError('WEB_REDIRECT_DENIED')
+        text = ''.join(char if char.isprintable() else ' ' for char in text)
+        excerpt = text.encode()[:EXACT_PAGE_EXCERPT_BYTES].decode('utf-8', 'ignore')
+        return {'url': final_url, 'text': excerpt, 'truncated': truncated or len(excerpt) < len(text),
+                'content_type': content_type, 'document_sha256': hashlib.sha256(body).hexdigest()}
+    return {'url': final_url, 'text': text[:4500], 'truncated': truncated or len(text) > 4500}
 
 
 def search_pages(query, cancel, deadline, *, protected):
@@ -570,6 +582,26 @@ def search_zenodo(query, cancel, deadline, *, protected):
             doi = record.get('doi') or metadata.get('doi')
             if type(doi) is str and _DOI.fullmatch(doi) and not protected(doi, detect_common=False):
                 observed['doi'] = doi
+            version = metadata.get('version')
+            if (type(version) is str and version == version.strip() and version.isprintable()
+                    and 1 <= len(version.encode('utf-8')) <= 96 and not protected(version)):
+                observed['version'] = version
+            published = metadata.get('publication_date')
+            if type(published) is str and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', published):
+                try:
+                    observed['publication_date'] = date.fromisoformat(published).isoformat()
+                except ValueError:
+                    pass
+            creators = metadata.get('creators')
+            if type(creators) is list:
+                authors = []
+                for creator in creators[:8]:
+                    name = creator.get('name') if type(creator) is dict else None
+                    if (type(name) is str and name == name.strip() and name.isprintable()
+                            and 1 <= len(name.encode('utf-8')) <= 120 and not protected(name)):
+                        authors.append(name)
+                if authors:
+                    observed.update(authors=authors, author_list_partial=len(authors) != len(creators))
             results.append(observed)
         return {'index': 'Zenodo', 'results': results}
     except (ValueError, KeyError, TypeError, RecursionError):

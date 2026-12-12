@@ -15,6 +15,8 @@ from runtime.tools import public_web
 from runtime.mission.modular_intent import public_urls
 
 MAX_TOOL_CALLS = 2
+ZENODO_READ_LIMIT = 2
+ZENODO_PLAN_SECONDS = 35
 DOWNLOAD_TOOL = 'web_download'
 DOWNLOAD_SYSTEM = (
     'Use web_download for the exact public HTTPS file and workspace filename fixed by the owner. '
@@ -135,14 +137,17 @@ class WebAgentTurn:
             context.prec = 100
             return format(sum(Decimal(row['cost_usd']) for row in self.generations), 'f')
 
-    def run_zenodo_search(self, query, operation_id, cancel, protected_values, progress):
+    def run_zenodo_search(self, query, operation_id, cancel, protected_values, progress, *, read_sources=False,
+                          metadata=(), read_guard=None, synthesize=None):
         """Run the exact public search before any provider generation."""
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + (ZENODO_PLAN_SECONDS if read_sources else 10)
         tool = 'web_search'
         self.execution = {
             'operation_id': operation_id, 'adapter': 'public_web.search_zenodo',
             'scope': 'https://zenodo.org/api/records', 'invoked': False,
-            'plan_sha256': canonical_sha256({'adapter': 'public_web.search_zenodo', 'query': query, 'limit': 3}),
+            'plan_sha256': canonical_sha256({'adapter': 'public_web.search_zenodo', 'query': query, 'limit': 3,
+                                             'record_read_limit': ZENODO_READ_LIMIT if read_sources else 0,
+                                             'metadata_fields': metadata}),
             'status': 'NOT_STARTED',
         }
 
@@ -157,6 +162,8 @@ class WebAgentTurn:
             observation = self._dispatch(tool, {'query': query}, 0, set(), cancel, deadline, protected, zenodo=True)
             cancel.check(deadline)
         except ExactCallError as error:
+            if read_sources:
+                cancel.check(deadline)
             self.execution.update(status='FAILED', reason=error.code)
             progress('TOOL_UNAVAILABLE', tool, error.code)
             return 'The Zenodo search could not be completed.', None, 'WEB_UNAVAILABLE'
@@ -170,12 +177,82 @@ class WebAgentTurn:
         progress('TOOL_RESULT' if rows else 'NO_RESULTS', tool, 'Zenodo')
         if not rows:
             return 'Zenodo returned no matching records.', None, state
-        reply = '\n\n'.join(row['title'] + '\n' + row['url']
-                            + ('\nDOI ' + row['doi'] if 'doi' in row else '\nDOI unavailable in search metadata')
-                            for row in rows)
-        coverage = ('Only Zenodo search metadata was read. Verifying versions or other metadata '
-                    'and summarizing original publications require a separate source read.')
+        reply = '\n\n'.join(self._zenodo_metadata(row, metadata) for row in rows)
+        if read_sources:
+            if read_guard is None:
+                self.execution.update(status='WEB_PARTIAL', read_blocker='CONNECT_OWNER_REQUIRED')
+                return reply + '\n\nOnly Zenodo search metadata was read. Source reads require an owner session.', None, 'WEB_PARTIAL'
+            read_guard()
+            return self._continue_zenodo(rows, reply, cancel, deadline, protected, progress, synthesize)
+        coverage = 'Only Zenodo search metadata was read.'
         return reply + '\n\n' + coverage, None, state
+
+    @staticmethod
+    def _zenodo_metadata(row, fields):
+        lines = [row['title'], row['url']]
+        for key, label in (('doi', 'DOI'), ('version', 'Version'), ('publication_date', 'Publication date')):
+            if key != 'publication_date' or key in fields:
+                lines.append(f'{label} ' + row.get(key, 'unavailable in search metadata'))
+        if 'authors' in fields:
+            if 'authors' in row:
+                label = 'Observed authors (partial) ' if row['author_list_partial'] else 'Authors '
+                lines.append(label + ', '.join(row['authors']))
+            else:
+                lines.append('Authors unavailable in search metadata')
+        if 'abstract' in fields:
+            lines.append('Record description excerpt: ' + row['snippet'] if row['snippet']
+                         else 'Record description unavailable in search metadata')
+        return '\n'.join(lines)
+
+    def _continue_zenodo(self, rows, reply, cancel, deadline, protected, progress, synthesize):
+        allowed = {row['url'] for row in rows if public_web.zenodo_record_id(row['url']) is not None}
+        observations = []
+        failures = []
+        targets = tuple(dict.fromkeys(row['url'] for row in rows))[:ZENODO_READ_LIMIT]
+        self.execution.update(record_read_limit=ZENODO_READ_LIMIT, page_failures=failures,
+                              synthesis={'state': 'NOT_REQUESTED'})
+        for url in targets:
+            cancel.check(deadline)
+            progress('RUNNING_TOOL', 'web_fetch', 'Zenodo record')
+            try:
+                page = self._dispatch('web_fetch', {'url': url}, 1, allowed, cancel,
+                                      min(deadline, time.monotonic() + 6), protected, exact_fetch=True)
+            except ExactCallError as error:
+                cancel.check(deadline)
+                failures.append({'requested_url': url, 'reason': error.code})
+                progress('TOOL_UNAVAILABLE', 'web_fetch', error.code)
+                continue
+            receipt = {'transport': 'BOUNDED_PUBLIC_HTTP', 'operation_id': self.execution['operation_id'],
+                       'plan_sha256': self.execution['plan_sha256'], 'requested_url': url,
+                       'url': page['url'], 'http_status': 200, 'content_type': page['content_type'],
+                       'truncated': page['truncated'], 'document_sha256': page['document_sha256'],
+                       'excerpt_sha256': hashlib.sha256(page['text'].encode()).hexdigest()}
+            self.page_reads.append({**receipt, 'receipt_sha256': canonical_sha256(receipt)})
+            observations.append({'url': url, 'kind': 'Zenodo record page excerpt',
+                                 'truncated': page['truncated'], 'text': page['text']})
+            progress('TOOL_RESULT', 'web_fetch', receipt['transport'])
+        self.execution['page_receipts_sha256'] = canonical_sha256(self.page_reads)
+        coverage = (f'Read {len(observations)} of {len(allowed)} Zenodo record pages in this turn. '
+                    'Coverage is limited to search metadata and available record-page excerpts. '
+                    'Full publications and PDFs were not read.')
+        state = 'WEB_USED' if observations and len(observations) == len(allowed) else 'WEB_PARTIAL'
+        self.execution['status'] = state
+        finish = None
+        if observations:
+            analysis = None
+            synthesis = self.execution['synthesis']
+            if synthesize is not None:
+                analysis, finish = synthesize(observations, deadline, synthesis)
+            else:
+                synthesis.update(state='HELD', reason='MOD_MODEL_UNAVAILABLE')
+            if analysis is not None:
+                reply += '\n\nRecord-page analysis\n' + analysis
+            else:
+                reply += '\n\nSource analysis is unavailable. Observed record-page excerpts:'
+                for page in observations:
+                    excerpt = page['text']
+                    reply += '\n\n' + page['url'] + '\n' + excerpt[:500] + ('…' if len(excerpt) > 500 else '')
+        return reply + '\n\n' + coverage, finish, state
 
     def run_github_reads(self, cancel, protected_values, progress, *, replacement=None):
         deadline = time.monotonic() + 15
@@ -532,7 +609,7 @@ class WebAgentTurn:
         raise ExactCallError('MOD_AGENT_TOOL_LIMIT')
 
     @staticmethod
-    def _dispatch(name, fields, index, allowed_urls, cancel, deadline, protected, *, zenodo=False):
+    def _dispatch(name, fields, index, allowed_urls, cancel, deadline, protected, *, zenodo=False, exact_fetch=False):
         if name not in _TOOLS:
             raise ExactCallError('MOD_AGENT_TOOL_DENIED')
         key, maximum, _ = _TOOLS[name]
@@ -548,4 +625,5 @@ class WebAgentTurn:
             return search(value, cancel, deadline, protected=protected)
         if value not in allowed_urls:
             raise ExactCallError('MOD_AGENT_FETCH_SCOPE_DENIED')
-        return public_web.fetch_page(value, cancel, deadline, protected=protected)
+        return public_web.fetch_page(value, cancel, deadline, protected=protected,
+                                     **({'exact': True} if exact_fetch else {}))
