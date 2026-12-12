@@ -16,7 +16,7 @@ from .allowlist import BlockedUrl
 from .download_sink import DEFAULT_MAX_BYTES
 from .egress import PublicHttpsScope, PublicProcessBinding
 
-ATTEMPTS = 10
+ATTEMPTS = 11
 SECONDS = 60
 HEADER_LIMIT = 4096
 _TUNNEL_ACK = b"HTTP/1.1 200 Connection Established\r\n\r\n"
@@ -169,7 +169,7 @@ class ConnectBroker:
             buffer.extend(block)
         return bytes(buffer)
 
-    def serve(self, client):
+    def serve(self, client, *, finished=None):
         """Serve the first validated CONNECT. Rejected peers never open upstream."""
         self._budget.attempt()
         if not self._lock.acquire(blocking=False):
@@ -191,7 +191,7 @@ class ConnectBroker:
             with self._pinned_peer(host, deadline) as upstream:
                 self._budget.charge(len(_TUNNEL_ACK))
                 client.sendall(_TUNNEL_ACK)
-                self._forward(client, upstream, deadline)
+                self._forward(client, upstream, deadline, finished)
         finally:
             self._lock.release()
 
@@ -201,9 +201,9 @@ class ConnectBroker:
             raise BlockedUrl("P1_PUBLIC_PEER_UNVERIFIED")
         return self._public_peer.copy()
 
-    def _forward(self, client, upstream, deadline):
+    def _forward(self, client, upstream, deadline, finished):
         peer_of = {client: upstream, upstream: client}
-        while peer_of:
+        while peer_of and not (finished is not None and finished.is_set()):
             self._budget.check()
             remaining = deadline - time.monotonic()
             if remaining <= 0:

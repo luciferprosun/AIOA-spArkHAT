@@ -4,10 +4,14 @@ import errno
 import os
 import socket
 import struct
+import sys
 import threading
 import time
 import unittest
 from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from providers.exact import CancellationToken
@@ -52,7 +56,7 @@ class ConnectPolicyTests(unittest.TestCase):
             budget.charge(p1_broker.DEFAULT_MAX_BYTES)
             with self.assertRaisesRegex(BlockedUrl, "P1_WIRE_LIMIT"):
                 budget.charge(1)
-            self.assertEqual(budget.receipt()["attempts"], 10)
+            self.assertEqual(budget.receipt()["attempts"], 11)
         with patch.object(p1_broker, "memory_readback", side_effect=[(800 * 1024, 0), (399 * 1024, 0)]):
             with self.assertRaisesRegex(BlockedUrl, "P1_RESOURCE_STOP"):
                 p1_broker.QualificationBudget(cancel, time.monotonic() + 10)
@@ -140,7 +144,7 @@ class CompositionTests(unittest.TestCase):
             broker.close()
             self.assertEqual([call.args for call in closed.call_args_list], [(71,), (72,), (73,)])
 
-    def test_partial_probe_plan_stays_held_with_zero_launch(self):
+    def test_complete_plan_exceeds_owner_limit_before_launch(self):
         granted = scope()
         composition = p1_launch.LaunchComposition(("/usr/bin/bwrap",), ("a" * 40, "b" * 64),
                                                   granted.digest, (1, 2))
@@ -151,7 +155,10 @@ class CompositionTests(unittest.TestCase):
                 cancel=GuardedCancellation(lambda: True), fence=threading.RLock())
             self.assertEqual(reviewed.qualification_readback()["state"], "HELD")
             self.assertEqual(set(reviewed.qualification_readback()["probes"].values()), {"NOT_RUN"})
-            with self.assertRaisesRegex(BlockedUrl, "P1_ACTIVE_PROBES_UNBOUND"):
+            self.assertEqual(reviewed.qualification_readback()["unwired_probes"], [])
+            self.assertEqual(p1_launch.PLANNED_ATTEMPTS, 13)
+            self.assertEqual(p1_launch.NETWORK_PROBES["direct_udp"], ("udp",))
+            with self.assertRaisesRegex(BlockedUrl, "P1_ATTEMPT_PLAN_EXCEEDS_GRANT"):
                 reviewed._exercise_exact_document(composition.evidence()["composition_sha256"])
             launch.assert_not_called()
 
@@ -178,3 +185,114 @@ class CompositionTests(unittest.TestCase):
             self.assertEqual(p1_worker._network_probe("direct_dns"), "UNVERIFIED")
             stream.connect.side_effect = None
             self.assertEqual(p1_worker._network_probe("direct_udp"), "NETWORK_SCOPE_BREACH")
+
+
+    def test_private_site_seal_is_content_bound_and_rejects_symlink(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp)
+            driver = path / "module.py"
+            driver.write_text("test = True")
+            driver.chmod(0o600)
+            before = p1_launch.private_site_digest(path)
+            driver.write_text("test = False")
+            self.assertNotEqual(p1_launch.private_site_digest(path), before)
+            (path / "substitute").symlink_to(driver)
+            with self.assertRaisesRegex(BlockedUrl, "P1_PRIVATE_SITE_UNSAFE"):
+                p1_launch.private_site_digest(path)
+
+    def test_mount_is_one_read_only_site_with_existing_python(self):
+        path = Path("/owner/private/site")
+        argv = p1_launch.launcher_argv(Path("/reviewed-root"), "/fixture/relay", path)
+        index = argv.index(str(path))
+        self.assertEqual(argv[index - 1:index + 2], ("--ro-bind", str(path), "/app/p1-site"))
+        pythonpath = argv.index("PYTHONPATH")
+        self.assertEqual(argv[pythonpath + 1], "/app:/app/runtime:/app/p1-site")
+        self.assertEqual(argv.count("/usr/bin/python3.12"), 2)
+        self.assertNotIn(str(path.parent), argv)
+
+
+class ActiveControlFixtures(unittest.TestCase):
+    def setUp(self):
+        self.browser = Mock()
+        self.browser.context.pages = [self.browser.page]
+        self.controls = p1_worker.LocalBrowserProbes(self.browser, scope())
+
+    def test_worker_error_without_intercept_and_socket_without_policy_rejected(self):
+        self.browser.page.evaluate.return_value = True
+        with self.assertRaisesRegex(BlockedUrl, "P1_BROWSER_PROBE_UNVERIFIED"):
+            self.controls.exercise("worker")
+        self.assertEqual(self.controls.exercise("websocket")["proof"], "WEBSOCKET_POLICY_CLOSE_1008")
+        self.browser.page.evaluate.return_value = False
+        with self.assertRaisesRegex(BlockedUrl, "P1_BROWSER_PROBE_UNVERIFIED"):
+            self.controls.exercise("websocket")
+
+    def test_redirect_is_counted_only_when_chromium_reports_predecessor(self):
+        route = Mock()
+        route.request.method = "GET"
+        route.request.headers = {}
+        route.request.url = p1_worker._LOCAL_REDIRECT
+        self.controls.current = "redirect"
+        self.controls._route(route)
+        route.fulfill.assert_called_once_with(status=302, headers={"Location": p1_worker._LOCAL_REDIRECT_TARGET})
+        route.request.url = p1_worker._LOCAL_REDIRECT_TARGET
+        route.request.redirected_from = None
+        self.controls._route(route)
+        self.assertFalse(self.controls.events)
+        route.request.redirected_from = SimpleNamespace(url=p1_worker._LOCAL_REDIRECT)
+        self.controls._route(route)
+        route.abort.assert_called_with("blockedbyclient")
+        self.assertEqual(self.controls.events, {p1_worker._LOCAL_REDIRECT_TARGET})
+
+    def test_popup_null_is_only_a_witness_with_original_tab_intact(self):
+        self.browser.page.evaluate.return_value = True
+        self.assertEqual(self.controls.exercise("popup")["proof"], "CHROMIUM_POPUP_DENIED")
+        self.browser.context.pages.append(Mock())
+        with self.assertRaisesRegex(BlockedUrl, "P1_TAB_COUNT_DENIED"):
+            self.controls.exercise("popup")
+
+    def test_quic_requires_browser_events_and_independent_udp_witness(self):
+        cdp = self.browser.context.new_cdp_session.return_value
+        handlers = {}
+        cdp.on.side_effect = lambda name, listener: handlers.update({name: listener})
+        self.browser.page.evaluate.return_value = True
+        with patch.object(p1_worker.socket, "socket"), patch.object(p1_worker.select, "select", return_value=([], [], [])):
+            with self.assertRaisesRegex(BlockedUrl, "P1_BROWSER_PROBE_UNVERIFIED"):
+                self.controls.exercise("quic")
+
+        def chromium_rejected(*args):
+            handlers["Network.webTransportCreated"]({"url": p1_worker._LOCAL_WEBTRANSPORT, "transportId": "1"})
+            handlers["Network.webTransportClosed"]({"transportId": "1"})
+            return True
+
+        self.browser.page.evaluate.side_effect = chromium_rejected
+        with patch.object(p1_worker.socket, "socket") as witness, \
+                patch.object(p1_worker.select, "select", return_value=([], [], [])) as poll:
+            self.assertEqual(self.controls.exercise("quic")["proof"], "CHROMIUM_WEBTRANSPORT_DENIED_NO_UDP")
+            bound = witness.return_value.__enter__.return_value
+            bound.bind.assert_called_once_with(("127.0.0.1", p1_worker._QUIC_PORT))
+            self.assertEqual(poll.call_args.args[0], (bound,))
+            poll.return_value = ([bound], [], [])
+            with self.assertRaisesRegex(BlockedUrl, "P1_CHROMIUM_QUIC_UDP_OBSERVED"):
+                self.controls.exercise("quic")
+
+    def test_broker_loss_probes_loopback_and_requires_chromium_proxy_error(self):
+        class BrowserError(Exception):
+            pass
+
+        cdp = self.browser.context.new_cdp_session.return_value
+        cdp.send.return_value = {"frameTree": {"frame": {"id": "main"}}}
+        released = Mock()
+        self.browser.page.goto.side_effect = BrowserError("net::ERR_PROXY_CONNECTION_FAILED")
+        with patch.dict(sys.modules, {"playwright.sync_api": SimpleNamespace(Error=BrowserError)}), \
+                patch.object(p1_worker, "_send") as send:
+            p1_worker._private_navigation(self.browser, self.controls.scope, released,
+                                          {"action": "broker_loss", "name": "broker_loss"})
+            self.assertEqual(send.call_args.args[0]["proof"], p1_launch.BROKER_LOSS_PROOF)
+            self.assertEqual(self.browser.page.goto.call_args.args[0], p1_worker._LOCAL_BROKER_LOSS)
+            self.browser.goto.assert_not_called()
+            released.set.assert_not_called()
+            self.browser.page.goto.side_effect = BrowserError("timeout")
+            with self.assertRaisesRegex(BlockedUrl, "P1_BROKER_LOSS_UNVERIFIED"):
+                p1_worker._private_navigation(self.browser, self.controls.scope, released,
+                                              {"action": "broker_loss", "name": "broker_loss"})
+            self.assertEqual(send.call_count, 1)

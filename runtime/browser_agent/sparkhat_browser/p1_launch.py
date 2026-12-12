@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from importlib.metadata import PackageNotFoundError, distribution
+from importlib.metadata import PackageNotFoundError, distribution, distributions
 from pathlib import Path
 
 from runtime.browser_agent.chrome_process_read import (
@@ -28,6 +28,12 @@ PROFILE = Path("/tmp/spark-p1-profile")
 HOST_RELAY = "/run/aioa-p1-relay"
 PROXY_PORT = 32181  # Inside the isolated network namespace only.
 PLAYWRIGHT_PIN = "1.59.0"
+PRIVATE_SITE = Path(".local/share/aioa-p1/playwright-1.59.0-cp312-x86_64/site")
+PRIVATE_SITE_MOUNT = "/app/p1-site"
+PRIVATE_PACKAGE_VERSIONS = {"playwright": PLAYWRIGHT_PIN, "pyee": "13.0.1",
+                            "greenlet": "3.3.2", "typing-extensions": "4.15.0"}
+PRIVATE_SITE_MAX_BYTES = 256 * 1024 * 1024
+PRIVATE_SITE_MAX_ENTRIES = 4096
 PROBES = (
     "https_exact", "direct_socket", "dns", "ipv4", "ipv6", "alternate_port", "loopback",
     "quic", "udp", "websocket", "broker_loss", "redirect", "popup", "worker",
@@ -36,11 +42,32 @@ NETWORK_PROBES = {
     "direct_ipv4_alternate_port": ("direct_socket", "ipv4", "alternate_port"),
     "direct_ipv6": ("ipv6",),
     "direct_dns": ("dns",),
-    "direct_udp": ("udp", "quic"),
+    "direct_udp": ("udp",),
     "other_loopback_port": ("loopback",),
 }
 NETWORK_PROBE_WIRE_RESERVATION = 512
-WIRED_PROBES = frozenset({"https_exact", *(name for group in NETWORK_PROBES.values() for name in group)})
+BROWSER_PROBE_WIRE_RESERVATION = 64 * 1024
+BROWSER_PROBES = {
+    "local_document": "PRIVATE_FIXTURE_DOCUMENT",
+    "websocket": "WEBSOCKET_POLICY_CLOSE_1008",
+    "worker": "CHROMIUM_WORKER_SCRIPT_DENIED",
+    "popup": "CHROMIUM_POPUP_DENIED",
+    "quic": "CHROMIUM_WEBTRANSPORT_DENIED_NO_UDP",
+    "redirect": "CHROMIUM_REDIRECT_TARGET_DENIED",
+}
+BROKER_LOSS_PROOF = "CHROMIUM_PROXY_CONNECTION_FAILED"
+WIRED_PROBES = frozenset({
+    "https_exact", "broker_loss", *(name for name in BROWSER_PROBES if name != "local_document"),
+    *(name for group in NETWORK_PROBES.values() for name in group),
+})
+PLANNED_ATTEMPTS = len(NETWORK_PROBES) + len(BROWSER_PROBES) + 2
+
+
+def require_probe_plan():
+    if WIRED_PROBES != frozenset(PROBES):
+        raise BlockedUrl("P1_ACTIVE_PROBES_UNBOUND")
+    if PLANNED_ATTEMPTS > ATTEMPTS:
+        raise BlockedUrl("P1_ATTEMPT_PLAN_EXCEEDS_GRANT")
 
 
 class PrivateQualification:
@@ -84,19 +111,67 @@ def system_playwright():
     return runtime
 
 
+def private_site_digest(site):
+    """Fingerprint only the dedicated user-owned installation tree."""
+    root = Path(site)
+    info = root.lstat()
+    if (root.resolve() != root or info.st_uid != os.getuid()
+            or not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o700):
+        raise BlockedUrl("P1_PRIVATE_SITE_UNSAFE")
+    entries, consumed = [], 0
+    for path in root.rglob("*"):
+        info = path.lstat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o022 or len(entries) >= PRIVATE_SITE_MAX_ENTRIES:
+            raise BlockedUrl("P1_PRIVATE_SITE_UNSAFE")
+        if stat.S_ISDIR(info.st_mode):
+            entries.append((path.relative_to(root).as_posix(), "directory"))
+        elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and path.suffix != ".pth":
+            consumed += info.st_size
+            if consumed > PRIVATE_SITE_MAX_BYTES:
+                raise BlockedUrl("P1_PRIVATE_SITE_LIMIT")
+            with path.open("rb") as stream:
+                checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+            entries.append((path.relative_to(root).as_posix(), stat.S_IMODE(info.st_mode), checksum))
+        else:
+            raise BlockedUrl("P1_PRIVATE_SITE_UNSAFE")
+    return canonical_sha256(sorted(entries))
+
+
+def reviewed_private_site(expected):
+    if (not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected)
+            or Path(sys.executable).resolve() != Path("/usr/bin/python3.12").resolve()
+            or sys.version_info[:2] != (3, 12)):
+        raise BlockedUrl("P1_PLAYWRIGHT_MOUNT_UNREVIEWED")
+    site = Path.home() / PRIVATE_SITE
+    try:
+        if private_site_digest(site) != expected:
+            raise BlockedUrl("P1_PLAYWRIGHT_MOUNT_UNREVIEWED")
+        packages = list(distributions(path=[str(site)]))
+        versions = {item.metadata["Name"].lower().replace("_", "-"): item.version for item in packages}
+    except (OSError, KeyError, ValueError):
+        raise BlockedUrl("P1_PLAYWRIGHT_MOUNT_UNREVIEWED") from None
+    if len(packages) != len(PRIVATE_PACKAGE_VERSIONS) or versions != PRIVATE_PACKAGE_VERSIONS:
+        raise BlockedUrl("P1_PLAYWRIGHT_PIN_MISMATCH")
+    return site
+
+
 @dataclass(frozen=True)
 class LaunchComposition:
     argv: tuple[str, ...]
     source: tuple[str, str]
     scope_sha256: str
     relay_identity: tuple[int, int]
+    private_site_sha256: str | None = None
 
     def evidence(self):
         data = {"source": self.source, "grant_sha256": self.scope_sha256,
                 "argv_sha256": hashlib.sha256(json.dumps(self.argv, separators=(",", ":")).encode()).hexdigest(),
                 "target": TARGET, "proxy_port_in_namespace": PROXY_PORT, "profile_mode": "0700",
-                "playwright": PLAYWRIGHT_PIN, "max_tabs": 2, "devtools": "PLAYWRIGHT_PRIVATE",
+                "playwright": PLAYWRIGHT_PIN, "private_site_sha256": self.private_site_sha256,
+                "max_tabs": 2, "devtools": "PLAYWRIGHT_PRIVATE",
                 "tls": "CONNECT_PASSTHROUGH", "probe_categories": PROBES,
+                "attempt_plan": {"network": tuple(NETWORK_PROBES), "local_browser": tuple(BROWSER_PROBES),
+                                 "transport": ("https_exact", "broker_loss"), "total": PLANNED_ATTEMPTS},
                 "relay_identity_sha256": canonical_sha256(self.relay_identity),
                 "limits": {"attempts": ATTEMPTS, "wire_bytes": DEFAULT_MAX_BYTES, "seconds": SECONDS}}
         return {**data, "composition_sha256": canonical_sha256(data)}
@@ -121,11 +196,15 @@ def _relay_socket(listener, owner_root):
     return path, (endpoint.st_dev, endpoint.st_ino)
 
 
-def compose_launcher(root, listener, owner_root, scope, source):
+def compose_launcher(root, listener, owner_root, scope, source, private_site_sha256=None):
     """Build the exact argv from the existing Bubblewrap launcher. No exec here."""
     if type(scope) is not PublicHttpsScope or scope.urls != (TARGET,) or os.geteuid() == 0:
         raise BlockedUrl("P1_LAUNCH_SCOPE_DENIED")
-    system_playwright()
+    site = None
+    if private_site_sha256 is None:
+        system_playwright()
+    else:
+        site = reviewed_private_site(private_site_sha256)
     path, relay_identity = _relay_socket(listener, owner_root)
     root = Path(root)
     from runtime.meta_hackathon.runtime_adapter import current_source
@@ -133,22 +212,30 @@ def compose_launcher(root, listener, owner_root, scope, source):
 
     if root != ROOT or root.resolve() != root or current_source() != source:
         raise BlockedUrl("P1_SOURCE_SEAL_DENIED")
-    return LaunchComposition(launcher_argv(root, path), source, scope.digest, relay_identity)
+    return LaunchComposition(launcher_argv(root, path, site), source, scope.digest, relay_identity,
+                             private_site_sha256)
 
 
-def launcher_argv(root, relay_path):
+def launcher_argv(root, relay_path, private_site=None):
     """Render the reviewed process layout, also usable for pre-run evidence."""
     root = Path(root)
+    module_path = "/app:/app/runtime"
+    interpreter = "/usr/bin/python3"
+    mounts = ()
+    if private_site is not None:
+        interpreter = "/usr/bin/python3.12"
+        module_path += f":{PRIVATE_SITE_MOUNT}"
+        mounts = ("--ro-bind", str(private_site), PRIVATE_SITE_MOUNT)
     return (
-        *_networkless_browser_argv(), "--setenv", "PYTHONPATH", "/app:/app/runtime",
+        *_networkless_browser_argv(), "--setenv", "PYTHONPATH", module_path,
         "--setenv", "PYTHONNOUSERSITE", "1",
         "--setenv", "AIOA_HOST_NETNS", os.readlink("/proc/self/ns/net"),
         "--ro-bind", str(root / "runtime"), "/app/runtime",
         "--ro-bind", str(root / "lab"), "/app/lab",
-        "--dir", "/run", "--ro-bind", str(relay_path), HOST_RELAY,
+        *mounts, "--dir", "/run", "--ro-bind", str(relay_path), HOST_RELAY,
         "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
         "--dir", "/tmp/home", "--chmod", "0700", "/tmp/home", "--chdir", "/app",
-        "--", "/usr/bin/python3", "-B", "-c", _LAB_ENTRY, "/usr/bin/python3", "-B",
+        "--", interpreter, "-B", "-c", _LAB_ENTRY, interpreter, "-B",
         "-m", "runtime.browser_agent.sparkhat_browser.p1_worker",
     )
 
@@ -189,7 +276,7 @@ def _wire_frame(value):
 class ReviewedQualification:
     """One local invocation of the host proof. The normal dispatcher never calls it."""
 
-    def __init__(self, *, root, owner_root, listener, scope, source, cancel, fence):
+    def __init__(self, *, root, owner_root, listener, scope, source, cancel, fence, private_site_sha256=None):
         from runtime.mission.modular_connect import GuardedCancellation
 
         if type(cancel) is not GuardedCancellation:
@@ -205,12 +292,17 @@ class ReviewedQualification:
         self._source = source
         self._root = root
         self._owner_root = owner_root
-        self.composition = compose_launcher(root, listener, owner_root, scope, source)
+        self.composition = compose_launcher(root, listener, owner_root, scope, source, private_site_sha256)
 
     def qualification_readback(self):
-        """A missing active probe holds the full trial before consuming the one-shot grant."""
+        """Report readiness without consuming the one-shot grant."""
+        try:
+            require_probe_plan()
+            reason = "P1_HOST_TRIAL_REQUIRED"
+        except BlockedUrl as error:
+            reason = str(error)
         return {
-            "state": "HELD", "reason": "P1_ACTIVE_PROBES_UNBOUND",
+            "state": "HELD", "reason": reason,
             "composition": self.composition.evidence(),
             "probes": {name: "NOT_RUN" for name in PROBES},
             "unwired_probes": [name for name in PROBES if name not in WIRED_PROBES],
@@ -223,11 +315,11 @@ class ReviewedQualification:
         with self._fence:
             self._check_owner()
             self._budget.check()
-            if WIRED_PROBES != frozenset(PROBES):
-                raise BlockedUrl("P1_ACTIVE_PROBES_UNBOUND")
+            require_probe_plan()
             if self._consumed or reviewed_sha256 != self.composition.evidence()["composition_sha256"]:
                 raise BlockedUrl("P1_REVIEW_DENIED")
-            fresh = compose_launcher(self._root, self._listener, self._owner_root, self._scope, self._source)
+            fresh = compose_launcher(self._root, self._listener, self._owner_root, self._scope, self._source,
+                                     self.composition.private_site_sha256)
             if fresh != self.composition:
                 raise BlockedUrl("P1_COMPOSITION_CHANGED")
             self._consumed = True
@@ -255,9 +347,18 @@ class ReviewedQualification:
                         raise BlockedUrl("P1_NETWORK_PROBE_UNVERIFIED")
                     denied[probe] = readback["status"]
                 result["network_probes"] = denied
+                result["browser_probes"] = {
+                    name: self._browser_probe(exchange, "browser_probe", name, proof)
+                    for name, proof in BROWSER_PROBES.items()
+                }
                 result["broker"] = self._run_relay(
                     broker, exchange, {"action": "navigate", "scope_sha256": scope.digest})
                 result["public_peer"] = broker.peer_readback
+                self._listener.close()
+                if self._listener.fileno() != -1:
+                    raise BlockedUrl("P1_PARENT_BROKER_STILL_OPEN")
+                result["broker_loss"] = self._browser_probe(
+                    exchange, "broker_loss", "broker_loss", BROKER_LOSS_PROOF)
             finally:
                 broker.close()
 
@@ -268,6 +369,16 @@ class ReviewedQualification:
             raise BlockedUrl("P1_WORKER_OUTCOME_UNKNOWN")
         allowed()
         return {**result, "cleanup": lifecycle.cleanup, "budget": self._budget.receipt()}
+
+    def _browser_probe(self, exchange, action, name, proof):
+        self._check_owner()
+        self._budget.attempt()
+        self._budget.charge(BROWSER_PROBE_WIRE_RESERVATION)
+        readback = json.loads(exchange(_wire_frame({"action": action, "name": name})))
+        if readback != {"name": name, "status": "BLOCKED" if name != "local_document" else "READY",
+                        "proof": proof}:
+            raise BlockedUrl("P1_BROWSER_PROBE_UNVERIFIED")
+        return readback
 
     def _run_relay(self, broker, exchange, command):
         stop = threading.Event()
@@ -284,7 +395,7 @@ class ReviewedQualification:
                     except TimeoutError:
                         continue
                     with client:
-                        broker.serve(client)
+                        broker.serve(client, finished=stop)
                     outcomes.append("CLOSED")
                     return
             except Exception:
