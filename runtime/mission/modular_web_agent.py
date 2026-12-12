@@ -168,9 +168,14 @@ class WebAgentTurn:
         self.execution.update(status=state, evidence_origin='BOUNDED_PUBLIC_HTTP',
                               result_sha256=canonical_sha256(observation), result_limit=3, readback=rows)
         progress('TOOL_RESULT' if rows else 'NO_RESULTS', tool, 'Zenodo')
+        if not rows:
+            return 'Zenodo returned no matching records.', None, state
         reply = '\n\n'.join(row['title'] + '\n' + row['url']
-                            + ('\nDOI ' + row['doi'] if 'doi' in row else '') for row in rows)
-        return reply or 'Zenodo returned no matching records.', None, state
+                            + ('\nDOI ' + row['doi'] if 'doi' in row else '\nDOI unavailable in search metadata')
+                            for row in rows)
+        coverage = ('Only Zenodo search metadata was read. Verifying versions or other metadata '
+                    'and summarizing original publications require a separate source read.')
+        return reply + '\n\n' + coverage, None, state
 
     def run_github_reads(self, cancel, protected_values, progress, *, replacement=None):
         deadline = time.monotonic() + 15

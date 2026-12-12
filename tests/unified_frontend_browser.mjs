@@ -13,6 +13,7 @@ const privateProfile = operatorFile !== '-';
 const catalogCheck = profileCheck === 'catalog-fixture';
 const readinessCheck = profileCheck === 'private-chat-readiness';
 const productCheck = profileCheck === 'functional-product';
+const zenodoCheck = profileCheck === 'live34d-zenodo';
 const ownerModelCheck = profileCheck === 'owner-model-control' || productCheck;
 const operator = privateProfile
   ? /^AIOA_QUESTION_TOKEN=([a-f0-9]{64})\n$/.exec(await readFile(operatorFile, 'ascii'))?.[1]
@@ -40,6 +41,7 @@ await new Promise((resolve, reject) => {
 let command = 0, session;
 let interceptionFailure;
 const pending = new Map(), posts = [], errors = [], external = [], catalogReads = [];
+const chatResponses = [];
 let sessionRequests = 0, authentication = 0;
 const documentId = Math.random().toString(36).slice(2);
 
@@ -70,7 +72,19 @@ socket.addEventListener('message', ({data}) => {
   const checked = promise => promise.catch(error => { interceptionFailure = error; });
   if (value.method === 'Fetch.requestPaused') {
     const url = new URL(params.request.url);
-    if (url.origin === origin || ['data:', 'blob:', 'about:'].includes(url.protocol)) {
+    if (zenodoCheck && url.href === origin + '/api/mod/chat' && params.responseStatusCode) {
+      // Hold delivery of the real Core response long enough to check busy controls.
+      void checked(cdp('Fetch.getResponseBody', {requestId: params.requestId}, session).then(({body, base64Encoded}) => {
+        const result = JSON.parse(base64Encoded ? Buffer.from(body, 'base64').toString('utf8') : body);
+        chatResponses.push({id: params.requestId, status: params.responseStatusCode, result});
+      }));
+    } else if (zenodoCheck && url.origin === origin && operator) {
+      const headers = Object.entries(params.request.headers)
+        .filter(([name]) => name.toLowerCase() !== 'authorization')
+        .map(([name, value]) => ({name, value}));
+      headers.push({name: 'Authorization', value: 'Basic ' + Buffer.from('operator:' + operator).toString('base64')});
+      void checked(cdp('Fetch.continueRequest', {requestId: params.requestId, headers}, session));
+    } else if (url.origin === origin || ['data:', 'blob:', 'about:'].includes(url.protocol)) {
       void checked(cdp('Fetch.continueRequest', {requestId: params.requestId}, session));
     } else {
       external.push(url.origin);
@@ -93,6 +107,8 @@ socket.addEventListener('message', ({data}) => {
     if (params.request.method === 'POST') posts.push(url.pathname);
   } else if (value.method === 'Runtime.exceptionThrown') {
     errors.push(params.exceptionDetails.text);
+  } else if (zenodoCheck && value.method === 'Runtime.consoleAPICalled' && params.type === 'error') {
+    errors.push('Browser console error');
   }
 });
 
@@ -102,10 +118,11 @@ async function evaluate(expression) {
   if (exceptionDetails) throw new Error('Browser assertion expression failed');
   return result.value;
 }
-async function until(expression, label) {
+async function until(check, label) {
   for (let attempt = 0; attempt < 115; attempt += 1) {
     if (interceptionFailure) throw interceptionFailure;
-    if (await evaluate(expression)) return;
+    const result = await (typeof check === 'function' ? check() : evaluate(check));
+    if (result) return result;
     await delay(100);
   }
   throw new Error(label);
@@ -148,6 +165,61 @@ async function keyboardOpen(nav) {
 }
 
 const {targetId} = await cdp('Target.createTarget', {url: 'about:blank'});
+
+async function qualifyZenodo() {
+  assert.ok(privateProfile);
+  const prompt = '#prompt-input';
+  const send = '#assistant-submit';
+  const log = '#chat-log';
+  const clarification = 'Enter one specific title or search term for Zenodo.';
+  const turns = [
+    {prompt: 'Find my research LuciferSun Constant on Zenodo. Search the internet, read the original sources and provide the title, version, DOI and direct link.',
+      state: 'WEB_USED', visible: 'Observed fixture title'},
+    {prompt: 'Search Zenodo for LSC and translate it into German.',
+      state: 'NEEDS_SCOPE', visible: clarification},
+  ];
+  await until("Boolean(document.querySelector('.modular-console'))", 'Modular console did not open');
+  for (const [index, turn] of turns.entries()) {
+    await evaluate(`${selector(prompt)}.focus()`);
+    await call('Input.insertText', {text: turn.prompt});
+    await until(`!${selector(send)}.disabled`, 'Send stayed disabled before dispatch');
+    const {x, y} = await evaluate(`(() => {
+      const node = ${selector(send)};
+      node.scrollIntoView({block: 'center'});
+      const rect = node.getBoundingClientRect();
+      return {x: rect.x + rect.width / 2, y: rect.y + rect.height / 2};
+    })()`);
+    await call('Input.dispatchMouseEvent', {type: 'mousePressed', button: 'left', clickCount: 1, x, y});
+    await call('Input.dispatchMouseEvent', {type: 'mouseReleased', button: 'left', clickCount: 1, x, y});
+    await until(`${selector(send)}.disabled && ${selector(prompt)}.readOnly`, 'Send did not enter the busy state');
+    const {id, status, result} = await until(() => chatResponses[index], 'No Core response to the form submission');
+    assert.equal(status, 200);
+    assert.equal(result.state, turn.state);
+    if (index === 0) {
+      assert.equal(result.generation_state, 'NOT_REQUESTED');
+      assert.deepEqual(result.sources, ['https://zenodo.org/records/42', 'https://zenodo.org/records/43']);
+    } else {
+      assert.equal(result.reason, 'ZENODO_QUERY_SELECTION_REQUIRED');
+      assert.equal(result.execution, undefined);
+    }
+    await call('Fetch.continueRequest', {requestId: id});
+    await until(`!${selector(prompt)}.readOnly && ${selector(log)}.innerText.includes(${JSON.stringify(turn.visible)})`,
+      'The real response did not render or Send stayed busy');
+    assert.ok((await read(log, 'innerText')).includes(turn.prompt), 'The owner turn disappeared');
+    assert.equal(await read(prompt, 'value'), index === 0 ? '' : turn.prompt);
+  }
+  assert.equal(await read(send, 'disabled'), false, 'Send did not recover after clarification');
+  await delay(800);
+  assert.equal(interceptionFailure, undefined);
+  assert.deepEqual(posts, ['/api/mod/chat', '/api/mod/chat']);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(external, []);
+  await screenshot('live34d-clarification.png');
+  return {browser, profile: 'LIVE34D_FIXTURE_TRANSPORT', origin,
+    submissions: chatResponses.map(({status, result}) => ({status, state: result.state})),
+    retained_turns: 2, busy_cleanup: true, no_redispatch: true,
+    browser_errors: errors.length, outside_origin_requests: external.length};
+}
 
 async function qualifyReadiness() {
   assert.ok(privateProfile);
@@ -445,17 +517,22 @@ try {
   await call('Page.enable', {});
   await call('Runtime.enable', {});
   await call('Network.enable', {});
-  await call('Fetch.enable', {patterns: [{urlPattern: '*'}], handleAuthRequests: true});
+  const patterns = [{urlPattern: '*'}];
+  if (zenodoCheck) patterns.push({urlPattern: origin + '/api/mod/chat', requestStage: 'Response'});
+  await call('Fetch.enable', {patterns, handleAuthRequests: true});
   await viewport(1440, 900);
   await call('Page.navigate', {url: origin + '/'});
   await call('Page.bringToFront', {});
-  await until("document.querySelector('#mission-environment-mode')?.textContent === 'TEST'", 'Core did not report TEST');
-  result = ownerModelCheck ? await qualifyOwnerModelControl()
-    : readinessCheck ? await qualifyReadiness() : await qualifyConversation();
+  if (zenodoCheck) result = await qualifyZenodo();
+  else {
+    await until("document.querySelector('#mission-environment-mode')?.textContent === 'TEST'", 'Core did not report TEST');
+    result = ownerModelCheck ? await qualifyOwnerModelControl()
+      : readinessCheck ? await qualifyReadiness() : await qualifyConversation();
+  }
   await writeFile(join(evidence, 'browser-results.json'), JSON.stringify(result, null, 2) + '\n');
   await call('Emulation.clearDeviceMetricsOverride', {});
   await call('Emulation.setTouchEmulationEnabled', {enabled: false});
-  if (!readinessCheck) await click('[data-view="assistant"]');
+  if (!readinessCheck && !zenodoCheck) await click('[data-view="assistant"]');
   await evaluate('window.scrollTo(0, 0)');
   await call('Page.bringToFront', {});
   console.log(JSON.stringify(result));
@@ -464,6 +541,6 @@ try {
     await call('Fetch.disable', {}).catch(() => {});
     await cdp('Target.detachFromTarget', {sessionId: session}).catch(() => {});
   }
-  if (!result || !privateProfile) await cdp('Target.closeTarget', {targetId}).catch(() => {});
+  if (!result || !privateProfile || zenodoCheck) await cdp('Target.closeTarget', {targetId}).catch(() => {});
   socket.close();
 }

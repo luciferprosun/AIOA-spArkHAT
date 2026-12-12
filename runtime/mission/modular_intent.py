@@ -105,37 +105,97 @@ _ZENODO = re.compile(r'\bzenodo(?:\.org)?\b', re.I)
 _SEARCH_ACTION = re.compile(r'^(?:search|look up|find|wyszukaj|poszukaj|szukaj|znajd[zź]|znale[zź][cć]|(?:po|wy)?szuka[cć])\b', re.I)
 _ZENODO_SCOPE = re.compile(r'\b(?:(?:on|in|at|na|w)\s+)?zenodo(?:\.org)?\b', re.I)
 _SEARCH_FILLER = re.compile(
-    r'^(?:(?:for|an?|the|articles?|papers?|records?|work|artyku[lł]\w*|publikacj\w*|prac[ęea])(?:\s+|$))+', re.I)
-_OTHER_TASK = re.compile(
-    r'\b(?:and then|then|also|nast[eę]pnie|potem|a tak[zż]e)\b|'
-    r'\b(?:and|i|oraz)\s+(?:download|summari[sz]e|open|send|pobierz|podsumuj|stre[sś][cć]|otw[oó]rz|wy[sś]lij)\b',
-    re.I,
-)
+    r'^(?:(?:for|an?|the|my\s+research|my|moje|moj[aą])(?:\s+|$))*'
+    r'(?:(?:articles?|papers?|records?|works?|artyku[lł]\w*|publikacj\w*|'
+    r'prac[ęeay])(?:\s+|$))?')
+_CLAUSE_JOIN = r'(?:and(?: then)?|then|also|or|i|oraz|lub|albo|a tak[zż]e|nast[eę]pnie|potem)\s+'
+_REPORT_TAIL_SPLIT = re.compile(rf'[.!?,;]\s+|(?<!\S)(?={_CLAUSE_JOIN})', re.I)
+# Closed vocabulary for read-only reporting instructions that may accompany a
+# Zenodo search ("... and provide the DOI and direct link"). Anything outside
+# this vocabulary keeps the request at NEEDS_SCOPE; protected effects such as
+# downloads or publication are never admitted through this tail.
+_REPORT_VERB = (
+    r'(?:provide|give|show|list|report|return|include|search|read|check|verify|review|'
+    r'summari[sz]e|tell|send me|podaj|poka[zż]|wypisz|wymie[nń]|zwr[oó][cć]|do[lł][aą]cz|'
+    r'przeczytaj|sprawd[zź]|zweryfikuj|podsumuj|stre[sś][cć]|przeszukaj|przegl[aą]daj|'
+    r'szukaj|wy[sś]lij mi)')
+_REPORT_TAIL_START = re.compile(rf'^{_REPORT_VERB}\b', re.I)
+_OBSERVED_SOURCES_ONLY = re.compile(r'\s+based only on the sources you actually read[.!?]*$', re.I)
+_REPORT_WORDS = frozenset(
+    'provide give show list report return include search read check verify review summarize '
+    'summarise tell send podaj pokaz wypisz wymien zwroc dolacz przeczytaj sprawdz zweryfikuj '
+    'podsumuj stresc przeszukaj przegladaj szukaj wyslij '
+    'title version doi direct link url source sources original author authors date publication '
+    'abstract summary internet web online tytul wersje wersja zrodla zrodlo oryginalne '
+    'autorow autorzy data publikacji streszczenie podsumowanie bezposredni sieci siec '
+    'and i oraz a takze then nastepnie potem also please prosze the its it them me mi je ich '
+    'tego tej ten ta to of for with all wszystkie na w z ze do'.split())
+_PROTECTED_TAIL = re.compile(
+    r'\b(?:download|publish|push|merge|delete|deploy|upload|commit|email|install|execute|'
+    r'pobierz|opublikuj|wypchnij|usun|wgraj|zainstaluj|uruchom|zapisz|zmien|wdroz|zatwierdz)\b'
+    r'|\bsend\b(?!\s+me\b)|\bwyslij\b(?!\s+mi\b)')
+
+
+def _readonly_tail(text):
+    """True only when every word is bounded read-only reporting vocabulary."""
+    if not _REPORT_TAIL_START.match(text):
+        return False
+    folded = linguistic(_OBSERVED_SOURCES_ONLY.sub('', text))
+    if _PROTECTED_TAIL.search(folded):
+        return False
+    return all(word in _REPORT_WORDS for word in re.findall(r'\w+', folded))
+
+
+def _zenodo_subject(text, *, follows_subject=False):
+    """Keep one subject and validate any separate instruction."""
+    masked = _ZENODO_QUOTED.sub(lambda match: '_' * len(match[0]), text)
+    match = _REPORT_TAIL_SPLIT.search(masked)
+    if follows_subject and _REPORT_TAIL_START.match(text):
+        return '' if _readonly_tail(text) else None
+    if not match:
+        return text.strip(' ?.!,;')
+    head, tail = text[:match.start()].strip(' ?.!,;'), text[match.end():]
+    # "or" and its Polish equivalents introduce alternatives, not reports.
+    tail = re.sub(rf'^(?!(?:or|lub|albo)\b){_CLAUSE_JOIN}', '', tail, count=1, flags=re.I)
+    if not _readonly_tail(tail):
+        return None
+    return head
 
 
 def searches_zenodo(prompt):
     action = IntentFrame.parse(prompt).action
-    prose = HTTPS.sub('', action)
-    return bool(_ZENODO.search(action) and _SEARCH_ACTION.match(prose) and not DISCUSSION.match(prose))
+    prose = _ZENODO_QUOTED.sub(' ', HTTPS.sub(' ', action))
+    return bool(_ZENODO.search(prose) and _SEARCH_ACTION.match(prose) and not DISCUSSION.match(prose))
 
 
 def zenodo_search_query(prompt):
     """Derive one bounded search query from the current owner message."""
     action = IntentFrame.parse(prompt).action
     verb = _SEARCH_ACTION.match(action)
-    scopes = list(_ZENODO_SCOPE.finditer(action))
-    if not verb or len(scopes) != 1 or not action.isprintable() or HTTPS.search(action) or _OTHER_TASK.search(action):
+    masked = _ZENODO_QUOTED.sub(lambda match: '_' * len(match[0]), action)
+    scopes = list(_ZENODO_SCOPE.finditer(masked))
+    if not verb or len(scopes) != 1 or not action.isprintable() or HTTPS.search(action):
         return None
     scope, = scopes
     before = action[verb.end():scope.start()].strip(' ?.!,')
-    after = action[scope.end():].strip(' ?.!,')
+    after = action[scope.end():].strip()
     if re.fullmatch(r'(?:co[sś]\s+)?(?:w internecie|online)|co[sś]', before, re.I):
         before = ''
-    if before and after:
+        after = after.lstrip('? ')
+    before = _zenodo_subject(before)
+    if before == '':
+        after = after.removeprefix(',').lstrip()
+    after = _zenodo_subject(after, follows_subject=bool(before))
+    if before is None or after is None or (before and after):
         return None
     query = _SEARCH_FILLER.sub('', before or after)
+    quoted = _ZENODO_QUOTED.fullmatch(query)
     if (not query or len(query.encode()) > 200 or not any(char.isalnum() for char in query)
-            or re.search(r'[;?]|\b(?:co[sś]|something|anything|papers?|records?|artyku[lł]|publikacj[aeę])\b$', query, re.I)):
+            or not quoted and (
+                _ZENODO_QUOTED.search(query)
+                or re.search(r'[;?"`„“”‘]|^(?:co[sś]|something|anything|papers?|records?|'
+                          r'articles?|works?|research|artyku[lł]|publikacj[aeę])$', query, re.I)
+                or _PROTECTED_TAIL.search(linguistic(query)))):
         return None
     return query
 
@@ -170,6 +230,7 @@ EXPLICIT_REPO_FILE = re.compile(r'\b(?:file|plik)\w*\s+`([^`\n]+)`', re.I)
 REPO_BRANCH = re.compile(r'\b(?:branch|gałąź|gałęzi)\s+`?([\w./-]+)`?', re.I)
 _DOI = re.compile(r'\b10\.[0-9]{4,9}/[^\s<>"`]+', re.I)
 _QUOTED = re.compile(r'```[^\n]*\n[\s\S]*?```|„[^”]+”|“[^”]+”|"[^"]+"|`[^`\n]+`')
+_ZENODO_QUOTED = re.compile(rf"{_QUOTED.pattern}|‘[^’]+’|(?<!\w)'[^']+'(?!\w)")
 _READ_PROPOSAL = re.compile(r'(?:take a (?:look|peek) at|have a look at|zerknij na|rzuc okiem na)[\s?.:!<>]*')
 INTENT_PLAN_SCHEMA = {
     'name': 'aioa_intent_plan', 'strict': True, 'schema': {
@@ -391,11 +452,11 @@ def classify(prompt, *, files=False, connector=False, github_grant=False, recent
     if drafting and repo:
         return Intent(Skill.CODING, 'MOD_REPOSITORY_EDIT_HELD' if target and target[2]
                       else 'MOD_EXACT_REPOSITORY_PATH_REQUIRED', github=target)
-    if not DISCUSSION.match(prose) and (MISSION.match(prose) or not drafting and STAGES.search(prose)):
-        return Intent(Skill.MISSION)
     if searches_zenodo(action) and not (files or connector):
         query = zenodo_search_query(prompt)
         return Intent(Skill.WEB, None if query else 'ZENODO_QUERY_SELECTION_REQUIRED', zenodo_query=query)
+    if not DISCUSSION.match(prose) and (MISSION.match(prose) or not drafting and STAGES.search(prose)):
+        return Intent(Skill.MISSION)
     if CONNECTOR.search(prose) and not DISCUSSION.match(prose) and not connector:
         return Intent(Skill.CONNECTOR, 'MOD_EXPLICIT_TOOL_CONSENT_REQUIRED')
     github_read = repo and (read or GITHUB_READ.match(prose))

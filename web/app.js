@@ -3573,7 +3573,7 @@ async function mountModularChat() {
       NOSANA_LIVE_QUALIFICATION_REQUIRED: 'Nosana qualification requires an owner-bound provider permit.',
       MOD_EXACT_REPOSITORY_PATH_REQUIRED: 'Specify one repository as owner/repo and the exact file path if needed.',
       MOD_GITHUB_READ_SELECTION_REQUIRED: 'Name one GitHub read, or two reads for the same repository and branch.',
-      ZENODO_QUERY_SELECTION_REQUIRED: 'Enter one specific title or search term for Zenodo.',
+      ZENODO_QUERY_SELECTION_REQUIRED: 'Enter one specific title or search term for Zenodo. Quote multi-part titles and submit other actions separately.',
       MOD_EXACT_SOURCE_REQUIRED: 'Specify the exact public HTTPS page to read.',
       DOWNLOAD_SCOPE: 'Request one exact public HTTPS file without unrelated mission, file, profile or tool selections.',
       DOWNLOAD_TYPE: 'The file did not pass the supported type checks. Download withheld.',
@@ -3802,8 +3802,10 @@ async function mountModularChat() {
       const result = await post('chat', request);
       if (result.state === 'NEEDS_SCOPE') {
         restoreRecovery();
-        submitted.remove();
         status.textContent = explain(result.reason);
+        if (!result.connect_proposal && !result.github_suggestion && !result.sources?.length) {
+          addMessage('AIOA', explain(result.reason));
+        }
         if (result.connect_proposal) {
           proposal = result.connect_proposal;
           consentText.textContent = [proposal.binding ? 'GitHub App' : 'Public GitHub',

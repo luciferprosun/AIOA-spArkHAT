@@ -138,6 +138,16 @@ def main(root, mode='alpha'):
     state = root / 'state'
     state.mkdir(mode=0o700)
     password = secrets.token_hex(32)
+    if mode == 'live34d':
+        from contextlib import ExitStack
+        from test_live34d_natural_language_routing import zenodo_http_fixture
+
+        with ExitStack() as stack:
+            question, _, _ = zenodo_http_fixture(stack, state, password)
+            operator_file = root / 'browser-operator.env'
+            operator_file.write_text('AIOA_QUESTION_TOKEN=' + password + '\n', encoding='ascii')
+            serve(question, {'operator_file': str(operator_file), 'transport': 'FIXTURE'})
+        return
     owner_root = root / 'owner'
     owner_files = prepare_workspace(owner_root, {'owner.txt': 'Private fixture scope.'})
     owner_reads = PublicFileReads(owner_root, owner_files)
