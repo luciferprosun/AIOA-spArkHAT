@@ -19,6 +19,18 @@ SPARK_TOOLS = frozenset({
 # Protected effects always need explicit owner consent at the PEP.
 PROTECTED_TOOLS = frozenset({"spark_browser.download", "spark_browser.click",
                              "spark_browser.type"})
+# Canonical Core IDs keep the dot; provider transport names must not
+# (ToolGrant rejects dotted names), so map at the boundary only.
+TRANSPORT_NAMES = {name: name.replace(".", "_") for name in SPARK_TOOLS}
+CORE_NAMES = {transport: core for core, transport in TRANSPORT_NAMES.items()}
+
+
+def transport_name(core_name):
+    return TRANSPORT_NAMES.get(core_name)
+
+
+def core_name(transport):
+    return CORE_NAMES.get(transport)
 
 
 @dataclass(frozen=True)

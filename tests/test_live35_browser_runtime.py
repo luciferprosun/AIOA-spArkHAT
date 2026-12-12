@@ -118,7 +118,8 @@ class SharedPlannerTests(unittest.TestCase):
         wrong['end'] = len(ASK) + 1
         self.outcomes.append(wrong)
         held = self.submit(1, ASK)
-        self.assertEqual(held['state'], 'NEEDS_SCOPE')
+        self.assertEqual(held['state'], 'PLAN_INVALID')
+        self.assertEqual(held['read_plan']['reason'], 'PLAN_INVALID_RANGE')
         self.assertNotIn('read_clarification', held)
         self.provider.generate.side_effect = ExactCallError('MOD_TRANSPORT_STATUS_UNKNOWN')
         with self.assertRaisesRegex(ExactCallError, 'MOD_TRANSPORT_STATUS_UNKNOWN'):

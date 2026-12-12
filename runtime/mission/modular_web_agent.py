@@ -138,15 +138,15 @@ class WebAgentTurn:
             return format(sum(Decimal(row['cost_usd']) for row in self.generations), 'f')
 
     def run_zenodo_search(self, query, operation_id, cancel, protected_values, progress, *, read_sources=False,
-                          metadata=(), read_guard=None, synthesize=None):
+                          metadata=(), read_guard=None, synthesize=None, result_limit=3):
         """Run the exact public search before any provider generation."""
         deadline = time.monotonic() + (ZENODO_PLAN_SECONDS if read_sources else 10)
         tool = 'web_search'
         self.execution = {
             'operation_id': operation_id, 'adapter': 'public_web.search_zenodo',
             'scope': 'https://zenodo.org/api/records', 'invoked': False,
-            'plan_sha256': canonical_sha256({'adapter': 'public_web.search_zenodo', 'query': query, 'limit': 3,
-                                             'record_read_limit': ZENODO_READ_LIMIT if read_sources else 0,
+            'plan_sha256': canonical_sha256({'adapter': 'public_web.search_zenodo', 'query': query, 'limit': result_limit,
+                                             'record_read_limit': min(ZENODO_READ_LIMIT, result_limit) if read_sources else 0,
                                              'metadata_fields': metadata}),
             'status': 'NOT_STARTED',
         }
@@ -167,13 +167,13 @@ class WebAgentTurn:
             self.execution.update(status='FAILED', reason=error.code)
             progress('TOOL_UNAVAILABLE', tool, error.code)
             return 'The Zenodo search could not be completed.', None, 'WEB_UNAVAILABLE'
-        rows = observation['results']
+        rows = observation['results'][:result_limit]
         self.observed_results = rows
         self.sources.extend(row['url'] for row in rows)
         self.zenodo_records.extend(dict.fromkeys(self.sources))
         state = 'WEB_USED' if rows else 'NO_RESULTS'
         self.execution.update(status=state, evidence_origin='BOUNDED_PUBLIC_HTTP',
-                              result_sha256=canonical_sha256(observation), result_limit=3, readback=rows)
+                              result_sha256=canonical_sha256(observation), result_limit=result_limit, readback=rows)
         progress('TOOL_RESULT' if rows else 'NO_RESULTS', tool, 'Zenodo')
         if not rows:
             return 'Zenodo returned no matching records.', None, state
@@ -183,7 +183,8 @@ class WebAgentTurn:
                 self.execution.update(status='WEB_PARTIAL', read_blocker='CONNECT_OWNER_REQUIRED')
                 return reply + '\n\nOnly Zenodo search metadata was read. Source reads require an owner session.', None, 'WEB_PARTIAL'
             read_guard()
-            return self._continue_zenodo(rows, reply, cancel, deadline, protected, progress, synthesize)
+            return self._continue_zenodo(rows, reply, cancel, deadline, protected, progress, synthesize,
+                                         read_limit=min(ZENODO_READ_LIMIT, result_limit))
         coverage = 'Only Zenodo search metadata was read.'
         return reply + '\n\n' + coverage, None, state
 
@@ -204,12 +205,13 @@ class WebAgentTurn:
                          else 'Record description unavailable in search metadata')
         return '\n'.join(lines)
 
-    def _continue_zenodo(self, rows, reply, cancel, deadline, protected, progress, synthesize):
+    def _continue_zenodo(self, rows, reply, cancel, deadline, protected, progress, synthesize,
+                         read_limit=ZENODO_READ_LIMIT):
         allowed = {row['url'] for row in rows if public_web.zenodo_record_id(row['url']) is not None}
         observations = []
         failures = []
-        targets = tuple(dict.fromkeys(row['url'] for row in rows))[:ZENODO_READ_LIMIT]
-        self.execution.update(record_read_limit=ZENODO_READ_LIMIT, page_failures=failures,
+        targets = tuple(dict.fromkeys(row['url'] for row in rows))[:read_limit]
+        self.execution.update(record_read_limit=read_limit, page_failures=failures,
                               synthesis={'state': 'NOT_REQUESTED'})
         for url in targets:
             cancel.check(deadline)

@@ -3859,9 +3859,11 @@ async function mountModularChat() {
       if (result.state === 'NEEDS_SCOPE') {
         restoreRecovery();
         if (/^[a-f0-9]{32}$/.test(result.read_clarification || '')) readClarification = result.read_clarification;
-        status.textContent = explain(result.reason);
+        const clarification = result.read_plan && typeof result.reply === 'string' && result.reply
+          ? result.reply : explain(result.reason);
+        status.textContent = clarification;
         if (!result.connect_proposal && !result.github_suggestion && !result.sources?.length) {
-          addMessage('AIOA', explain(result.reason));
+          addMessage('AIOA', clarification);
         }
         if (result.connect_proposal) {
           proposal = result.connect_proposal;

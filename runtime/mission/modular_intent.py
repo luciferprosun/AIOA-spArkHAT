@@ -107,6 +107,68 @@ def conversation_only(prompt):
             or bool(_DISCUSSION.match(frame.shell) and not asks_about_link(prompt)))
 
 
+# A direct request to search/find something is an external read-only task,
+# never plain conversation: in chat the model has no tools and can only
+# promise a search it never runs. Discussion ("how do I find..."), negation
+# and quoted text stay conversation (see conversation_only).
+_SEARCH_REQUEST = re.compile(
+    r'^(?:find|search(?:\s+for)?|look\s+up|locate|znajdz|znalezc|szukaj|wyszukaj|poszukaj|'
+    r'odszukaj)\b\s*\S')
+_SEARCH_FOLLOWUP = re.compile(
+    r'^(?:(?:did|have)\s+you\s+(?:find|found|search)|you\s+find\b|'
+    r'(?:czy\s+)?(?:znalazles|znalazlas|udalo\s+ci\s+sie\s+znalezc)\b)')
+
+
+def requests_search(prompt):
+    """Owner asks to search/find, or asks whether the search found it."""
+    if conversation_only(prompt):
+        return False
+    shell = IntentFrame.parse(prompt).shell
+    return bool(_SEARCH_REQUEST.match(shell) or _SEARCH_FOLLOWUP.match(shell))
+
+
+# A reply that declares an external action ("I will search... please wait")
+# is only honest when a tool receipt from this turn backs it. Without one
+# the model is promising work no operation is doing.
+_PROMISED_ACTION = re.compile(
+    r"\b(?:i\s*(?:will|'ll|am\s+going\s+to)\s+(?:now\s+)?"
+    r'(?:search|look|find|check|fetch|browse|open|read)\b'
+    r'|let\s+me\s+(?:\w+\s+){0,3}?(?:search|look|find|check|fetch|browse)\b'
+    r'|(?:perform|conduct|do|run)\s+(?:a\s+)?(?:quick\s+)?search\b'
+    r"|i(?:'m|\s+am)\s+(?:now\s+)?(?:searching|looking|checking|fetching)\b"
+    r'|(?:please\s+)?(?:wait|hold\s+on)\b[^.!?]{0,60}\b(?:search|look|find|check)\b'
+    r'|(?:search|look|find|check)\b[^.!?]{0,60}\b(?:please\s+)?(?:wait|hold\s+on)\b'
+    r'|(?:zaraz|juz|teraz)\s+(?:wyszukam|znajde|sprawdze|poszukam|szukam)\b'
+    r'|(?:wyszukam|znajde|poszukam)\b[^.!?]{0,60}\bpoczekaj\b'
+    r'|poczekaj\b[^.!?]{0,60}\b(?:wyszukam|znajde|sprawdze|szukam)\b)', re.I)
+
+
+def promises_action(reply):
+    return type(reply) is str and bool(_PROMISED_ACTION.search(linguistic(reply)))
+
+
+def guard_unexecuted_promise(reply, *, tool_evidence, prompt=''):
+    """Block a promised action with no tool receipt; return (reply, blocked).
+
+    With real tool evidence from this turn the reply passes unchanged.
+    Without it the owner gets an honest status instead of "please wait"
+    for an operation that is not running.
+    """
+    if tool_evidence or not promises_action(reply):
+        return reply, False
+    polish = bool(re.search(r'[ąćęłńóśźż]|\b(?:znajdź|szukaj|wyszukaj|repozytorium|proszę)\b',
+                            prompt or '', re.I))
+    if polish:
+        return ('Nie wykonałem tego wyszukiwania — w tej turze nie wywołałem '
+                'żadnego narzędzia i nie mam receiptu. Nic się w tle nie dzieje. '
+                'Poproś wprost o wyszukanie, a uruchomię narzędzie read-only '
+                'albo powiem uczciwie, że jest HELD.'), True
+    return ('I did not run that search — no tool was called in this turn and '
+            'there is no receipt. Nothing is running in the background. '
+            'Ask me directly to search and I will run the read-only tool, '
+            'or say honestly that it is HELD.'), True
+
+
 WEB = re.compile(
     r'\b(?:search|research|look up|verify online|check online|find (?:public |current )?sources|'
     r'public https|fresh (?:public|page)|on (?:the web|wikipedia)|wyszukaj|poszukaj|'
@@ -657,6 +719,12 @@ def classify(prompt, *, files=False, connector=False, github_grant=False, recent
         if len(urls) != 1 or GITHUB_EFFECT.search(matching) or re.search(r'\b(?:i nie|and (?:do not|don.t))\b', matching):
             return Intent(Skill.WEB, 'MOD_EXACT_SOURCE_REQUIRED')
         return Intent(Skill.WEB, source=source, exact_read=next(iter(urls)))
+    if requests_search(prompt) and not files and not connector:
+        # Search/find is a read-only tool task (agent lane, require_read),
+        # never tool-less conversation where the model only promises it.
+        if GITHUB_EFFECT.search(matching) or _PROTECTED_TAIL.search(matching):
+            return Intent(Skill.CHAT, 'MOD_UNIFIED_EFFECT_HELD')
+        return Intent(Skill.WEB, source=source)
     if not DISCUSSION.match(prose) and (
             WEB.search(_mask_quoted(prose)) or searches_zenodo(action)
             or _SEARCH_ACTION.match(prose) and re.search(r'\b(?:w internecie|online)\b', prose, re.I)

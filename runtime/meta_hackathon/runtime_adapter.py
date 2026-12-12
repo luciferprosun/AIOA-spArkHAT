@@ -152,6 +152,7 @@ SOURCE_FILES += ('runtime/browser_agent/agent_preview_worker.py', 'runtime/missi
 SOURCE_FILES += ('runtime/browser_agent/public_navigation.py', 'runtime/tools/public_web.py',
                  'runtime/mission/modular_connect.py', 'runtime/mission/question.py',
                  'runtime/mission/modular_capabilities.py', 'runtime/mission/modular_intent.py',
+                 'runtime/mission/intent_planner.py',
                  'runtime/mission/modular_documents.py')
 SOURCE_FILES += ('runtime/memory_patch/persistence/_guardian_store.py',
                  'runtime/memory_patch/persistence/_guardian_writes.py',

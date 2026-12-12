@@ -152,7 +152,8 @@ class ZenodoRoutingTests(unittest.TestCase):
         script = (Path(__file__).resolve().parents[1] / 'web' / 'app.js').read_text(encoding='utf-8')
         branch = script.split("if (result.state === 'NEEDS_SCOPE') {", 1)[1].split('return;', 1)[0]
         self.assertNotIn('submitted.remove()', branch)
-        self.assertIn("addMessage('AIOA', explain(result.reason))", branch)
+        self.assertIn("? result.reply : explain(result.reason)", branch)
+        self.assertIn("addMessage('AIOA', clarification)", branch)
 
     def test_authenticated_core_route_with_fixture_transport(self):
         with ExitStack() as stack:

@@ -27,11 +27,16 @@ from runtime.mission.model_entrypoint import InvocationPhase, ModelEntrypoint, r
 from runtime.mission.modular_capabilities import CapabilitySnapshot, capability_answer, runtime_inventory
 from runtime.mission.modular_connect import ConnectRegistry, GuardedCancellation, PATH as CONNECTIONS, Service, ZENODO_INDEX
 from runtime.mission.modular_intent import (
-    ACTION, DISCUSSION, EFFECT, HTTPS, INTENT_PLAN_SCHEMA, OUTPUT_TOKENS, ZENODO_PLAN_SCHEMA,
-    Intent, Skill, admit_zenodo_proposal, admits_read_proposal, permits_public_planning,
-    requests_spark_browser, zenodo_planner_candidate,
-    classify, prompt_within_budget, public_download_scope, public_urls, searches_zenodo,
+    ACTION, DISCUSSION, EFFECT, HTTPS, INTENT_PLAN_SCHEMA, OUTPUT_TOKENS,
+    Intent, Skill, admits_read_proposal, permits_public_planning,
+    requests_spark_browser,
+    classify, guard_unexecuted_promise, prompt_within_budget, public_download_scope,
+    public_urls, searches_zenodo,
     capability_question_language, conversation_only, verified_pdf_request, zenodo_download_request,
+)
+from runtime.mission.intent_planner import (
+    GENERAL_PLAN_SCHEMA, admit_general_plan_diagnosed, clarification_reply,
+    general_planner_candidate, plan_invalid_reply,
 )
 from runtime.mission.modular_swarm import PATH as MISSION, ModularSwarm
 from runtime.mission.spark_p1_qualification import PATH as SPARK_P1, SparkP1Qualification
@@ -659,7 +664,7 @@ class ModularChat:
                     if (not intent.zenodo_query and intent.skill in (Skill.WEB, Skill.CHAT)
                             and not intent.capability_question
                             and intent.issue in (None, 'ZENODO_QUERY_SELECTION_REQUIRED')
-                            and zenodo_planner_candidate(body['prompt'])):
+                            and general_planner_candidate(body['prompt'])):
                         planned_search = True
                     elif (intent.skill == Skill.CHAT and intent.issue is None and not intent.capability_question
                           and search_reference and permits_public_planning(body['prompt'])):
@@ -972,16 +977,22 @@ class ModularChat:
                     search_input['previous'] = preceding_search.message
                 transport = ModelEntrypoint.prepare(
                     ExactRequest('openrouter', model, (
-                        ChatMessage('system', 'Plan a read-only search of the fixed public Zenodo index. '
-                                    'Select one exact search subject as a code-point range in the decoded current or '
-                                    'previous message, using an exclusive end. Ask for clarification with NEEDS_SCOPE '
-                                    'when the subject or requested operation is ambiguous, unsupported, or has effects. '
-                                    'Use CHAT for ordinary discussion without a public search request, including '
-                                    'a change of subject. For CHAT or NEEDS_SCOPE use current, zero offsets, '
-                                    'false and an empty metadata list. Never propose effects.'),
+                        ChatMessage('system', 'Plan a read-only public search for a compound natural-language '
+                                    'request in Polish or English. Compound instructions are normal: extract '
+                                    'one exact search subject as a code-point range in the decoded current or '
+                                    'previous message (exclusive end), list ordered steps using only '
+                                    'zenodo_search, web_search, web_fetch and synthesize, record owner '
+                                    'constraints (no files, no GitHub, no download) and answer requirements '
+                                    '(title, year, DOI, link, abstract summary, latest version, assumptions, '
+                                    'findings, status if the read fails). Reading the record or abstract means '
+                                    'read_sources true with a web_fetch read_record step. Use NEEDS_SCOPE only '
+                                    'when no single subject can be identified, PROTECTED_HELD when the request '
+                                    'asks for a protected effect, and CHAT for ordinary discussion. For CHAT, '
+                                    'NEEDS_SCOPE or PROTECTED_HELD use current, zero offsets, false, empty '
+                                    'metadata and no steps. Never propose effects.'),
                         ChatMessage('user', json.dumps(search_input, ensure_ascii=False)),
                     ), 256, max_input_tokens=16384, max_response_bytes=8192, timeout_seconds=8,
-                        response_schema_json=json.dumps(ZENODO_PLAN_SCHEMA)),
+                        response_schema_json=json.dumps(GENERAL_PLAN_SCHEMA)),
                     InvocationRole.INTENT_PLANNER, inventory=inventory, skill=Skill.WEB.value,
                     turn_id=body['id'], session=session, sink=invocation_receipts.append,
                 )
@@ -1096,18 +1107,37 @@ class ModularChat:
                     cancel.check(time.monotonic() + 1)
                     agent_turn._observe(planned.request_id, planned.cost_usd, planned.usage)
                     proposal = None
-                    if planned.request_id and planned.finish_reason == 'stop':
+                    plan_reason = None
+                    if not planned.request_id:
+                        plan_reason = 'PLAN_INVALID_FINISH'
+                    elif planned.finish_reason != 'stop':
+                        # e.g. finish=length: truncated plan, not a scope question.
+                        plan_reason = 'PLAN_INVALID_FINISH'
+                    else:
                         try:
                             proposal = strict_json(planned.content)
                         except (ValueError, ExactCallError, RecursionError):
-                            pass
-                    checked = admit_zenodo_proposal(proposal, prompt,
-                                                    preceding_search.message if preceding_search else None)
-                    decision, zenodo_query, zenodo_read, search_metadata = checked or ('INVALID', None, False, ())
+                            plan_reason = 'PLAN_INVALID_JSON'
+                    plan = None
+                    if plan_reason is None:
+                        plan, plan_reason = admit_general_plan_diagnosed(
+                            proposal, prompt,
+                            preceding_search.message if preceding_search else None)
+                    decision = plan.decision if plan else 'INVALID'
+                    zenodo_query = plan.subject if plan else None
+                    zenodo_read = plan.read_sources if plan else False
+                    search_metadata = plan.metadata if plan else ()
                     read_plan_receipt = {
                         'index': ZENODO_INDEX, 'decision': decision,
                         'generation_sha256': agent_turn.generations[-1]['generation_sha256'],
-                        'proposal_sha256': canonical_sha256(proposal) if checked else None,
+                        'proposal_sha256': canonical_sha256(proposal) if plan else None,
+                        'steps': [list(step) for step in plan.steps] if plan else [],
+                        'constraints': sorted(plan.constraints) if plan else [],
+                        'requirements': list(plan.requirements) if plan else [],
+                        'language': plan.language if plan else 'other',
+                        # Validator reason only; never the raw prompt/proposal.
+                        'reason': plan_reason,
+                        'result_limit': plan.result_limit if plan else None,
                     }
                     if preceding_search:
                         read_plan_receipt['continuation_sha256'] = canonical_sha256({
@@ -1129,8 +1159,22 @@ class ModularChat:
                         intent, agent_state = Intent(Skill.CHAT), 'NO_EXTERNAL_TASK'
                         reply, finish = ordinary.content, ordinary.finish_reason
                     elif zenodo_query is None:
+                        # Three distinct outcomes, three distinct messages:
+                        # clarification vs invalid plan vs protected HELD.
                         clarify_search = decision == 'NEEDS_SCOPE'
-                        agent_state, reply = 'NEEDS_SCOPE', 'Enter one specific title or search term for Zenodo.'
+                        language = plan.language if plan else 'en'
+                        if decision == 'NEEDS_SCOPE':
+                            agent_state = 'NEEDS_SCOPE'
+                            reply = clarification_reply(language)
+                        elif decision == 'PROTECTED_HELD':
+                            agent_state = 'HELD'
+                            reply = ('Ta prośba zawiera efekt chroniony, więc jest HELD '
+                                     'do twojej wyraźnej zgody.' if language == 'pl' else
+                                     'That request carries a protected effect, so it is '
+                                     'HELD pending your explicit consent.')
+                        else:
+                            agent_state = 'PLAN_INVALID'
+                            reply = plan_invalid_reply(language, plan_reason or 'PLAN_INVALID_SCHEMA')
                     elif preceding_search:
                         owner_request = json.dumps({'previous': preceding_search.message, 'current': prompt},
                                                    ensure_ascii=False)
@@ -1191,7 +1235,8 @@ class ModularChat:
                 if zenodo_query is not None:
                     reply, finish, agent_state = agent_turn.run_zenodo_search(
                         zenodo_query, body['id'], cancel, protected, progress, read_sources=zenodo_read,
-                        metadata=search_metadata, read_guard=document_guard, synthesize=synthesize)
+                        metadata=search_metadata, read_guard=document_guard, synthesize=synthesize,
+                        result_limit=plan.result_limit if planned_search and plan else 3)
                 synthesis = (agent_turn.execution or {}).get('synthesis', {})
                 if planned_search or synthesis.get('state') in ('OBSERVED', 'HELD_OUTPUT', 'UNKNOWN'):
                     cost = agent_turn.total_cost()
@@ -1278,6 +1323,21 @@ class ModularChat:
                 if contains_sensitive_material(reply) or any(value and value in reply for value in protected):
                     raise ExactCallError('MOD_SENSITIVE_RESPONSE')
                 outcome = 'TEST' if model == TEST_MODEL else 'LIVE'
+                if unified and model != TEST_MODEL:
+                    # Honesty guard for every skill, CHAT included: a reply
+                    # promising a search/action needs a tool receipt from
+                    # this turn, otherwise it is rewritten to an honest
+                    # status and never recorded as LIVE.
+                    tool_evidence = bool(
+                        agent_turn is not None and (agent_turn.sources or agent_turn.page_reads
+                                                    or agent_turn.download_receipt)
+                        or commander is not None and commander.receipts)
+                    reply, promise_blocked = guard_unexecuted_promise(
+                        reply, tool_evidence=tool_evidence, prompt=prompt)
+                    if promise_blocked:
+                        outcome = 'NO_TOOL_CALL'
+                        if agent_turn is not None:
+                            agent_state = 'NO_TOOL_CALL'
                 if (unified and agent_turn is not None and intent is not None
                         and intent.skill in (Skill.WEB, Skill.PDF, Skill.CONNECTOR)
                         and agent_state in ('NO_TOOL_CALL', 'WEB_UNAVAILABLE', 'BROKER_DOWNLOAD_UNAVAILABLE')):
