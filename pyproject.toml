@@ -19,7 +19,7 @@ nonzero = ["pydantic==2.13.4", "uuid6==2025.0.1"]
 # deliberately NOT part of the Core install — the certify job installs
 # '.[native,nonzero]' only, so the browser integration tests skip there
 # with an explicit reason. Install '.[browser]' on the owner's machine.
-browser = ["playwright==1.49.1"]
+browser = ["playwright==1.59.0"]
 cockroach = ["psycopg[binary]==3.3.5"]
 
 [project.scripts]

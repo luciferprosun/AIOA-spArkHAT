@@ -241,6 +241,77 @@ def _zenodo_search_plan(prompt):
     fields = tuple(field for field, matcher in _METADATA_FIELDS.items() if matcher.search(reporting))
     return query, bool(_SOURCE_READ.search(reporting)), fields
 
+
+ZENODO_PLAN_SCHEMA = {
+    'type': 'object',
+    'properties': {
+        'decision': {'type': 'string', 'enum': ['PUBLIC_SEARCH', 'NEEDS_SCOPE', 'CHAT']},
+        'message': {'type': 'string', 'enum': ['current', 'previous']},
+        'start': {'type': 'integer', 'minimum': 0, 'maximum': PROMPT_BYTES},
+        'end': {'type': 'integer', 'minimum': 0, 'maximum': PROMPT_BYTES},
+        'read_sources': {'type': 'boolean'},
+        'metadata': {'type': 'array', 'maxItems': len(_METADATA_FIELDS),
+                     'items': {'type': 'string', 'enum': list(_METADATA_FIELDS)}},
+    },
+    'required': ['decision', 'message', 'start', 'end', 'read_sources', 'metadata'],
+    'additionalProperties': False,
+}
+
+
+def permits_public_planning(prompt):
+    """Keep ambiguous effects out of the model's read-only planning lane."""
+    if not prompt_within_budget(prompt) or public_urls(prompt) or requested(prompt):
+        return False
+    masked = linguistic(_mask_quoted(prompt, zenodo=True))
+    return not (_PROTECTED_TAIL.search(masked) or GITHUB_EFFECT.search(masked) or EFFECT.match(masked))
+
+
+def zenodo_planner_candidate(prompt):
+    if not permits_public_planning(prompt) or conversation_only(prompt):
+        return False
+    masking = _mask_quoted(prompt, zenodo=True)
+    return sum(1 for _ in _ZENODO_SCOPE.finditer(masking)) == 1
+
+
+def names_spark_browser(prompt):
+    """Match the named transport outside quoted content and URL text."""
+    prose = _mask_quoted(HTTPS.sub(' ', prompt), zenodo=True)
+    return bool(re.search(r'\bspark\s+browser\b', prose, re.I))
+
+
+def requests_spark_browser(prompt):
+    prose = HTTPS.sub(' ', IntentFrame.parse(prompt).action)
+    return (names_spark_browser(prose) and not conversation_only(prompt)
+            and bool(public_urls(prompt) or WEB.search(prose) or _READ_ACTION.match(linguistic(prose))))
+
+
+def admit_zenodo_proposal(proposal, current, previous=None):
+    """Bind the plan to a verbatim, bounded owner subject; the index is fixed by Core."""
+    if type(proposal) is not dict or set(proposal) != set(ZENODO_PLAN_SCHEMA['required']):
+        return None
+    decision, message, start, end = (proposal[key] for key in ('decision', 'message', 'start', 'end'))
+    read, metadata = proposal['read_sources'], proposal['metadata']
+    if (type(read) is not bool or type(metadata) is not list
+            or len(metadata) > len(_METADATA_FIELDS)
+            or any(type(field) is not str or field not in _METADATA_FIELDS for field in metadata)
+            or len(set(metadata)) != len(metadata)
+            or type(start) is not int or type(end) is not int or message not in ('current', 'previous')):
+        return None
+    if decision in ('NEEDS_SCOPE', 'CHAT'):
+        return (decision, None, False, ()) if (message, start, end, read, metadata) == (
+            'current', 0, 0, False, []) else None
+    text = current if message == 'current' else previous
+    if (decision != 'PUBLIC_SEARCH' or text is None or not 0 <= start < end <= len(text)
+            or not permits_public_planning(text)):
+        return None
+    subject = text[start:end]
+    if (subject != subject.strip() or not subject.isprintable() or len(subject.encode()) > 200
+            or not any(char.isalnum() for char in subject)
+            or _ZENODO_SCOPE.search(_mask_quoted(subject, zenodo=True))
+            or _PROTECTED_TAIL.search(linguistic(_mask_quoted(subject, zenodo=True)))):
+        return None
+    return decision, subject, read, tuple(metadata)
+
 _READ_VERBS = ('read|fetch|open|visit|summari[sz]e|check|review|verify|use|przeczytaj|otwórz|'
                'odczytaj|streść|sprawdź|podsumuj|zbadaj|użyj')
 READ = re.compile(rf'^(?:{_READ_VERBS})\b', re.I)

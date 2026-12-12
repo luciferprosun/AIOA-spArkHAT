@@ -25,6 +25,7 @@ def runtime_inventory(chat, *, managed=False, model='', model_tools=None, route=
     """Project existing process bindings and policy without invoking a port."""
     from runtime.browser_agent.sparkhat_browser.core import OWNER_TOOL_BINDING_UNVERIFIED
     from runtime.browser_agent.sparkhat_browser.download_stream import DownloadWireBudget
+    from runtime.browser_agent.sparkhat_browser.egress import SYSTEM_EGRESS_UNVERIFIED
     from runtime.mission.github_qualification import OWNER_AUTHORITY_MISSING
     from runtime.mission.modular_connect import Service
     from runtime.mission.modular_github import OPERATIONS
@@ -45,6 +46,8 @@ def runtime_inventory(chat, *, managed=False, model='', model_tools=None, route=
     return (
         row('public_https', broker, 'BROWSER_DOCUMENT_BROKER_UNBOUND', ('web_fetch',),
             'PublicNavigationBroker.read', 'bounded_https', (('seconds', 10),)),
+        row('spark_browser_public', False, SYSTEM_EGRESS_UNVERIFIED, (),
+            'SparkhatBrowser', 'qualified_chromium', (('seconds', 60),)),
         row('zenodo_search', web, 'MOD_SKILL_HELD', ('web_search',), 'public_web.search_zenodo', 'Zenodo',
             (('results', 3), ('query_bytes', 200)), evidence='OBSERVED_RESULT'),
         row('wikipedia_search', web and model_tools is True, 'MOD_TOOL_MODEL_REQUIRED', ('web_search',),

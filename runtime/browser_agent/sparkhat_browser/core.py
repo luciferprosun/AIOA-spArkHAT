@@ -32,17 +32,19 @@ fails fast with ``OWNER_BROWSER_ROOT_REQUIRED`` instead.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
 import time
 from pathlib import Path
 
+from ._private_fs import absolute_path, open_directory, read_file
 from .allowlist import Allowlist
 from .download_sink import DownloadSink
 from .egress import EgressConfig, chromium_flags, require_qualified_launch
 from .profile import ProfileManager
-from .session_urls import SessionURLs, load_session_urls
+from .session_urls import SessionURLs, display_url, load_session_urls
 
 __all__ = [
     "CONSENT_FILENAME",
@@ -96,12 +98,25 @@ def write_owner_consent(profile_dir: str | Path, *, login_url: str) -> dict:
     the login URL the owner was shown, and timestamps."""
     record = {
         "owner_initiated": True,
-        "login_url": login_url,
+        "login_url": display_url(login_url),
+        "login_url_sha256": hashlib.sha256(login_url.encode()).hexdigest(),
         "started_at": time.time(),
     }
-    Path(profile_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
-    Path(profile_dir, CONSENT_FILENAME).write_text(
-        json.dumps(record, indent=2), encoding="utf-8")
+    root = absolute_path(profile_dir)
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open_directory(root) as directory:
+        info = os.fstat(directory)
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise RuntimeError(OWNER_CONSENT_REQUIRED)
+        fd = os.open(CONSENT_FILENAME, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                     0o600, dir_fd=directory)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+                raise RuntimeError(OWNER_CONSENT_REQUIRED)
+            os.fchmod(stream.fileno(), 0o600)
+            stream.truncate(0)
+            json.dump(record, stream, indent=2)
     return record
 
 
@@ -109,8 +124,14 @@ def read_owner_consent(profile_dir: str | Path) -> dict | None:
     """Return the consent record for this profile, or None. A
     malformed record is treated as no consent."""
     try:
-        record = json.loads(Path(profile_dir, CONSENT_FILENAME).read_text(encoding="utf-8"))
-    except Exception:
+        with read_file(absolute_path(profile_dir) / CONSENT_FILENAME) as (stream, directory):
+            info, owner = os.fstat(stream.fileno()), os.fstat(directory)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+                    or info.st_mode & 0o077 or owner.st_uid != os.getuid() or owner.st_mode & 0o077):
+                return None
+            raw = stream.read(4097)
+            record = json.loads(raw) if len(raw) <= 4096 else None
+    except (OSError, ValueError, RecursionError):
         return None
     if type(record) is not dict or record.get("owner_initiated") is not True:
         return None
@@ -119,7 +140,8 @@ def read_owner_consent(profile_dir: str | Path) -> dict | None:
 
 def _clear_owner_consent(profile_dir: str | Path) -> None:
     try:
-        Path(profile_dir, CONSENT_FILENAME).unlink()
+        with open_directory(absolute_path(profile_dir)) as directory:
+            os.unlink(CONSENT_FILENAME, dir_fd=directory)
     except FileNotFoundError:
         pass
 
@@ -255,6 +277,7 @@ class OwnerBrowserSession:
         None when a new owner handover is required."""
         self.allowlist.check(app_url)
         browser = self._new_browser()
+        browser.profile.authorize_resume()
         browser.launch()
         self._browser = browser
         self._handover_pending = True

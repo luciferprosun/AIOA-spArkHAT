@@ -2537,7 +2537,7 @@ function mountCommanderWorkspace(inventory, githubWorkspace, runDiagnostic) {
   options.append(legend);
   const names = {
     browser_preview: 'Browser Lab (synthetic, offline)',
-    browser_public: 'Public Chromium',
+    browser_public: 'Spark Browser',
     mcp_git_status: 'MCP Git status',
     mcp_public_license: 'MCP public license',
     'github.official_mcp_license': 'Official GitHub MCP',
@@ -2992,6 +2992,7 @@ async function mountModularChat() {
   const send = document.querySelector('#assistant-submit');
   const log = elements.chatLog;
   const stop = button('STOP');
+  let readClarification = null;
   stop.classList.add('button-danger');
   const status = node('p');
   status.setAttribute('role', 'status');
@@ -3372,7 +3373,7 @@ async function mountModularChat() {
     const localPrompt = view.modes.AGENT === 'READY' &&
       (capabilityPrompt || /\bzenodo\b|https:\/\/|\b(?:verified|zweryfikowany) PDF [a-f0-9]{32}/i.test(prompt.value));
     send.disabled = sending || connectBusy || active || (!models.value && !githubPrompt && !localPrompt);
-    stop.disabled = stopping || !(sending || connectBusy || active || proposal || documentActions);
+    stop.disabled = stopping;
     approveRead.disabled = sending || connectBusy || active;
     models.disabled = search.disabled = sending || active;
     profile.disabled = sending || active || nosanaTurn;
@@ -3725,6 +3726,7 @@ async function mountModularChat() {
   }
   stop.addEventListener('click', async () => {
     stopping = true;
+    readClarification = null;
     clearDocumentActions();
     controls();
     try {
@@ -3796,12 +3798,15 @@ async function mountModularChat() {
     try {
       const request = {id, prompt: message, model,
         mode: managedCodingModel ? 'CODING' : nosanaTurn ? 'DIRECT_CHAT' : 'AUTO'};
+      if (request.mode === 'AUTO' && readClarification) request.read_clarification = readClarification;
+      readClarification = null;
       if (!managedCodingModel && !nosanaTurn) Object.assign(request, {workspace: selection,
         repository_context: publicDownload || artifactRequest ? undefined : commander?.context(),
         mission, hat: profile.value || undefined});
       const result = await post('chat', request);
       if (result.state === 'NEEDS_SCOPE') {
         restoreRecovery();
+        if (/^[a-f0-9]{32}$/.test(result.read_clarification || '')) readClarification = result.read_clarification;
         status.textContent = explain(result.reason);
         if (!result.connect_proposal && !result.github_suggestion && !result.sources?.length) {
           addMessage('AIOA', explain(result.reason));
@@ -3842,7 +3847,7 @@ async function mountModularChat() {
       }
       showActivity(result.events || [], {model: result.model, state: result.state,
         generation_state: result.generation_state, task_execution_state: result.task_execution_state,
-        execution: result.execution,
+        execution: result.execution, read_plan: result.read_plan,
         requested_output_tokens: result.requested_output_tokens, finish_reason: result.finish_reason,
         generation_sha256: result.generation_sha256, usage: result.usage, generations: result.generations,
         page_reads: result.page_reads, tool_receipts: result.tool_receipts, artifact: result.artifact_receipt,

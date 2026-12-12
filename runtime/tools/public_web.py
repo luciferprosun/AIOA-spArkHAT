@@ -346,9 +346,9 @@ def download_public(url, name, operation_id, sink, budget, cancel, deadline, *,
             transport.settimeout(max(.001, min(remaining, deadline - time.monotonic())))
             return response.fp.read(size)
 
-        receipt = budget.capture_response(
+        receipt = capture_reserved(
             sink, name, status=response.status, headers=headers, read=read,
-            allowed=check, broker_receipt={
+            broker_receipt={
                 'operation_id': operation_id, 'requested_url': url, 'source_url': final_url,
                 'redirects': tuple(visited[1:]), 'content_type': response.headers.get_content_type(),
                 'protected': protected,
@@ -369,10 +369,10 @@ def download_public(url, name, operation_id, sink, budget, cancel, deadline, *,
 
     try:
         check()
-        budget.require_available()
         sink.preflight(name)
-        return _get(url, cancel, deadline, origin=f'https://{parsed.hostname}', protected=protected,
-                    allowed_urls=allow_url, file_response=capture, offline_wire=offline_wire)
+        with budget.reserve(check) as capture_reserved:
+            return _get(url, cancel, deadline, origin=f'https://{parsed.hostname}', protected=protected,
+                        allowed_urls=allow_url, file_response=capture, offline_wire=offline_wire)
     except DownloadRejected as error:
         raise ExactCallError(str(error)) from None
 

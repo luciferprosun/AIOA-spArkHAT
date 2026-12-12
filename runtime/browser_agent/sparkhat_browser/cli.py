@@ -37,6 +37,7 @@ from .browser import DEFAULT_EXECUTABLE, SparkhatBrowser
 from .core import OwnerBrowserSession
 from .handover import start_owner_login, wait_for_owner_login
 from .profile import ProfileLocked, ProfileManager
+from .session_urls import display_url
 
 
 def _load_allowlist(path: str | None) -> Allowlist:
@@ -94,7 +95,7 @@ def cmd_start(args) -> int:
             if not result.ok:
                 print("Owner login was not detected — stopping without agent work.", file=sys.stderr)
                 return 3
-        print(f"[agent] session active at {browser.current_url()}; "
+        print(f"[agent] session active at {display_url(browser.current_url())}; "
               f"holding for {args.hold_seconds}s or until STOP …")
         deadline = time.time() + args.hold_seconds
         while time.time() < deadline:

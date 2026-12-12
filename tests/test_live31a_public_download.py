@@ -69,6 +69,29 @@ def fetch(wire, sink, *, cancel=None, urls=frozenset({URL}), budget=None, name=N
         assert not wire.open_sockets
 
 
+def test_failed_transport_spends_attempt_before_any_response(ports, monkeypatch):
+    destination, sink = ports
+    budget = DownloadWireBudget(attempts=1, wire_bytes=80, seconds=10)
+    calls = []
+
+    def fail_transport(*args, **kwargs):
+        calls.append(args[0])
+        with pytest.raises(DownloadRejected, match='DOWNLOAD_BUSY'):
+            with budget.reserve(lambda: True):
+                pytest.fail('A second transfer acquired the reservation')
+        raise ExactCallError('WEB_DNS_UNAVAILABLE')
+
+    monkeypatch.setattr(public_web, '_get', fail_transport)
+    target = 'https://example.org/data.txt'
+    for error in ('WEB_DNS_UNAVAILABLE', 'DOWNLOAD_QUOTA'):
+        with pytest.raises(ExactCallError, match=error):
+            public_web.download_public(
+                target, 'data.txt', 'e' * 32, sink, budget, CancellationToken(),
+                time.monotonic() + 10, allowed_urls={target}, protected=lambda value: False)
+    assert calls == [target]
+    assert not list(destination.iterdir())
+
+
 def test_exact_redirect_receipt_readback_and_refuse_overwrite(ports):
     directory, sink = ports
     wire = FileWire()

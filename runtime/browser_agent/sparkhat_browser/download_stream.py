@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+from contextlib import contextmanager
 from typing import Callable
 
 from .download_sink import DEFAULT_MAX_BYTES, MAX_FILES, DownloadRejected, DownloadSink
@@ -37,54 +38,78 @@ class DownloadWireBudget:
     def require_available(self):
         if self._attempts_left == 0 or self._wire_left == 0:
             raise DownloadRejected("DOWNLOAD_QUOTA")
+        if time.monotonic() >= self._deadline:
+            raise DownloadRejected("DOWNLOAD_TIMEOUT")
+
+    @contextmanager
+    def reserve(self, allowed):
+        """Claim one attempt before opening transport; retain it through cleanup."""
+        if not self._lock.acquire(blocking=False):
+            raise DownloadRejected("DOWNLOAD_BUSY")
+        active = True
+        used = False
+        owner_thread = threading.get_ident()
+
+        def check():
+            if not active or threading.get_ident() != owner_thread or not allowed():
+                raise DownloadRejected("DOWNLOAD_SCOPE")
+            remaining = self._deadline - time.monotonic()
+            if remaining <= 0:
+                raise DownloadRejected("DOWNLOAD_TIMEOUT")
+            return remaining
+
+        def capture(sink, name, *, status, headers, read, broker_receipt=None):
+            nonlocal used
+            check()
+            if used:
+                raise DownloadRejected("DOWNLOAD_SCOPE")
+            used = True
+            return self._capture_reserved(sink, name, status, headers, read, check, broker_receipt)
+
+        try:
+            check()
+            self.require_available()
+            self._attempts_left -= 1
+            yield capture
+        finally:
+            active = False
+            self._lock.release()
 
     def capture_response(
         self, sink: DownloadSink, name: str, *, status: int,
         headers: tuple[tuple[str, str], ...], read: Callable[[int, float], bytes],
         allowed: Callable[[], bool], broker_receipt=None,
     ):
-        if not self._lock.acquire(blocking=False):
-            raise DownloadRejected("DOWNLOAD_BUSY")
-        try:
-            def check():
-                if not allowed():
-                    raise DownloadRejected("DOWNLOAD_SCOPE")
-                remaining = self._deadline - time.monotonic()
-                if remaining <= 0:
-                    raise DownloadRejected("DOWNLOAD_TIMEOUT")
-                return remaining
+        with self.reserve(allowed) as capture:
+            return capture(sink, name, status=status, headers=headers, read=read, broker_receipt=broker_receipt)
 
-            check()
-            self.require_available()
-            self._attempts_left -= 1
-            length = _response_length(status, headers)
-            if length is not None and length > min(sink.max_bytes, self._wire_left):
+    def _capture_reserved(self, sink, name, status, headers, read, check, broker_receipt):
+        length = _response_length(status, headers)
+        if length is not None and length > min(sink.max_bytes, self._wire_left):
+            raise DownloadRejected("DOWNLOAD_SIZE")
+
+        def read_wire(limit):
+            remaining = check()
+            if limit > self._wire_left:
                 raise DownloadRejected("DOWNLOAD_SIZE")
+            self._wire_left -= limit
+            try:
+                block = read(limit, remaining)
+            except TimeoutError:
+                raise DownloadRejected("DOWNLOAD_TIMEOUT") from None
+            if type(block) is not bytes or len(block) > limit:
+                self._wire_left = 0
+                raise DownloadRejected("DOWNLOAD_WIRE_CONTRACT")
+            self._wire_left += limit - len(block)
+            check()
+            if not block:
+                raise DownloadRejected("DOWNLOAD_TRUNCATED")
+            return block
 
-            def read_wire(limit):
-                remaining = check()
-                if limit > self._wire_left:
-                    raise DownloadRejected("DOWNLOAD_SIZE")
-                self._wire_left -= limit
-                try:
-                    block = read(limit, remaining)
-                except TimeoutError:
-                    raise DownloadRejected("DOWNLOAD_TIMEOUT") from None
-                if type(block) is not bytes or len(block) > limit:
-                    self._wire_left = 0
-                    raise DownloadRejected("DOWNLOAD_WIRE_CONTRACT")
-                self._wire_left += limit - len(block)
-                check()
-                if not block:
-                    raise DownloadRejected("DOWNLOAD_TRUNCATED")
-                return block
-
-            body = _ResponseBody(read_wire, length, sink.max_bytes)
-            if broker_receipt is not None:
-                return sink.capture_broker(name, body, allowed=lambda: check() > 0, **broker_receipt)
-            return sink.capture(name, body, allowed=lambda: check() > 0)
-        finally:
-            self._lock.release()
+        body = _ResponseBody(read_wire, length, sink.max_bytes)
+        if broker_receipt is not None:
+            return sink.capture_broker(name, body, allowed=lambda: check() > 0, **broker_receipt)
+        return sink.capture(name, body, allowed=lambda: check() > 0)
 
 
 def _response_length(status, headers):

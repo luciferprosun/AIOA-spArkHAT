@@ -71,8 +71,8 @@ def inventory():
         BROWSER: {'status': 'HELD' if browser_blocker else 'AVAILABLE', 'scope': 'Networkless Browser Lab',
                   'transport': 'LOCAL_CHROMIUM', 'selectable': browser_blocker is None, 'reason': browser_blocker,
                   'arguments': SPECS[BROWSER][1]},
-        'browser_public': {'status': 'HELD', 'scope': 'Public HTTPS browser',
-                           'reason': 'CHROME_LIVE_BLOCKED_CONTAINMENT'},
+        'browser_public': {'status': 'HELD', 'scope': 'Spark Browser · Public HTTPS',
+                           'reason': SYSTEM_EGRESS_UNVERIFIED},
         'owner_browser_session': {
             'status': 'HELD', 'scope': 'Owner session inspect, navigate, click and download',
             'selectable': False, 'reason': OWNER_TOOL_BINDING_UNVERIFIED,

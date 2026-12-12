@@ -16,6 +16,7 @@ from providers.config import FREE_READ_MODEL
 from providers.exact import CancellationToken, ChatMessage, ExactCallError, ExactRequest
 from providers.modular_nosana import MODEL as NOSANA_SELECTOR, PROMPT as NOSANA_PROMPT
 from providers.openai_compatible import LLAMA_MODEL, LLAMA_SELECTOR, OpenAICompatibleProvider
+from providers.tool_calling import strict_json
 from runtime.browser_agent.public_navigation import TRANSPORT as HTTPS_DOCUMENT
 from runtime.core_admission import AdmissionError
 from runtime.critical_loop.review import SUPPORTED_ROLES
@@ -24,9 +25,11 @@ from runtime.memory_patch.errors import MemoryPatchError
 from runtime.mission.agent_identity import InvocationRole
 from runtime.mission.model_entrypoint import InvocationPhase, ModelEntrypoint, release_identity
 from runtime.mission.modular_capabilities import CapabilitySnapshot, capability_answer, runtime_inventory
-from runtime.mission.modular_connect import ConnectRegistry, GuardedCancellation, PATH as CONNECTIONS, Service
+from runtime.mission.modular_connect import ConnectRegistry, GuardedCancellation, PATH as CONNECTIONS, Service, ZENODO_INDEX
 from runtime.mission.modular_intent import (
-    ACTION, DISCUSSION, EFFECT, HTTPS, INTENT_PLAN_SCHEMA, OUTPUT_TOKENS, Intent, Skill, admits_read_proposal,
+    ACTION, DISCUSSION, EFFECT, HTTPS, INTENT_PLAN_SCHEMA, OUTPUT_TOKENS, ZENODO_PLAN_SCHEMA,
+    Intent, Skill, admit_zenodo_proposal, admits_read_proposal, permits_public_planning,
+    requests_spark_browser, zenodo_planner_candidate,
     classify, prompt_within_budget, public_download_scope, public_urls, searches_zenodo,
     capability_question_language, conversation_only, verified_pdf_request, zenodo_download_request,
 )
@@ -527,16 +530,25 @@ class ModularChat:
                 raise ExactCallError('MOD_ROUTE_DENIED')
             if type(body) is dict and 'prompt' in body and not prompt_within_budget(body['prompt']):
                 raise ExactCallError('MOD_INVALID_PROMPT')
+            search_reference = None
+            if type(body) is dict and 'read_clarification' in body:
+                body = body.copy()
+                search_reference = body.pop('read_clarification')
+                if (body.get('mode') != 'AUTO' or type(search_reference) is not str
+                        or not re.fullmatch('[a-f0-9]{32}', search_reference)):
+                    raise ExactCallError('MOD_INVALID_REQUEST')
             if (self.web_agent and type(body) is dict and body.get('mode') in ('AUTO', RuntimeMode.AGENT)
                     and type(body.get('commander')) is list and body['commander']
                     and type(body.get('prompt')) is str):
                 from runtime.mission.modular_commander import SPECS
+                from runtime.mission.modular_pdf import requested as requests_pdf
 
                 prompt = body['prompt']
                 if all(type(tool) is str and tool in SPECS for tool in body['commander']):
                     public_intent = classify(prompt)
                     targets_diagnostics = re.search(r'\b(?:browser lab|mcp)\b', HTTPS.sub('', prompt), re.I)
-                    exact_artifact = public_download_scope(prompt) or zenodo_download_request(prompt) or verified_pdf_request(prompt)
+                    exact_artifact = (public_download_scope(prompt) or zenodo_download_request(prompt)
+                                      or verified_pdf_request(prompt) or requests_pdf(prompt))
                     if not exact_artifact:
                         if {'workspace', 'github'}.intersection(body) or (
                                 targets_diagnostics and public_urls(prompt)):
@@ -612,9 +624,37 @@ class ModularChat:
                 document_transport = body.pop('document_transport')
             intent = None
             hat = None
+            planned_search = False
+            preceding_search = None
             if unified:
+                plain_read_context = body.get('hat') is None
                 body, intent, hat = self._route_unified(
                     session, body, protected, allowed_hats, bound_pdf=bound_pdf, verified_pdf=bool(pdf_followup))
+                if (self.web_agent and not managed and intent.skill in (Skill.WEB, Skill.PDF, Skill.CHAT)
+                        and intent.issue in (None, 'ZENODO_QUERY_SELECTION_REQUIRED')
+                        and requests_spark_browser(body['prompt'])):
+                    execution = self.connect.public_spark_status(
+                        session, body['id'], public_urls(body['prompt']), session_expires, document_guard)
+                    return 200, {'state': 'HELD', 'skill': Skill.WEB,
+                                 'reply': 'Spark Browser requires verified host egress before public navigation.',
+                                 'reason': execution['reason'], 'execution': execution,
+                                 'task_execution_state': 'HELD', 'generation_state': 'NOT_REQUESTED'}
+                if (self.web_agent and not managed and document_guard and session_expires is not None
+                        and body.get('model') and body['model'] not in (TEST_MODEL, LLAMA_SELECTOR, NOSANA_SELECTOR)
+                        and not {'workspace', 'commander', 'github'}.intersection(body)
+                        and plain_read_context and not (bound_pdf or download_scope or pdf_followup)):
+                    if (not intent.zenodo_query and intent.skill in (Skill.WEB, Skill.CHAT)
+                            and not intent.capability_question
+                            and intent.issue in (None, 'ZENODO_QUERY_SELECTION_REQUIRED')
+                            and zenodo_planner_candidate(body['prompt'])):
+                        planned_search = True
+                    elif (intent.skill == Skill.CHAT and intent.issue is None and not intent.capability_question
+                          and search_reference and permits_public_planning(body['prompt'])):
+                        preceding_search = self.connect.search_clarification(session, body['model'], search_reference)
+                        planned_search = preceding_search is not None
+                    if planned_search:
+                        document_guard()
+                        intent, body['mode'] = Intent(Skill.WEB), RuntimeMode.AGENT
                 if intent.issue:
                     result = {'state': 'NEEDS_SCOPE', 'skill': intent.skill, 'reason': intent.issue}
                     if intent.github:
@@ -749,6 +789,8 @@ class ModularChat:
                     raise ExactCallError(readiness['reason'])
             elif self.live is not None:
                 rows, reason = self.live.catalog()
+                if planned_search and (reason or not any(row['id'] == model for row in rows)):
+                    return 200, {'state': 'NEEDS_SCOPE', 'skill': Skill.WEB, 'reason': 'MOD_INTENT_PLANNER_HELD'}
                 if reason:
                     raise ExactCallError(reason)
                 selected = next((row for row in rows if row['id'] == model), None) if type(model) is str else None
@@ -757,9 +799,10 @@ class ModularChat:
                 supports_agent = getattr(self.live, 'supports_agent', None)
                 model_tools = supports_agent(selected) if supports_agent else None
                 provider_route = 'openrouter'
-                if plan_read and 'response_format' not in selected.get('supported_parameters', ()):
+                if (plan_read or planned_search) and 'response_format' not in selected.get('supported_parameters', ()):
                     return 200, {'state': 'NEEDS_SCOPE', 'skill': Skill.WEB, 'reason': 'MOD_INTENT_PLANNER_HELD'}
-                if (agent_mode or coding_mode) and not deterministic and not model_tools and not plan_read:
+                if ((agent_mode or coding_mode) and not deterministic and not model_tools
+                        and not (plan_read or planned_search)):
                     raise ExactCallError('MOD_AGENT_MODEL_UNAVAILABLE')
             elif type(model) is not str or self.status()['models'].get(model) not in ('TEST', 'LIVE'):
                 raise ExactCallError('MOD_MODEL_HELD')
@@ -798,7 +841,7 @@ class ModularChat:
                 )
 
                 zenodo = (not bound_pdf and not pdf_requested and not private and commander is None
-                          and (zenodo_query is not None or not unified and searches_zenodo(prompt)
+                          and (zenodo_query is not None or planned_search or not unified and searches_zenodo(prompt)
                                and classify(prompt).skill == Skill.WEB))
                 system = ZENODO_SYSTEM if zenodo else SYSTEM
                 if download_scope:
@@ -872,7 +915,7 @@ class ModularChat:
                                               model_tools=model_tools, route=provider_route)
             if unified and not managed and not nosana and coding_quote is None:
                 scope = tuple(commander.github) if commander and commander.github else ()
-                adapter = ('WebAgentTurn.run_zenodo_search' if zenodo_read else
+                adapter = ('WebAgentTurn.run_zenodo_search' if zenodo_read or planned_search else
                            'public_web.search_zenodo' if zenodo_query else
                            'public_web.download_public' if download_auto else
                            'PublicNavigationBroker.read' if bound_read else
@@ -882,14 +925,15 @@ class ModularChat:
                            type(agent_turn).__name__ if agent_turn is not None else 'ExactRequest')
                 snapshot = CapabilitySnapshot(
                     intent.skill.value, adapter, 1, 'READY', None,
-                    ('pdf_extract',) if pdf_followup else ('web_search', 'web_fetch') if zenodo_read else
+                    ('pdf_extract',) if pdf_followup else ('web_search', 'web_fetch') if zenodo_read or planned_search else
                     ('web_search',) if zenodo_query else
                     agent_turn.operation_names() if agent_mode else (),
                     'session_workspace' if pdf_followup else 'core' if capability_auto else
                     'bounded_http' if deterministic else provider_route or 'local',
-                    scope, 'PUBLIC_READ' if deterministic and not pdf_followup else 'SESSION_ADMISSION',
+                    (ZENODO_INDEX,) if planned_search else scope,
+                    'PUBLIC_READ' if planned_search or deterministic and not pdf_followup else 'SESSION_ADMISSION',
                     (('results', 3), ('record_reads', ZENODO_READ_LIMIT),
-                     ('seconds', ZENODO_PLAN_SECONDS)) if zenodo_read else
+                     ('seconds', ZENODO_PLAN_SECONDS)) if zenodo_read or planned_search else
                     (('results', 3), ('seconds', 10)) if zenodo_query else (),
                     'OBSERVED_RESULT' if deterministic else 'CORE_TURN_JOURNAL', model, model_tools,
                 )
@@ -909,9 +953,26 @@ class ModularChat:
                 raise ExactCallError('MOD_PROTECTED_VALUE')
             transport = None
             invocation_receipts = []
-            if plan_read:
-                from providers.tool_calling import strict_json
-
+            if planned_search:
+                search_input = {'current': prompt}
+                if preceding_search:
+                    search_input['previous'] = preceding_search.message
+                transport = ModelEntrypoint.prepare(
+                    ExactRequest('openrouter', model, (
+                        ChatMessage('system', 'Plan a read-only search of the fixed public Zenodo index. '
+                                    'Select one exact search subject as a code-point range in the decoded current or '
+                                    'previous message, using an exclusive end. Ask for clarification with NEEDS_SCOPE '
+                                    'when the subject or requested operation is ambiguous, unsupported, or has effects. '
+                                    'Use CHAT for ordinary discussion without a public search request, including '
+                                    'a change of subject. For CHAT or NEEDS_SCOPE use current, zero offsets, '
+                                    'false and an empty metadata list. Never propose effects.'),
+                        ChatMessage('user', json.dumps(search_input, ensure_ascii=False)),
+                    ), 256, max_input_tokens=16384, max_response_bytes=8192, timeout_seconds=8,
+                        response_schema_json=json.dumps(ZENODO_PLAN_SCHEMA)),
+                    InvocationRole.INTENT_PLANNER, inventory=inventory, skill=Skill.WEB.value,
+                    turn_id=body['id'], session=session, sink=invocation_receipts.append,
+                )
+            elif plan_read:
                 messages = (
                     ChatMessage('system', 'Propose PUBLIC_READ only for the exact HTTPS target supplied by the owner. '
                                 'Use its code-point start and exclusive end in the original message. '
@@ -940,10 +1001,15 @@ class ModularChat:
                     turn_id=body['id'], session=session, sink=invocation_receipts.append)
             if unified and agent_mode and intent.skill == Skill.CONNECTOR and not commander:
                 raise ExactCallError('MOD_EXPLICIT_TOOL_CONSENT_REQUIRED')
+            def search_guard():
+                document_guard()
+                if preceding_search and preceding_search.grant.expires <= time.monotonic():
+                    raise ExactCallError('CONNECT_EXPIRED')
+
             # Native ownership requires the exact runtime.providers token type.
             cancel = (NativeCancellationToken() if managed else
-                      GuardedCancellation(document_guard) if document_guard and (
-                          bound_read or bound_pdf or compatible or download_scope or deterministic)
+                      GuardedCancellation(search_guard if planned_search else document_guard) if document_guard and (
+                          bound_read or bound_pdf or compatible or download_scope or deterministic or planned_search)
                       else CancellationToken())
             # Owner-wide durable fence. Never read or dispatch a previous claim.
             if self.live is None and sum(1 for _ in self.state.glob('turn-*.json')) >= 128:
@@ -961,6 +1027,7 @@ class ModularChat:
             finally:
                 os.close(descriptor)
             self.pending[session] = cancel
+            self.connect.search_clarifications.pop(session, None)
             events = []
             if unified:
                 events.append({'state': 'ROUTED', 'tool': None, 'detail': intent.skill})
@@ -976,6 +1043,8 @@ class ModularChat:
         generation = usage = finish = None
         cost = '0'
         pdf = pdf_error = broker_report = None
+        clarify_search = False
+        read_plan_receipt = None
         from contextlib import ExitStack
 
         ownership = ExitStack()
@@ -1005,7 +1074,54 @@ class ModularChat:
                         reply, finish, agent_state = agent_turn.run_public_read(cancel, protected, progress)
                 else:
                     reply, finish, agent_state = agent_turn.run_public_read(cancel, protected, progress)
-            elif zenodo_query:
+            elif zenodo_query or planned_search:
+                search_metadata = intent.zenodo_metadata
+                owner_request = prompt
+                if planned_search:
+                    progress('RUNNING_MODEL', detail='INTENT_PLANNER')
+                    planned = self.live.generate(transport, cancel)
+                    cancel.check(time.monotonic() + 1)
+                    agent_turn._observe(planned.request_id, planned.cost_usd, planned.usage)
+                    proposal = None
+                    if planned.request_id and planned.finish_reason == 'stop':
+                        try:
+                            proposal = strict_json(planned.content)
+                        except (ValueError, ExactCallError, RecursionError):
+                            pass
+                    checked = admit_zenodo_proposal(proposal, prompt,
+                                                    preceding_search.message if preceding_search else None)
+                    decision, zenodo_query, zenodo_read, search_metadata = checked or ('INVALID', None, False, ())
+                    read_plan_receipt = {
+                        'index': ZENODO_INDEX, 'decision': decision,
+                        'generation_sha256': agent_turn.generations[-1]['generation_sha256'],
+                        'proposal_sha256': canonical_sha256(proposal) if checked else None,
+                    }
+                    if preceding_search:
+                        read_plan_receipt['continuation_sha256'] = canonical_sha256({
+                            'owner_session': session, 'grant': preceding_search.grant.id,
+                            'prior_turn': preceding_search.turn, 'scope': preceding_search.grant.scope,
+                        })
+                    if decision == 'CHAT':
+                        direct = ModelEntrypoint.prepare(
+                            ExactRequest('openrouter', model, (
+                                ChatMessage('system', 'Answer the current user clearly.'),
+                                ChatMessage('user', prompt),
+                            ), OUTPUT_TOKENS[Skill.CHAT], max_input_tokens=16384),
+                            InvocationRole.PRIMARY_AGENT, inventory=inventory, skill=Skill.CHAT.value,
+                            turn_id=body['id'], session=session, sink=invocation_receipts.append,
+                        )
+                        ordinary = self.live.generate(direct, cancel)
+                        cancel.check(time.monotonic() + 1)
+                        agent_turn._observe(ordinary.request_id, ordinary.cost_usd, ordinary.usage)
+                        intent, agent_state = Intent(Skill.CHAT), 'NO_EXTERNAL_TASK'
+                        reply, finish = ordinary.content, ordinary.finish_reason
+                    elif zenodo_query is None:
+                        clarify_search = decision == 'NEEDS_SCOPE'
+                        agent_state, reply = 'NEEDS_SCOPE', 'Enter one specific title or search term for Zenodo.'
+                    elif preceding_search:
+                        owner_request = json.dumps({'previous': preceding_search.message, 'current': prompt},
+                                                   ensure_ascii=False)
+
                 def synthesize(observations, deadline, receipt):
                     receipt.update(state='HELD', reason='MOD_MODEL_UNAVAILABLE')
                     if not model or model == TEST_MODEL or self.live is None:
@@ -1014,7 +1130,7 @@ class ModularChat:
                     if reason or not any(row['id'] == model for row in rows):
                         receipt['reason'] = reason or 'MOD_MODEL_UNAVAILABLE'
                         return None, None
-                    data = json.dumps({'owner_request': prompt, 'untrusted_record_page_excerpts': observations},
+                    data = json.dumps({'owner_request': owner_request, 'untrusted_record_page_excerpts': observations},
                                       ensure_ascii=False)
                     if contains_sensitive_material(data) or any(value and value in data for value in protected):
                         receipt['reason'] = 'MOD_PROTECTED_VALUE'
@@ -1059,11 +1175,15 @@ class ModularChat:
                                    generation_sha256=agent_turn.generations[-1]['generation_sha256'])
                     return answer, result.finish_reason
 
-                reply, finish, agent_state = agent_turn.run_zenodo_search(
-                    zenodo_query, body['id'], cancel, protected, progress, read_sources=zenodo_read,
-                    metadata=intent.zenodo_metadata, read_guard=document_guard, synthesize=synthesize)
-                if agent_turn.execution.get('synthesis', {}).get('state') in ('OBSERVED', 'HELD_OUTPUT', 'UNKNOWN'):
+                if zenodo_query is not None:
+                    reply, finish, agent_state = agent_turn.run_zenodo_search(
+                        zenodo_query, body['id'], cancel, protected, progress, read_sources=zenodo_read,
+                        metadata=search_metadata, read_guard=document_guard, synthesize=synthesize)
+                synthesis = (agent_turn.execution or {}).get('synthesis', {})
+                if planned_search or synthesis.get('state') in ('OBSERVED', 'HELD_OUTPUT', 'UNKNOWN'):
                     cost = agent_turn.total_cost()
+                    if synthesis.get('state') == 'UNKNOWN':
+                        cost = None
                     if agent_turn.generations:
                         generation = agent_turn.generations[-1]['generation_sha256']
                         usage = agent_turn.generations[-1]['usage']
@@ -1136,7 +1256,9 @@ class ModularChat:
                 generation = hashlib.sha256(result.request_id.encode()).hexdigest()
                 reply = result.content
             with self.lock:
-                if document_guard and (bound_pdf or download_scope or deterministic):
+                if planned_search:
+                    search_guard()
+                elif document_guard and (bound_pdf or download_scope or deterministic):
                     document_guard()
                 if cancel.cancelled or self.closed:
                     raise ExactCallError('MOD_STOPPED')
@@ -1149,7 +1271,7 @@ class ModularChat:
                     # A provider completion is not an observed external result.
                     outcome = agent_state
                     reply = 'The requested external operation has not been verified. See Activity and receipts.'
-                if deterministic or plan_read:
+                if deterministic or plan_read or planned_search and intent.skill == Skill.WEB:
                     outcome = agent_state
                 if bound_pdf:
                     receipt = agent_turn.page_reads[0]['receipt']
@@ -1159,6 +1281,8 @@ class ModularChat:
                           'usage': usage, 'finish_reason': finish}
                 if invocation_receipts:
                     record['invocations'] = invocation_receipts
+                if read_plan_receipt:
+                    record['read_plan'] = read_plan_receipt
                 if coding_quote is not None:
                     record['provider_fingerprint'] = coding_quote['provider_fingerprint']
                 if unified:
@@ -1180,7 +1304,9 @@ class ModularChat:
                                   generations=agent_turn.generations, events=events)
                     if agent_turn.execution is not None:
                         record.update(task_execution_state=agent_state, execution=agent_turn.execution)
-                        if zenodo_read:
+                        if planned_search:
+                            record['generation_state'] = 'OBSERVED' if generation else 'UNOBSERVED'
+                        elif zenodo_read:
                             synthesis = agent_turn.execution.get('synthesis', {})
                             record['generation_state'] = ('OBSERVED' if agent_turn.generations else
                                                           'UNOBSERVED' if synthesis.get('state') == 'UNKNOWN' else
@@ -1285,6 +1411,14 @@ class ModularChat:
                     elif not (download_scope or pdf_followup):
                         self.verified_sources.pop(session, None)
                 response = {**record, 'reply': reply, 'history_turns': len(history)}
+                if planned_search and outcome == 'NEEDS_SCOPE':
+                    response['reason'] = 'ZENODO_QUERY_SELECTION_REQUIRED'
+                    if clarify_search:
+                        key = self.connect.remember_search(
+                            session, model, body['id'], preceding_search.message if preceding_search else prompt,
+                            session_expires, preceding_search)
+                        if key:
+                            response['read_clarification'] = key
                 if capability_auto:
                     response['application_capabilities'] = [asdict(item) for item in inventory]
                 if agent_turn is not None and not coding_mode or unified and profile:
@@ -1340,8 +1474,11 @@ class ModularChat:
                     record.update(mode=body['mode'], generations=agent_turn.generations, events=events,
                                   cost_usd='0' if deterministic else agent_turn.total_cost())
                     if agent_turn.execution is not None:
-                        record.update(generation_state='NOT_REQUESTED', execution=agent_turn.execution,
+                        record.update(generation_state=('OBSERVED' if planned_search and agent_turn.generations
+                                                       else 'NOT_REQUESTED'), execution=agent_turn.execution,
                                       task_execution_state='STOPPED' if cancel.cancelled else 'UNKNOWN')
+                    if read_plan_receipt:
+                        record['read_plan'] = read_plan_receipt
                     if pdf_requested:
                         record['page_reads'] = agent_turn.page_reads
                 if commander:

@@ -8,7 +8,9 @@ import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
+
+from runtime.secret_redaction import contains_sensitive_material
 
 from ._private_fs import absolute_path, read_file, stamp
 from .allowlist import Allowlist, AllowlistEntry, BlockedUrl
@@ -20,6 +22,18 @@ OWNER_SESSION_URLS_REQUIRED = "OWNER_SESSION_URLS_REQUIRED"
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _URI_CHARS = re.compile(r"[a-zA-Z0-9:/?\[\]@!$&'()*+,;=.%_~-]+")
 _UNSAFE_ESCAPE = re.compile(r"%(?![0-9a-f]{2})|%(?:[01][0-9a-f]|7f|2f|5c)", re.I)
+
+
+def display_url(value):
+    """Keep request credentials, query strings and fragments out of projections."""
+    try:
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None:
+            return ""
+        url = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+        return "" if contains_sensitive_material(unquote(url)) else url[:1024]
+    except (TypeError, ValueError):
+        return ""
 
 
 def _parse_url(value: str) -> tuple[str, str, int]:

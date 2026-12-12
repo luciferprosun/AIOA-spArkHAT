@@ -11,7 +11,7 @@ import time
 import unittest
 from pathlib import Path
 
-from runtime.browser_agent.sparkhat_browser.profile import ProfileLocked, ProfileManager
+from runtime.browser_agent.sparkhat_browser.profile import ProfileLocked, ProfileManager, ProfileStopped
 
 
 class ProfileTests(unittest.TestCase):
@@ -30,7 +30,7 @@ class ProfileTests(unittest.TestCase):
     def test_stale_lock_is_reclaimed(self):
         with tempfile.TemporaryDirectory() as folder:
             profile = Path(folder) / "profile"
-            profile.mkdir()
+            profile.mkdir(mode=0o700)
             # Fake a lock owned by a pid that does not exist.
             (profile / "lock.json").write_text(json.dumps({"pid": 999999, "started_at": time.time()}))
             mgr = ProfileManager(profile)
@@ -53,11 +53,30 @@ class ProfileTests(unittest.TestCase):
             self.assertFalse(mgr.stop_requested())
             mgr.request_stop()
             self.assertTrue(mgr.stop_requested())
-            mgr.clear_stop()
+            mgr.authorize_resume()
             self.assertFalse(mgr.stop_requested())
             self.assertFalse(mgr.done_signalled())
             mgr.signal_done()
             self.assertTrue(mgr.done_signalled())
+
+    def test_stop_cannot_be_cleared_while_profile_is_owned(self):
+        with tempfile.TemporaryDirectory() as folder:
+            owner = ProfileManager(Path(folder) / "profile")
+            other = ProfileManager(owner.profile_dir)
+            owner.acquire_lock()
+            other.request_stop()
+            with self.assertRaises(ProfileLocked):
+                other.authorize_resume()
+            with self.assertRaises(ProfileStopped):
+                other.acquire_lock()
+            owner.release_lock()
+            other.authorize_resume()
+            other.request_stop()
+            with self.assertRaises(ProfileStopped):
+                other.acquire_lock()
+            other.authorize_resume()
+            other.acquire_lock()
+            other.release_lock()
 
     def test_no_chromium_pids_for_fresh_profile(self):
         with tempfile.TemporaryDirectory() as folder:

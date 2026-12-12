@@ -443,6 +443,53 @@ def test_proxy_flags_do_not_admit_even_a_loopback_browser(tmp_path, browser_modu
             browser_module.SparkhatBrowser(tmp_path / "profile", allowlist, extra_chromium_args=[arg])
 
 
+def test_stopped_launch_and_stop_during_start_keep_persistent_fence(tmp_path, browser_module):
+    browser = browser_module.SparkhatBrowser(tmp_path / "profile", Allowlist.from_strings(["127.0.0.1:8080"]))
+    browser.profile.request_stop()
+    with pytest.raises(RuntimeError, match="OWNER_BROWSER_STOPPED"):
+        browser.launch()
+    browser_module.sync_playwright.assert_not_called()
+    browser.profile.authorize_resume()
+
+    def start():
+        browser.profile.request_stop()
+        return Mock()
+
+    browser_module.sync_playwright.return_value.start.side_effect = start
+    with pytest.raises(RuntimeError, match="OWNER_BROWSER_STOPPED"):
+        browser.launch()
+    assert browser.profile.stop_requested()
+    assert not browser.profile.lock_path.exists()
+    assert not browser.is_running
+
+
+def test_browser_inspection_handover_and_control_preflight(tmp_path, browser_module):
+    browser = browser_module.SparkhatBrowser(tmp_path / "profile", Allowlist.from_strings(["127.0.0.1:8080"]))
+    browser._page = Mock(url="http://127.0.0.1:8080/app?session=synthetic-secret#fragment")
+    browser.page.title.return_value = "Account"
+    browser.page.evaluate.return_value = "Visible content\npassword=synthetic-secret"
+    snapshot = browser.inspect()
+    assert snapshot["url"] == "http://127.0.0.1:8080/app"
+    assert "[REDACTED]" in snapshot["body_text"]
+    assert "synthetic-secret" not in repr(snapshot)
+    assert "form" in browser.page.evaluate.call_args.args[1]
+
+    element = browser.page.locator.return_value.element_handle.return_value
+    element.evaluate.return_value = False
+    with pytest.raises(BlockedUrl, match="OWNER_BROWSER_CONTROL_HELD"):
+        browser.click("#login")
+    with pytest.raises(BlockedUrl, match="OWNER_BROWSER_CONTROL_HELD"):
+        browser.type_text("#password", "synthetic public text")
+    element.click.assert_not_called()
+    element.fill.assert_not_called()
+    browser.profile.write_status("owner_login")
+    with pytest.raises(BlockedUrl, match="OWNER_BROWSER_HANDOVER_ACTIVE"):
+        browser.inspect()
+    with pytest.raises(BlockedUrl, match="OWNER_BROWSER_HANDOVER_ACTIVE"):
+        browser.screenshot()
+    browser.page.screenshot.assert_not_called()
+
+
 def test_owner_browser_readiness_exposes_no_operations():
     from runtime.mission.modular_connect import ConnectRegistry
 

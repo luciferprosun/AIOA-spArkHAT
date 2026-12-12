@@ -15,7 +15,7 @@ from providers.exact import CancellationToken, ExactCallError
 from runtime.browser_agent import public_navigation
 from runtime.browser_agent.sparkhat_browser.core import OWNER_TOOL_BINDING_UNVERIFIED
 from runtime.browser_agent.sparkhat_browser.egress import (
-    DOWNLOAD_STAGING_UNVERIFIED, SYSTEM_EGRESS_UNVERIFIED,
+    DOWNLOAD_STAGING_UNVERIFIED, SYSTEM_EGRESS_UNVERIFIED, PublicHttpsScope,
 )
 from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.core_admission import AdmissionError
@@ -26,6 +26,7 @@ from runtime.tools.public_web import DocumentLinkStep, page_url
 PATH = '/api/mod/connections'
 REQUEST_ID = re.compile('[a-f0-9]{32}')
 GRANT_SECONDS = 300
+ZENODO_INDEX = 'https://zenodo.org/api/records'
 APP_BRANCH = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*){0,3}')
 
 
@@ -95,7 +96,7 @@ DESCRIPTORS = {
     Service.DRIVE: Descriptor('Drive', None),
     Service.CALENDAR: Descriptor('Calendar', None),
     Service.BROWSER: Descriptor('Spark Browser · Owner login', None),
-    Service.BROWSER_DOCUMENT: Descriptor('Spark Browser · Public documents', public_navigation.TRANSPORT,
+    Service.BROWSER_DOCUMENT: Descriptor('Public HTTPS document broker', public_navigation.TRANSPORT,
         (Operation(public_navigation.OPERATION, 'Read one public HTTPS document', ('origin', 'url')),
          Operation(public_navigation.CHROMIUM_OPERATION, 'Render one broker-fed document', ('origin', 'url')))),
     Service.NOSANA: Descriptor('Nosana / AGENT-10B', None),
@@ -143,6 +144,15 @@ class BrowserPage:
     pins: frozenset
 
 
+@dataclass(frozen=True)
+class SearchClarification:
+    grant: Grant
+    owner_session: str
+    model: str
+    turn: str
+    message: str = field(repr=False)
+
+
 @dataclass
 class Connection:
     grant: Grant | None = None
@@ -186,12 +196,17 @@ class ConnectRegistry:
         self.github_app = github_app
         self.browser_broker = browser_broker
         self.sessions: dict[str, dict[Service, Connection]] = {}
+        self.search_clarifications: dict[str, SearchClarification] = {}
 
     def stop(self, session):
+        self.search_clarifications.pop(session, None)
         for service, connection in self.sessions.get(session, {}).items():
             connection.disconnect(private=service is Service.GITHUB_PRIVATE)
 
     def prune(self, sessions):
+        for owner_session, item in tuple(self.search_clarifications.items()):
+            if owner_session not in sessions or item.grant.expires <= time.monotonic():
+                self.search_clarifications.pop(owner_session, None)
         for session in self.sessions.keys() - sessions:
             self.stop(session)
             del self.sessions[session]
@@ -199,6 +214,33 @@ class ConnectRegistry:
             browser = connections.get(Service.BROWSER_DOCUMENT)
             if browser and browser.page and browser.page.expires <= time.monotonic():
                 browser.page = None
+
+    def remember_search(self, session, model, turn, message, expires, previous=None):
+        deadline = min(expires, previous.grant.expires if previous else time.monotonic() + 120)
+        if deadline <= time.monotonic():
+            return None
+        grant = Grant(uuid4().hex, deadline,
+                      Operation('web_search', 'Read public Zenodo index', ('url',)), (ZENODO_INDEX,))
+        self.search_clarifications[session] = SearchClarification(grant, session, model, turn, message)
+        return grant.id
+
+    def search_clarification(self, session, model, key):
+        item = self.search_clarifications.get(session)
+        if (item and item.owner_session == session and item.model == model and item.grant.id == key
+                and item.grant.scope == (ZENODO_INDEX,) and item.grant.expires > time.monotonic()):
+            return item
+        return None
+
+    def public_spark_status(self, session, operation, urls, expires, guard):
+        """Report the exact named native lane at the established owner boundary."""
+        proof_scope = None
+        if guard and expires is not None:
+            guard()
+            deadline = min(expires, time.monotonic() + 60)
+            if 1 <= len(urls) <= 10 and deadline > time.monotonic():
+                proof_scope = PublicHttpsScope(session, operation, deadline, tuple(sorted(urls))).digest
+        return {'adapter': 'SparkhatBrowser', 'invoked': False, 'status': 'HELD',
+                'reason': SYSTEM_EGRESS_UNVERIFIED, 'scope_sha256': proof_scope}
 
     def _connection(self, session, service):
         return self.sessions.setdefault(session, {}).setdefault(service, Connection())

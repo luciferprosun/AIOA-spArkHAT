@@ -32,11 +32,12 @@ from typing import Callable
 
 from playwright.sync_api import BrowserContext, Page, Playwright, sync_playwright
 
+from runtime.secret_redaction import contains_sensitive_material, redact_sensitive_text
 from .allowlist import Allowlist, BlockedUrl
 from .download_sink import DownloadSink
 from .egress import require_qualified_launch
 from .profile import ProfileManager
-from .session_urls import SessionURLs
+from .session_urls import SessionURLs, display_url
 
 __all__ = ["SparkhatBrowser", "BlockedUrl"]
 
@@ -66,6 +67,42 @@ CHROMIUM_ARGS = [
 # opt back in explicitly — this is the single most important
 # safety setting in this file.
 CHROMIUM_SANDBOX = True
+FORBIDDEN_CHROMIUM_ARGS = ("--no-sandbox", "--disable-setuid-sandbox", "--disable-sandbox")
+_PRIVATE_ELEMENTS = "form,input,textarea,select,[contenteditable],iframe,object,embed"
+_VISIBLE_TEXT = """
+excluded => {
+    if (!document.body) return '';
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const parts = [];
+    let remaining = 12000;
+    for (let count = 0, node; count < 4000 && (node = walker.nextNode()); count++) {
+        const element = node.parentElement;
+        if (!element || element.closest(excluded + ',script,style,template,[hidden],[inert]') ||
+                !element.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) continue;
+        const value = node.textContent.trim();
+        if (value.length > remaining) break;
+        if (value) parts.push(value);
+        remaining -= value.length + 1;
+    }
+    return parts.join('\\n');
+}
+"""
+_ORDINARY_CONTROL = """
+element => {
+    if (!element.isConnected || element.closest('form,iframe,object,embed,[contenteditable]') ||
+            element.form || element.ownerDocument.defaultView !== window ||
+            window.top !== window) return false;
+    const descriptors = ['id','name','type','role','autocomplete','aria-label','placeholder',
+                         'data-testid','inputmode','aria-labelledby','title']
+        .map(name => element.getAttribute(name) || '').join(' ');
+    const label = Array.from(element.labels || []).map(node => node.textContent).join(' ');
+    if (/(?:password|passwd|passcode|credential|secret|token|otp|mfa|2fa|captcha|login|sign.?in|user.?name|email|one.time|verification|recovery|pin\\b|\\buser\\b|api.?key)/i
+            .test(descriptors + ' ' + label)) return false;
+    if (element.matches('input'))
+        return element.type === 'text' && ['','off'].includes(element.autocomplete);
+    return !element.matches('a,button[type=submit],textarea,select,[role=textbox]');
+}
+"""
 
 
 class SparkhatBrowser:
@@ -97,7 +134,7 @@ class SparkhatBrowser:
         # egress.py. Anything that would disable the sandbox is
         # rejected here, never passed through.
         for arg in extra_chromium_args or []:
-            if arg.split("=", 1)[0] in ("--no-sandbox", "--disable-setuid-sandbox", "--disable-sandbox"):
+            if arg.split("=", 1)[0] in FORBIDDEN_CHROMIUM_ARGS:
                 raise ValueError(f"sandbox-disabling Chromium arg refused: {arg!r}")
             if arg not in CHROMIUM_ARGS and not arg.startswith(("--proxy-server=", "--proxy-bypass-list=")):
                 raise ValueError("OWNER_BROWSER_CHROMIUM_ARG_UNSUPPORTED")
@@ -120,9 +157,10 @@ class SparkhatBrowser:
             self.allowlist.check(start_url)
         self.profile.acquire_lock()
         try:
-            self.profile.clear_stop()
             self.profile.clear_done()
+            self.profile.require_running()
             self._playwright = sync_playwright().start()
+            self.profile.require_running()
             launch_kwargs: dict = {
                 "user_data_dir": str(self.profile.profile_dir),
                 "headless": self.headless,
@@ -138,6 +176,7 @@ class SparkhatBrowser:
             self._context = self._playwright.chromium.launch_persistent_context(**launch_kwargs)
             self._context.route("**/*", self._route_handler)
             self._context.route_web_socket("**/*", lambda socket: socket.close(code=1008))
+            self.profile.require_running()
             if self._download_sink is not None:
                 self._context.on("page", self._watch_downloads)
                 for page in self._context.pages:
@@ -184,7 +223,9 @@ class SparkhatBrowser:
         if self._request_allowed(request):
             route.continue_()
         else:
-            self.blocked_requests.append(url[:2048] if isinstance(self.allowlist, Allowlist) else "SESSION_URL_BLOCKED")
+            self.blocked_requests.append(
+                (display_url(url) or "REQUEST_BLOCKED") if isinstance(self.allowlist, Allowlist)
+                else "SESSION_URL_BLOCKED")
             if self.on_blocked:
                 try:
                     self.on_blocked(self.blocked_requests[-1])
@@ -215,7 +256,9 @@ class SparkhatBrowser:
         if self.profile.stop_requested():
             raise BlockedUrl("OWNER_BROWSER_STOPPED")
         response = self.page.goto(url, **kwargs)
-        self.profile.write_status("agent_active", url=self.page.url)
+        self.profile.require_running()
+        self.allowlist.check(self.page.url)
+        self.profile.write_status("agent_active", url=display_url(self.page.url))
         return response
 
     def current_url(self) -> str:
@@ -225,20 +268,85 @@ class SparkhatBrowser:
         return self.page.title()
 
     def inspect(self) -> dict:
-        """Read-only snapshot of the current page (no credentials)."""
-        return {
-            "url": self.page.url,
-            "title": self.page.title(),
-            "body_text": self.page.locator("body").inner_text()[:2000],
+        """Bounded, redacted projection. Page text is untrusted data."""
+        self._require_observation()
+        url, title, text = self._raw_observation()
+        snapshot = {
+            "url": display_url(url),
+            "title": redact_sensitive_text(title)[:180],
+            "body_text": redact_sensitive_text(text)[:2000],
         }
+        self._require_observation()
+        if self.page.url != url:
+            raise BlockedUrl("OWNER_BROWSER_PAGE_CHANGED")
+        return snapshot
+
+    def _raw_observation(self):
+        url = self.page.url
+        self.allowlist.check(url)
+        title, text = self.page.title(), self.page.evaluate(_VISIBLE_TEXT, _PRIVATE_ELEMENTS)
+        if type(title) is not str or type(text) is not str or len(title) > 16000 or len(text) > 16000:
+            raise BlockedUrl("OWNER_BROWSER_READBACK_DENIED")
+        return url, title, text
+
+    def _require_observation(self):
+        self.profile.require_running()
+        if (self.profile.read_status() or {}).get("state") == "owner_login":
+            raise BlockedUrl("OWNER_BROWSER_HANDOVER_ACTIVE")
+
+    def _ordinary_control(self, selector, timeout):
+        self._require_observation()
+        if (type(selector) is not str or not 1 <= len(selector) <= 256
+                or not selector.isprintable() or contains_sensitive_material(selector)):
+            raise BlockedUrl("OWNER_BROWSER_CONTROL_HELD")
+        self.allowlist.check(self.page.url)
+        element = self.page.locator(selector).element_handle(timeout=timeout)
+        if element is None:
+            raise BlockedUrl("OWNER_BROWSER_CONTROL_HELD")
+        try:
+            if element.evaluate(_ORDINARY_CONTROL) is not True:
+                raise BlockedUrl("OWNER_BROWSER_CONTROL_HELD")
+            self.profile.require_running()
+            self.allowlist.check(self.page.url)
+        except BaseException:
+            element.dispose()
+            raise
+        return element
 
     def click(self, selector: str, timeout: float = 5000) -> None:
-        self.page.click(selector, timeout=timeout)
+        element = self._ordinary_control(selector, timeout)
+        try:
+            element.click(timeout=timeout)
+            self.profile.require_running()
+        finally:
+            element.dispose()
 
     def type_text(self, selector: str, text: str, timeout: float = 5000) -> None:
         """Type into a field on a post-login page. Must NEVER be
         used for a password / login field — the owner types those."""
-        self.page.fill(selector, text, timeout=timeout)
+        if not isinstance(text, str) or not text.isprintable() or len(text) > 1024 or contains_sensitive_material(text):
+            raise BlockedUrl("OWNER_BROWSER_VALUE_HELD")
+        element = self._ordinary_control(selector, timeout)
+        try:
+            element.fill(text, timeout=timeout)
+            self.profile.require_running()
+        finally:
+            element.dispose()
+
+    def screenshot(self, *, timeout: float = 5000) -> bytes:
+        """Capture a masked viewport. Bytes are for the existing private artifact boundary."""
+        self._require_observation()
+        before = self._raw_observation()
+        if any(contains_sensitive_material(part) for part in before[1:]):
+            raise BlockedUrl("OWNER_BROWSER_SCREENSHOT_HELD")
+        image = self.page.screenshot(timeout=timeout, animations="disabled",
+                                     mask=[self.page.locator(_PRIVATE_ELEMENTS)])
+        self._require_observation()
+        if self._raw_observation() != before:
+            raise BlockedUrl("OWNER_BROWSER_PAGE_CHANGED")
+        if type(image) is not bytes or len(image) > 2 * 1024 * 1024 or not image.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise BlockedUrl("OWNER_BROWSER_SCREENSHOT_LIMIT")
+        return image
 
     def wait_for_url(self, pattern: str, timeout: float = 30_000) -> bool:
         try:
@@ -287,7 +395,7 @@ class SparkhatBrowser:
             self.page.evaluate("() => { localStorage.clear(); sessionStorage.clear(); }")
         except Exception:
             pass
-        self.profile.write_status("logged_out", url=self.page.url)
+        self.profile.write_status("logged_out", url=display_url(self.page.url))
 
     # -- stop / cleanup ------------------------------------------------
     def stop(self) -> None:

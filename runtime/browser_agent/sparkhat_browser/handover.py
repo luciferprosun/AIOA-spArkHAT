@@ -37,6 +37,7 @@ import time
 from dataclasses import dataclass
 
 from .browser import SparkhatBrowser
+from .session_urls import display_url
 
 __all__ = ["LoginResult", "start_owner_login", "wait_for_owner_login"]
 
@@ -54,7 +55,7 @@ def start_owner_login(browser: SparkhatBrowser, login_url: str) -> None:
     """Navigate to the login page and hand control to the owner."""
     browser.allowlist.check(login_url)
     browser.goto(login_url)
-    browser.profile.write_status("owner_login", url=browser.current_url())
+    browser.profile.write_status("owner_login", url=display_url(browser.current_url()))
     print(
         "\n=== OWNER LOGIN — handover ===\n"
         "The browser window is now yours.\n"
@@ -81,33 +82,32 @@ def wait_for_owner_login(
     patterns = [re.compile(p) for p in (success_url_patterns or [])]
     names = session_cookie_names or []
     print(
-        f"[handover] waiting for owner login "
-        f"(timeout {timeout_s:.0f}s, patterns={success_url_patterns}, "
-        f"cookies={names}) …",
+        f"[handover] waiting for owner login (timeout {timeout_s:.0f}s) …",
         flush=True,
     )
     while True:
         elapsed = time.time() - started
         if elapsed > timeout_s:
-            return LoginResult(False, "timeout", browser.current_url(), elapsed)
+            return LoginResult(False, "timeout", display_url(browser.current_url()), elapsed)
         if browser.profile.stop_requested():
-            return LoginResult(False, "timeout", browser.current_url(), elapsed)
+            return LoginResult(False, "stopped", display_url(browser.current_url()), elapsed)
 
         url = browser.current_url()
+        shown = display_url(url)
         for pat in patterns:
             if pat.search(url):
-                browser.profile.write_status("agent_active", url=url)
-                return LoginResult(True, "success_url", url, elapsed)
+                browser.profile.write_status("agent_active", url=shown)
+                return LoginResult(True, "success_url", shown, elapsed)
         cookie = browser.has_session_cookie(names) if names else None
         if cookie:
-            browser.profile.write_status("agent_active", url=url)
-            return LoginResult(True, "session_cookie", url, elapsed, cookie_name=cookie)
+            browser.profile.write_status("agent_active", url=shown)
+            return LoginResult(True, "session_cookie", shown, elapsed, cookie_name=cookie)
         if allow_done_file and browser.profile.done_signalled():
-            browser.profile.write_status("agent_active", url=url)
-            return LoginResult(True, "done_file", url, elapsed)
+            browser.profile.write_status("agent_active", url=shown)
+            return LoginResult(True, "done_file", shown, elapsed)
         if allow_enter and _enter_pressed():
-            browser.profile.write_status("agent_active", url=url)
-            return LoginResult(True, "done_file", url, elapsed)
+            browser.profile.write_status("agent_active", url=shown)
+            return LoginResult(True, "done_file", shown, elapsed)
         time.sleep(poll_s)
 
 
