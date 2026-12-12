@@ -16,7 +16,8 @@ from .allowlist import BlockedUrl
 from .download_sink import DEFAULT_MAX_BYTES
 from .egress import PublicHttpsScope, PublicProcessBinding
 
-ATTEMPTS = 11
+ATTEMPTS = 13
+HTTPS_ATTEMPT = "https_exact"
 SECONDS = 60
 HEADER_LIMIT = 4096
 _TUNNEL_ACK = b"HTTP/1.1 200 Connection Established\r\n\r\n"
@@ -64,7 +65,7 @@ class QualificationBudget:
     def __init__(self, cancel, deadline):
         self.deadline = min(deadline, time.monotonic() + SECONDS)
         self._cancel = cancel
-        self._attempts = 0
+        self._attempts = []
         self._bytes = 0
         self._lock = threading.Lock()
         self._initial_available, self._initial_swap = memory_readback()
@@ -94,12 +95,14 @@ class QualificationBudget:
         self._cancel.check(self.deadline if deadline is None else min(deadline, self.deadline))
         return True
 
-    def attempt(self):
+    def attempt(self, name):
         self.check()
         with self._lock:
-            if self._attempts >= ATTEMPTS:
+            if len(self._attempts) >= ATTEMPTS:
                 raise BlockedUrl("P1_ATTEMPT_LIMIT")
-            self._attempts += 1
+            if name in self._attempts:
+                raise BlockedUrl("P1_ATTEMPT_REPEATED")
+            self._attempts.append(name)
 
     def remaining(self):
         self.check()
@@ -115,7 +118,8 @@ class QualificationBudget:
 
     def receipt(self):
         with self._lock:
-            return {"attempts": self._attempts, "wire_bytes": self._bytes,
+            return {"attempts": len(self._attempts), "attempt_order": tuple(self._attempts),
+                    "wire_bytes": self._bytes,
                     "initial_available_kib": self._initial_available, "initial_swap_kib": self._initial_swap,
                     "resource_stop": self._resource_stop}
 
@@ -131,6 +135,7 @@ class ConnectBroker:
         self._budget = budget
         self._admission = admission
         self._lock = threading.Lock()
+        self._reserved = False
         self._spent = False
         self._public_peer = None
 
@@ -169,14 +174,26 @@ class ConnectBroker:
             buffer.extend(block)
         return bytes(buffer)
 
+    def reserve_attempt(self):
+        """Count the Chromium navigation before dispatch, including proxy failure."""
+        with self._lock:
+            if self._reserved:
+                raise BlockedUrl("P1_BROKER_SPENT")
+            self._budget.attempt(HTTPS_ATTEMPT)
+            self._reserved = True
+
     def serve(self, client, *, finished=None):
-        """Serve the first validated CONNECT. Rejected peers never open upstream."""
-        self._budget.attempt()
+        """Serve one CONNECT for the reserved browser attempt."""
         if not self._lock.acquire(blocking=False):
             raise BlockedUrl("P1_BROKER_BUSY")
         try:
             if self._spent:
                 raise BlockedUrl("P1_BROKER_SPENT")
+            if not self._reserved:
+                raise BlockedUrl("P1_BROKER_ATTEMPT_UNRESERVED")
+            # Refusal, a failed dial, and an uncertain result all spend this slot.
+            self._spent = True
+            self._budget.check()
             peer_pid, peer_uid, _ = struct.unpack(
                 "3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
             if peer_uid != os.getuid() or not self._admission.admit_relay(peer_pid, self._scope):
@@ -186,8 +203,6 @@ class ConnectBroker:
             host = connect_authority(
                 self._header(client), self._scope,
                 lambda: self._budget.check() and self._admission.admit_relay(peer_pid, self._scope))
-            # A failed or uncertain dial spends the grant for this run.
-            self._spent = True
             with self._pinned_peer(host, deadline) as upstream:
                 self._budget.charge(len(_TUNNEL_ACK))
                 client.sendall(_TUNNEL_ACK)

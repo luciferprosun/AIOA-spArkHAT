@@ -21,7 +21,7 @@ from runtime.memory_patch.contracts.serialization import canonical_sha256
 from .allowlist import BlockedUrl
 from .download_sink import DEFAULT_MAX_BYTES
 from .egress import PublicHttpsScope, PublicProcessBinding, _process_tree
-from .p1_broker import ATTEMPTS, SECONDS, ConnectBroker, QualificationBudget
+from .p1_broker import ATTEMPTS, HTTPS_ATTEMPT, SECONDS, ConnectBroker, QualificationBudget
 
 TARGET = "https://www.iana.org/"
 PROFILE = Path("/tmp/spark-p1-profile")
@@ -57,10 +57,11 @@ BROWSER_PROBES = {
 }
 BROKER_LOSS_PROOF = "CHROMIUM_PROXY_CONNECTION_FAILED"
 WIRED_PROBES = frozenset({
-    "https_exact", "broker_loss", *(name for name in BROWSER_PROBES if name != "local_document"),
+    HTTPS_ATTEMPT, "broker_loss", *(name for name in BROWSER_PROBES if name != "local_document"),
     *(name for group in NETWORK_PROBES.values() for name in group),
 })
-PLANNED_ATTEMPTS = len(NETWORK_PROBES) + len(BROWSER_PROBES) + 2
+ATTEMPT_PLAN = (*NETWORK_PROBES, *BROWSER_PROBES, HTTPS_ATTEMPT, "broker_loss")
+PLANNED_ATTEMPTS = len(ATTEMPT_PLAN)
 
 
 def require_probe_plan():
@@ -68,6 +69,8 @@ def require_probe_plan():
         raise BlockedUrl("P1_ACTIVE_PROBES_UNBOUND")
     if PLANNED_ATTEMPTS > ATTEMPTS:
         raise BlockedUrl("P1_ATTEMPT_PLAN_EXCEEDS_GRANT")
+    if len(set(ATTEMPT_PLAN)) != ATTEMPTS:
+        raise BlockedUrl("P1_ATTEMPT_PLAN_UNBOUND")
 
 
 class PrivateQualification:
@@ -171,7 +174,8 @@ class LaunchComposition:
                 "max_tabs": 2, "devtools": "PLAYWRIGHT_PRIVATE",
                 "tls": "CONNECT_PASSTHROUGH", "probe_categories": PROBES,
                 "attempt_plan": {"network": tuple(NETWORK_PROBES), "local_browser": tuple(BROWSER_PROBES),
-                                 "transport": ("https_exact", "broker_loss"), "total": PLANNED_ATTEMPTS},
+                                 "transport": (HTTPS_ATTEMPT, "broker_loss"), "order": ATTEMPT_PLAN,
+                                 "total": PLANNED_ATTEMPTS},
                 "relay_identity_sha256": canonical_sha256(self.relay_identity),
                 "limits": {"attempts": ATTEMPTS, "wire_bytes": DEFAULT_MAX_BYTES, "seconds": SECONDS}}
         return {**data, "composition_sha256": canonical_sha256(data)}
@@ -340,7 +344,7 @@ class ReviewedQualification:
                 denied = {}
                 for probe in NETWORK_PROBES:
                     allowed()
-                    self._budget.attempt()
+                    self._budget.attempt(probe)
                     self._budget.charge(NETWORK_PROBE_WIRE_RESERVATION)
                     readback = json.loads(exchange(_wire_frame({"action": "network_probe", "name": probe})))
                     if readback != {"name": probe, "status": "BLOCKED"}:
@@ -368,11 +372,14 @@ class ReviewedQualification:
         if status != 0 or stdout or lifecycle.cleanup != "VERIFIED":
             raise BlockedUrl("P1_WORKER_OUTCOME_UNKNOWN")
         allowed()
-        return {**result, "cleanup": lifecycle.cleanup, "budget": self._budget.receipt()}
+        receipt = self._budget.receipt()
+        if receipt["attempt_order"] != ATTEMPT_PLAN:
+            raise BlockedUrl("P1_ATTEMPT_RECEIPT_MISMATCH")
+        return {**result, "cleanup": lifecycle.cleanup, "budget": receipt}
 
     def _browser_probe(self, exchange, action, name, proof):
         self._check_owner()
-        self._budget.attempt()
+        self._budget.attempt(name)
         self._budget.charge(BROWSER_PROBE_WIRE_RESERVATION)
         readback = json.loads(exchange(_wire_frame({"action": action, "name": name})))
         if readback != {"name": name, "status": "BLOCKED" if name != "local_document" else "READY",
@@ -381,6 +388,8 @@ class ReviewedQualification:
         return readback
 
     def _run_relay(self, broker, exchange, command):
+        self._check_owner()
+        broker.reserve_attempt()
         stop = threading.Event()
         outcomes = []
         listener = self._listener

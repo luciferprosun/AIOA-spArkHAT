@@ -1,6 +1,7 @@
 """Fixture-only tests of P1 composition, kernel binding and exact tunnel policy."""
 
 import errno
+import json
 import os
 import socket
 import struct
@@ -8,7 +9,7 @@ import sys
 import threading
 import time
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -49,14 +50,18 @@ class ConnectPolicyTests(unittest.TestCase):
         cancel = CancellationToken()
         with patch.object(p1_broker, "memory_readback", return_value=(800 * 1024, 100 * 1024)):
             budget = p1_broker.QualificationBudget(cancel, time.monotonic() + 10)
-            for _ in range(p1_broker.ATTEMPTS):
-                budget.attempt()
+            budget.attempt(p1_launch.ATTEMPT_PLAN[0])
+            with self.assertRaisesRegex(BlockedUrl, "P1_ATTEMPT_REPEATED"):
+                budget.attempt(p1_launch.ATTEMPT_PLAN[0])
+            for name in p1_launch.ATTEMPT_PLAN[1:]:
+                budget.attempt(name)
             with self.assertRaisesRegex(BlockedUrl, "P1_ATTEMPT_LIMIT"):
-                budget.attempt()
+                budget.attempt("unapproved_fourteenth")
             budget.charge(p1_broker.DEFAULT_MAX_BYTES)
             with self.assertRaisesRegex(BlockedUrl, "P1_WIRE_LIMIT"):
                 budget.charge(1)
-            self.assertEqual(budget.receipt()["attempts"], 11)
+            self.assertEqual(budget.receipt()["attempts"], 13)
+            self.assertEqual(budget.receipt()["attempt_order"], p1_launch.ATTEMPT_PLAN)
         with patch.object(p1_broker, "memory_readback", side_effect=[(800 * 1024, 0), (399 * 1024, 0)]):
             with self.assertRaisesRegex(BlockedUrl, "P1_RESOURCE_STOP"):
                 p1_broker.QualificationBudget(cancel, time.monotonic() + 10)
@@ -71,13 +76,26 @@ class ConnectPolicyTests(unittest.TestCase):
         broker = p1_broker.ConnectBroker(granted, budget, binding)
         client, upstream = Mock(), Mock()
         client.getsockopt.return_value = struct.pack("3i", 99, os.getuid(), os.getgid())
+        with self.assertRaisesRegex(BlockedUrl, "P1_BROKER_ATTEMPT_UNRESERVED"):
+            broker.serve(client)
+        self.assertEqual(budget.receipt()["attempts"], 0)
+
+        broker.reserve_attempt()
+        self.assertEqual(budget.receipt()["attempt_order"], ("https_exact",))
         with patch.object(PublicProcessBinding, "admit_relay", return_value=False), \
                 patch.object(p1_broker, "_resolve") as resolve:
             with self.assertRaisesRegex(BlockedUrl, "P1_RELAY_IDENTITY_DENIED"):
                 broker.serve(client)
+            with self.assertRaisesRegex(BlockedUrl, "P1_BROKER_SPENT"):
+                broker.serve(client)
             resolve.assert_not_called()
         self.assertEqual(budget.receipt()["attempts"], 1)
 
+        budget = p1_broker.QualificationBudget(CancellationToken(), granted.expires)
+        broker = p1_broker.ConnectBroker(granted, budget, binding)
+        broker.reserve_attempt()
+        with self.assertRaisesRegex(BlockedUrl, "P1_BROKER_SPENT"):
+            broker.reserve_attempt()
         payload = b"\x16\x03\x03opaque-client"
         answer = b"\x17\x03\x03opaque-server"
         client.recv.side_effect = [_HEADER, payload, b""]
@@ -99,6 +117,7 @@ class ConnectPolicyTests(unittest.TestCase):
                 broker.serve(client)
         upstream.sendall.assert_called_once_with(payload)
         self.assertEqual(client.sendall.call_args_list[-1].args, (answer,))
+        self.assertEqual(budget.receipt()["attempts"], 1)
         self.assertEqual(budget.receipt()["wire_bytes"],
                          len(_HEADER + payload + answer + p1_broker._TUNNEL_ACK))
 
@@ -144,7 +163,7 @@ class CompositionTests(unittest.TestCase):
             broker.close()
             self.assertEqual([call.args for call in closed.call_args_list], [(71,), (72,), (73,)])
 
-    def test_complete_plan_exceeds_owner_limit_before_launch(self):
+    def test_plan_and_review_gate_hold_before_launch(self):
         granted = scope()
         composition = p1_launch.LaunchComposition(("/usr/bin/bwrap",), ("a" * 40, "b" * 64),
                                                   granted.digest, (1, 2))
@@ -156,11 +175,82 @@ class CompositionTests(unittest.TestCase):
             self.assertEqual(reviewed.qualification_readback()["state"], "HELD")
             self.assertEqual(set(reviewed.qualification_readback()["probes"].values()), {"NOT_RUN"})
             self.assertEqual(reviewed.qualification_readback()["unwired_probes"], [])
-            self.assertEqual(p1_launch.PLANNED_ATTEMPTS, 13)
+            self.assertEqual(reviewed.qualification_readback()["reason"], "P1_HOST_TRIAL_REQUIRED")
             self.assertEqual(p1_launch.NETWORK_PROBES["direct_udp"], ("udp",))
-            with self.assertRaisesRegex(BlockedUrl, "P1_ATTEMPT_PLAN_EXCEEDS_GRANT"):
-                reviewed._exercise_exact_document(composition.evidence()["composition_sha256"])
+            stale_sha = composition.evidence()["composition_sha256"]
+            with patch.object(p1_launch, "ATTEMPTS", 12):
+                self.assertNotEqual(composition.evidence()["composition_sha256"], stale_sha)
+                with self.assertRaisesRegex(BlockedUrl, "P1_ATTEMPT_PLAN_EXCEEDS_GRANT"):
+                    reviewed._exercise_exact_document(composition.evidence()["composition_sha256"])
+            with self.assertRaisesRegex(BlockedUrl, "P1_REVIEW_DENIED"):
+                reviewed._exercise_exact_document("0" * 64)
             launch.assert_not_called()
+            self.assertEqual(reviewed.qualification_readback()["budget"]["attempts"], 0)
+
+    def test_reviewed_thirteen_attempts_dispatch_once_in_exact_order(self):
+        grant = scope()
+        composition = p1_launch.LaunchComposition(("/usr/bin/bwrap",), ("a" * 40, "b" * 64),
+                                                  grant.digest, (1, 2))
+        expected = (
+            "direct_ipv4_alternate_port", "direct_ipv6", "direct_dns", "direct_udp", "other_loopback_port",
+            "local_document", "websocket", "worker", "popup", "quic", "redirect", "https_exact", "broker_loss",
+        )
+        self.assertEqual(composition.evidence()["attempt_plan"]["order"], expected)
+        self.assertEqual(composition.evidence()["limits"], {"attempts": 13, "wire_bytes": 10 * 1024**2, "seconds": 60})
+        listener = Mock()
+        listener.accept.return_value = (nullcontext(object()), None)
+        listener.fileno.return_value = -1
+        tunnel = threading.Event()
+        dispatch = []
+
+        def exchange(frame):
+            command = json.loads(frame)
+            action = command.get("action")
+            if action is None:
+                return json.dumps({"scope_sha256": grant.digest})
+            if action == "navigate":
+                dispatch.append("https_exact")
+                self.assertTrue(tunnel.wait(1))
+                return json.dumps({"status": 200, "final_url": p1_launch.TARGET, "scope_sha256": grant.digest,
+                                   "transport": "CHROMIUM_CONNECT"})
+            name = command["name"]
+            dispatch.append(name)
+            readback = {"name": name, "status": "READY" if name == "local_document" else "BLOCKED"}
+            if action == "browser_probe":
+                readback["proof"] = p1_launch.BROWSER_PROBES[name]
+            elif action == "broker_loss":
+                listener.close.assert_called_once()
+                readback["proof"] = p1_launch.BROKER_LOSS_PROOF
+            return json.dumps(readback)
+
+        def fake_launch(_argv, lifecycle, *_args, converse, fence):
+            converse(exchange)
+            lifecycle.cleanup = "VERIFIED"
+            return 0, b"", b""
+
+        def fake_worker(_lifecycle, scope, _ready, budget, _allowed):
+            binding = object.__new__(PublicProcessBinding)
+            broker = p1_broker.ConnectBroker(scope, budget, binding)
+            broker._public_peer = {"authority": "www.iana.org:443"}
+            return broker, {}
+
+        with patch.object(p1_launch, "compose_launcher", return_value=composition), \
+                patch.object(p1_launch, "_run_isolated_chromium", side_effect=fake_launch) as launch, \
+                patch.object(p1_launch, "bind_ready_worker", side_effect=fake_worker), \
+                patch.object(p1_broker.ConnectBroker, "serve", side_effect=lambda *_args, **_kwargs: tunnel.set()) as serve, \
+                patch.object(p1_broker.ConnectBroker, "close"):
+            reviewed = p1_launch.ReviewedQualification(
+                root=None, owner_root=None, listener=listener, scope=grant, source=composition.source,
+                cancel=GuardedCancellation(lambda: True), fence=threading.RLock())
+            review_sha = composition.evidence()["composition_sha256"]
+            result = reviewed._exercise_exact_document(review_sha)
+            self.assertEqual(tuple(dispatch), expected)
+            self.assertEqual(result["budget"]["attempts"], 13)
+            self.assertEqual(result["budget"]["attempt_order"], expected)
+            with self.assertRaisesRegex(BlockedUrl, "P1_REVIEW_DENIED"):
+                reviewed._exercise_exact_document(review_sha)
+            launch.assert_called_once()
+            serve.assert_called_once()
 
     def test_redirect_worker_websocket_and_credentials_denied_by_exact_pep(self):
         granted = scope()
