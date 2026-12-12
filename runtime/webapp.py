@@ -1891,6 +1891,8 @@ def _parser() -> argparse.ArgumentParser:
                       help='Private Direct Chat with explicit synthetic TEST or account-backed OpenRouter LIVE')
     parser.add_argument('--modular-web-agent', action='store_true',
                         help='Enable scoped public HTTPS reads in the private Modular LIVE profile')
+    parser.add_argument('--spark-p1-site-sha256', metavar='SHA256',
+                        help='Expose the owner-reviewed Spark P1 trial in the isolated 40920 preview')
     parser.add_argument('--modular-host-github-app', action='store_true',
                         help='Use the existing host GitHub App for owner-enrolled repository reads')
     mode.add_argument('--cpl-fixture', action='store_true', help='Explicit local synthetic HTTP transport; no model API')
@@ -2042,12 +2044,14 @@ def main() -> None:
         raise SystemExit('MOD_AGENT_LIVE_REQUIRED')
     if args.coding_workspace and not args.modular_web_agent:
         raise SystemExit('CODING_PRIVATE_DESTINATION_REQUIRED')
+    if args.spark_p1_site_sha256 is not None and (not args.modular_web_agent or args.port != 40920):
+        raise SystemExit('P1_QUALIFICATION_PROFILE_REQUIRED')
     if args.modular_question:
         from runtime.browser_agent.public_navigation import PublicNavigationBroker
         from runtime.mission.question import QuestionMission
 
         flags = {'--modular-question', '--modular-web-agent', '--host', '--port', '--state-dir',
-                 '--coding-workspace', '--modular-host-github-app'}
+                 '--coding-workspace', '--modular-host-github-app', '--spark-p1-site-sha256'}
         if (args.host != '127.0.0.1' or not args.state_dir
                 or any(arg.split('=', 1)[0] not in flags for arg in argv if arg.startswith('--'))):
             raise SystemExit('MOD_PRIVATE_LOOPBACK_REQUIRED')
@@ -2057,7 +2061,8 @@ def main() -> None:
                                        modular_web_agent=args.modular_web_agent,
                                        modular_host_github_app=args.modular_host_github_app,
                                        modular_coding_workspace=args.coding_workspace,
-                                       modular_browser_broker=PublicNavigationBroker() if args.modular_web_agent else None)
+                                       modular_browser_broker=PublicNavigationBroker() if args.modular_web_agent else None,
+                                       spark_p1_site_sha256=args.spark_p1_site_sha256)
             try:
                 with make_server(args.host, args.port, WebRuntimeService(question=question)) as server:
                     print(f'MOD-01 {args.modular_question} http://127.0.0.1:{server.server_port}/', flush=True)

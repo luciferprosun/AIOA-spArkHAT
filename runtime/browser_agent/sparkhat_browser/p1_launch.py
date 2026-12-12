@@ -278,7 +278,7 @@ def _wire_frame(value):
 
 
 class ReviewedQualification:
-    """One local invocation of the host proof. The normal dispatcher never calls it."""
+    """One local invocation of the host proof after exact owner review."""
 
     def __init__(self, *, root, owner_root, listener, scope, source, cancel, fence, private_site_sha256=None):
         from runtime.mission.modular_connect import GuardedCancellation
@@ -313,6 +313,15 @@ class ReviewedQualification:
             "budget": self._budget.receipt(),
             "cleanup": self._lifecycle.cleanup if self._lifecycle else "NOT_LAUNCHED",
         }
+
+    def dispatch_exact(self, reviewed_sha256):
+        """Public one-shot dispatch for the host bridge (LIVE-36).
+
+        The caller must already hold owner consent bound to this exact
+        composition digest; every gate inside still re-checks owner, budget,
+        probe plan and composition freshness before any process starts.
+        """
+        return self._exercise_exact_document(reviewed_sha256)
 
     def _exercise_exact_document(self, reviewed_sha256):
         """Qualification building block. It cannot certify P1 by itself."""

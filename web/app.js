@@ -3046,6 +3046,58 @@ async function mountModularChat() {
   connectionStatus.setAttribute('role', 'status');
   const reloadConnections = button('Refresh connections');
   connections.append(connectionList, reloadConnections, connectionStatus);
+  if (view.spark_p1_qualification) {
+    const qualification = details('Spark Browser P1 qualification');
+    const stateLabel = node('p');
+    stateLabel.setAttribute('role', 'status');
+    const evidence = node('pre');
+    const controls = node('div');
+    const refreshQualification = button('Refresh qualification');
+    const stopQualification = button('STOP qualification');
+    stopQualification.classList.add('button-danger');
+    stopQualification.hidden = true;
+    qualification.append(stateLabel, evidence, controls, refreshQualification, stopQualification);
+    connections.append(qualification);
+
+    function renderQualification(state) {
+      stateLabel.textContent = [state.state, state.reason].filter(Boolean).join(' · ');
+      evidence.textContent = JSON.stringify(state, null, 2);
+      controls.replaceChildren();
+      stopQualification.hidden = !['PLANNED', 'COMPOSED', 'RUNNING', 'STOP_REQUESTED'].includes(state.state);
+      if (state.trial_consumed) return;
+      const addAction = (label, action, fields = {}) => {
+        const control = button(label);
+        control.addEventListener('click', () => {
+          control.disabled = true;
+          if (action === 'dispatch') renderQualification({state: 'RUNNING', ...fields});
+          void updateQualification({action, ...fields});
+        });
+        controls.append(control);
+      };
+      if (state.state === 'PLANNED') {
+        addAction('Approve this plan and prepare composition', 'approve_plan', {plan_sha256: state.plan.plan_sha256});
+      } else if (state.state === 'COMPOSED') {
+        addAction('Approve this composition and run 13 checks', 'dispatch', {composition_sha256: state.composition_sha256});
+      } else if (['READY', 'HELD', 'STOPPED'].includes(state.state) && state.reason !== 'P1_BUSY') {
+        addAction('Review qualification plan', 'plan');
+      }
+    }
+
+    async function updateQualification(payload) {
+      try {
+        const result = payload ? await post('spark-p1', payload) : await jsonFetch('/api/mod/spark-p1');
+        renderQualification(result);
+      } catch (error) {
+        stateLabel.textContent = error.message;
+      }
+    }
+
+    qualification.addEventListener('toggle', () => {
+      if (qualification.open) void updateQualification();
+    });
+    refreshQualification.addEventListener('click', () => void updateQualification());
+    stopQualification.addEventListener('click', () => void updateQualification({action: 'stop'}));
+  }
   const consent = node('div');
   const consentText = node('p');
   const approveRead = button('Approve this GitHub read once');

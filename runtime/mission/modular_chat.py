@@ -34,6 +34,7 @@ from runtime.mission.modular_intent import (
     capability_question_language, conversation_only, verified_pdf_request, zenodo_download_request,
 )
 from runtime.mission.modular_swarm import PATH as MISSION, ModularSwarm
+from runtime.mission.spark_p1_qualification import PATH as SPARK_P1, SparkP1Qualification
 from runtime.providers.exact import CancellationToken as NativeCancellationToken, ExactCallError as NativeExactCallError
 from runtime.secret_redaction import contains_sensitive_material
 from runtime.tools.memory_hats import DEFAULT_HATS, MemoryHatStore
@@ -46,9 +47,9 @@ PROGRESS = '/api/mod/progress'
 DOCUMENTS = '/api/mod/files'
 MEMORY = '/api/mod/memory'
 CODING = '/api/mod/coding'
-READS = frozenset((READ, CATALOG, PROGRESS, DOCUMENTS, MEMORY, CODING, MISSION, CONNECTIONS))
+READS = frozenset((READ, CATALOG, PROGRESS, DOCUMENTS, MEMORY, CODING, MISSION, CONNECTIONS, SPARK_P1))
 WRITES = frozenset((CHAT, '/api/mod/stop', '/api/mod/modules', '/api/mod/mode',
-                    DOCUMENTS, MEMORY, CODING, MISSION, CONNECTIONS))
+                    DOCUMENTS, MEMORY, CODING, MISSION, CONNECTIONS, SPARK_P1))
 
 
 class RuntimeMode(StrEnum):
@@ -131,7 +132,7 @@ class ModuleControl:
 
 class ModularChat:
     def __init__(self, state, *, manager, allow_test=False, live=None, operator_secret=None, web_agent=False, coding=None,
-                 github_app=None, nosana=None, browser_broker=None):
+                 github_app=None, nosana=None, browser_broker=None, spark_p1_site_sha256=None):
         self.state = state
         self.manager = manager
         self.allow_test = allow_test
@@ -172,10 +173,14 @@ class ModularChat:
         self.swarm = ModularSwarm(self, write_atomic) if self.web_agent else None
         self.connect = ConnectRegistry(self, write_atomic, github_app if self.web_agent else None,
                                        browser_broker=browser_broker)
+        self.spark_p1 = (SparkP1Qualification(self, spark_p1_site_sha256)
+                         if spark_p1_site_sha256 is not None else None)
 
     def prune(self, sessions):
         with self.lock:
             self.connect.prune(sessions)
+            if self.spark_p1:
+                self.spark_p1.prune(sessions)
             if self.swarm:
                 self.swarm.prune(sessions)
             for history in (self.history, self.compat_history, self.zenodo_records, self.verified_sources):
@@ -203,6 +208,8 @@ class ModularChat:
             else 'HELD' for mode in RuntimeMode},
             'modules': self.modules.view(current_mode, self.swarm is not None and not managed),
             'tools': [], 'automatic_retry': False}
+        if self.spark_p1 is not None and not managed:
+            status['spark_p1_qualification'] = True
         if managed:
             status['managed_coding_model'] = self.coding_effects.managed_host.managed_python.model
         if self.web_agent and not managed:
@@ -485,6 +492,10 @@ class ModularChat:
                 return contains_sensitive_material(text) or any(value and value in text for value in protected)
 
             return self.connect.request(session, body, session_expires, denies, connect_guard)
+        if path == SPARK_P1:
+            if self.spark_p1 is None or connect_guard is None:
+                raise ExactCallError('P1_QUALIFICATION_UNAVAILABLE')
+            return 200, self.spark_p1.request(session, body, session_expires, connect_guard)
         if path == CATALOG:
             return self.catalog()
         with self.lock:
@@ -519,6 +530,8 @@ class ModularChat:
                 if session in self.pending:
                     self.pending[session].cancel()
                 self.connect.stop(session)
+                if self.spark_p1:
+                    self.spark_p1.stop(session)
                 if self.swarm:
                     self.swarm.stop(session)
                 if session in self.projects:
@@ -1846,6 +1859,7 @@ class ModularChat:
             swarm_thread = self.swarm.thread if self.swarm else None
             for cancel in self.pending.values():
                 cancel.cancel()
+            p1_finished = self.spark_p1.close() if self.spark_p1 else None
             self.connect.prune(set())
             for project in self.projects.values():
                 self._stop_coding(project)
@@ -1857,6 +1871,8 @@ class ModularChat:
                 for session in workspaces.keys() - self.pending.keys():
                     workspaces.pop(session).close()
             self._release_writer()
+        if p1_finished is not None:
+            p1_finished.wait()
         if thread is not None:
             thread.join()
         if swarm_thread is not None:

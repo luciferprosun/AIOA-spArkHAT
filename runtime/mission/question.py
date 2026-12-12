@@ -85,7 +85,7 @@ class QuestionMission:
                  chromium_fixture=False, openrouter_catalog=False, private_chat_readiness=False,
                  owner_model_control=False, protected_direct=None, modular=None, modular_web_agent=False,
                  modular_coding_workspace=None, modular_git_factory=None, modular_host_github_app=False,
-                 modular_native_host=None, modular_browser_broker=None):
+                 modular_native_host=None, modular_browser_broker=None, spark_p1_site_sha256=None):
         from main import create_runtime
 
         if modular_native_host is not None:
@@ -134,6 +134,9 @@ class QuestionMission:
             raise ExactCallError('MOD_AGENT_LIVE_REQUIRED')
         if modular_browser_broker is not None and not modular_web_agent:
             raise ExactCallError('MOD_AGENT_LIVE_REQUIRED')
+        if spark_p1_site_sha256 is not None and (not modular_web_agent or modular_native_host is not None
+                or type(spark_p1_site_sha256) is not str or not re.fullmatch('[a-f0-9]{64}', spark_p1_site_sha256)):
+            raise ExactCallError('P1_QUALIFICATION_PROFILE_REQUIRED')
         if modular is not None:
             if (modular not in ('TEST', 'READY', 'FREE', 'LIVE') or protected_direct is not None
                     or any((fixture, free_openrouter, chromium_fixture, openrouter_catalog,
@@ -192,7 +195,8 @@ class QuestionMission:
                                            nosana=ModularNosana(state) if modular == 'LIVE' and not managed else None,
                                            github_app=GitHubAppReadProvider(github_root, mode='LIVE')
                                            if modular_web_agent else None,
-                                           browser_broker=modular_browser_broker)
+                                           browser_broker=modular_browser_broker,
+                                           spark_p1_site_sha256=spark_p1_site_sha256)
                 self.runtime = (create_runtime(inspection_only=True, borrowed_admission=self.core)
                                 if modular_native_host is None else modular_native_host.runtime)
                 if modular_coding_workspace is not None or live_coding is not None:
@@ -890,7 +894,7 @@ class QuestionMission:
 
     def request(self, token, method, path, payload=None):
         if self.modular is not None:
-            from runtime.mission.modular_chat import CHAT, CODING, CONNECTIONS, MISSION, READS, WRITES
+            from runtime.mission.modular_chat import CHAT, CODING, CONNECTIONS, MISSION, READS, SPARK_P1, WRITES
 
             if not (method == 'GET' and path in READS or method == 'POST' and path in WRITES):
                 raise ExactCallError('MOD_ROUTE_DENIED')
@@ -898,6 +902,8 @@ class QuestionMission:
             if method == 'POST' and path == CONNECTIONS:
                 capability = (Capability.READ if type(payload) is dict and payload.get('action') == 'read'
                               else Capability.OWNER_APPROVAL)
+            if method == 'POST' and path == SPARK_P1 and payload != {'action': 'stop'}:
+                capability = Capability.OWNER_APPROVAL
             if method == 'POST' and path == CODING and type(payload) is dict:
                 capability = {'approve': Capability.OWNER_APPROVAL, 'readback': Capability.READ,
                               'approve_spark_report': Capability.OWNER_APPROVAL,
@@ -914,7 +920,8 @@ class QuestionMission:
                 session = self._sessions.get(token)
                 if self._closed or session is None or session.expires <= time.monotonic():
                     raise ExactCallError('QUESTION_SESSION_REQUIRED')
-                if capability is Capability.OWNER_APPROVAL and path != CONNECTIONS and not self._modular_effect_approval:
+                if (capability is Capability.OWNER_APPROVAL and path not in (CONNECTIONS, SPARK_P1)
+                        and not self._modular_effect_approval):
                     raise AdmissionError()
                 principal = self.core.local_operator(capability)
                 self.core.require(principal, capability, scope=self.scope)
@@ -969,7 +976,7 @@ class QuestionMission:
                                         session_expires=session.expires,
                                         allowed_hats=principal.hat_ids,
                                         owner=principal if capability is Capability.OWNER_APPROVAL else None,
-                                        connect_guard=check_connection if path == CONNECTIONS else None,
+                                        connect_guard=check_connection if path in (CONNECTIONS, SPARK_P1) else None,
                                         document_guard=check_document if path == CHAT else None)
         if self.private_chat_readiness and method != 'GET':
             raise ExactCallError('PRIVATE_CHAT_READINESS_ONLY')
