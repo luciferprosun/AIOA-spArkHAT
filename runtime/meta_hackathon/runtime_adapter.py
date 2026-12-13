@@ -145,6 +145,8 @@ SOURCE_FILES += ('runtime/main.py',)
 SOURCE_FILES += ('runtime/mission/sandbox_bindings.py',)
 SOURCE_FILES += ('runtime/browser_agent/agent_preview_worker.py', 'runtime/mission/modular_chat.py',
                  'runtime/mission/modular_commander.py', 'runtime/mission/modular_web_agent.py',
+                 'runtime/mission/modular_hsce.py', 'runtime/mission/modular_agent_policy.py',
+                 'runtime/mission/modular_agent_usage.py',
                  'runtime/mission/modular_swarm.py', 'runtime/providers/modular_openrouter.py',
                  'runtime/mission/direct_chat.py',
                  'runtime/mission/modular_github.py', 'runtime/mission/modular_local_git.py',

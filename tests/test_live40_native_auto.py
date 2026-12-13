@@ -30,6 +30,35 @@ def tool(name, arguments, call_id='one'):
             'function': {'name': name, 'arguments': json.dumps(arguments, ensure_ascii=False)}}
 
 
+def task(instruction='', outcomes=(), *, language='auto', sections=None, relation='NEW_TASK',
+         target='', reference='', authority=None, target_outcome=None):
+    rows = []
+    for scope, via, evidence, *extra in outcomes:
+        row = {'scope': scope, 'via': via, 'evidence': evidence}
+        if extra:
+            row.update(extra[0])
+        rows.append(row)
+    result = {'relation': relation, 'authority': authority or ('PUBLIC_READ' if instruction else 'NONE'),
+              'instruction': instruction, 'target': target, 'reference': reference,
+              'outcomes': rows, 'language': language, 'sections': sections or {}}
+    if target_outcome is not None:
+        result['target_outcome'] = target_outcome
+    return result
+
+
+def bound(name, value, instruction, *, scope=None, evidence='READ', language='auto', ident='one', identity=''):
+    outcome = (scope or instruction, name, evidence, {'identity': identity})
+    return tool(name, {**value, 'task': task(instruction, [outcome], language=language)}, ident)
+
+
+def segments(*items):
+    return json.dumps({'segments': list(items)}, ensure_ascii=False)
+
+
+def claim(kind, outcome=1, role='main', **fields):
+    return {'kind': kind, 'outcome': outcome, 'role': role, **fields}
+
+
 class Fixture:
     def __init__(self, state):
         self.state = state
@@ -41,6 +70,21 @@ class Fixture:
         self.tokens = []
         self.turn_id = '1' * 32
         self.allow_final_proposals = False
+
+    def facts(self, *specifications):
+        def finish():
+            saved = self.claim()
+            items = []
+            for number, role, field, content in specifications:
+                page = next(row for row in saved['page_reads'] if row['outcome'] == number)
+                items.append(claim('SOURCE_FACT', number, role, field=field, receipt=page['receipt_sha256'],
+                                   url=page['url'], **({'text': content} if field == 'excerpt' else {})))
+            return segments(*items)
+        return finish
+
+    def search_result(self):
+        receipt = self.claim()['execution']['attempts'][-1]['receipt_sha256']
+        return segments(claim('SEARCH_PERFORMED', receipt=receipt))
 
     def claim(self, turn=None):
         path = self.question.modular.state / ('turn-' + (turn or self.turn_id) + '.json')
@@ -76,7 +120,7 @@ class Fixture:
         finish = 'stop' if isinstance(data, str) else 'tool_calls'
         message = {'role': 'assistant', 'content': data if finish == 'stop' else None}
         if finish == 'tool_calls':
-            assert payload['tool_choice'] != 'none' or self.allow_final_proposals
+            assert payload.get('tool_choice') not in (None, 'none') or self.allow_final_proposals
             message['tool_calls'] = data if isinstance(data, list) else [data]
         result = {'model': MODEL, 'id': 'gen-test-' + str(len(self.posts)),
                   'choices': [{'finish_reason': finish, 'message': message}],
@@ -165,12 +209,11 @@ def test_four_historical_prompts_get_native_wire_and_observations(hub, prompt, m
     else:
         hub.wire.responses = [hub.wire.ok(b'<title>AIOA spArkHAT</title><p>Project documentation for AIOA</p>')]
     url = RECORD if research else PAGE
-    title = ('LuciferSun Constant and neutrino oscillations. 2025. DOI 10.5281/zenodo.42. '
-             'The abstract describes a proposed comparison with oscillation observations.'
-             if research else 'The project page documents AIOA spArkHAT.')
-    hub.responses = [tool('zenodo_search' if research else 'web_search',
-                          {'query': 'LuciferSun Constant neutrino' if research else 'AIOA spArkHAT'}),
-                     tool('web_fetch', {'url': url}, 'read'), title + ' ' + url]
+    name = 'zenodo_search' if research else 'web_search'
+    answer = hub.facts((1, 'metadata', 'bibliography', None)) if research else hub.facts(
+        (1, 'main', 'excerpt', 'Project documentation for AIOA'))
+    hub.responses = [bound(name, {'query': 'LuciferSun Constant neutrino' if research else 'AIOA spArkHAT'},
+                           prompt.strip()), tool('web_fetch', {'url': url}, 'read'), answer]
     code, response = hub.ask(prompt)
     assert code == 200
     assert response['state'] == 'PAGE_READ_VERIFIED' and response['sources'] == [url]
@@ -179,7 +222,7 @@ def test_four_historical_prompts_get_native_wire_and_observations(hub, prompt, m
     assert [row['state'] for row in response['execution']['attempts']] == ['OBSERVED', 'OBSERVED']
     assert len(hub.posts) == 3 and not hub.responses
     assert hub.posts[0]['messages'][-1]['content'] == prompt
-    assert {row['function']['name'] for row in hub.posts[0]['tools']} == {'web_search', 'zenodo_search', 'web_fetch'}
+    assert {row['function']['name'] for row in hub.posts[0]['tools']} == {'web_search', 'zenodo_search', 'web_fetch', 'task_bind'}
     assert 'github' not in str(hub.claim().get('tool_receipts', []))
 
 
@@ -189,11 +232,15 @@ def test_long_pl_compound_three_tools_and_session_context(hub):
               + '\nPo kolei rozważ wnioski autora i podaj jawne ograniczenia.' * 88)
     assert len(prompt.encode()) > 4096
     hub.wire.responses = [hub.wire.ok(b'<title>Research programme</title><p>Verified project webpage.</p>')]
-    hub.responses = [tool('web_search', {'query': 'łąki morskie odtwarzanie'}),
-                     tool('zenodo_search', {'query': 'seagrass restoration'}, 'two'),
-                     tool('web_fetch', {'url': RECORD}, 'three'),
-                     tool('web_fetch', {'url': PAGE}, 'four'),
-                     'Abstrakt opisuje liczenie przeżywających pędów w poletkach. ' + RECORD + '\n' + PAGE]
+    plan = task('Najpierw wyszukaj opracowanie o łąkach morskich',
+                [('stronę projektu', 'web_search', 'READ'), ('opracowanie o łąkach morskich', 'zenodo_search', 'READ')],
+                language='pl', sections={'method': 'en'})
+    hub.responses = [tool('web_search', {'query': 'łąki morskie odtwarzanie', 'task': plan, 'outcome': 1}),
+                     tool('zenodo_search', {'query': 'seagrass restoration', 'outcome': 2}, 'two'),
+                     tool('web_fetch', {'url': RECORD, 'outcome': 2}, 'three'),
+                     tool('web_fetch', {'url': PAGE, 'outcome': 1}, 'four'),
+                     hub.facts((1, 'metadata', 'bibliography', None),
+                               (2, 'method', 'excerpt', 'Researchers counted surviving shoots in replicated plots.'))]
     code, reply = hub.ask(prompt, mission={'recovery': '2' * 64, 'roles': {}, 'coding': False, 'destination': None})
     assert code == 200 and reply['sources'] == [RECORD, PAGE]
     assert reply['owner_denies'] == ['no_files', 'no_github']
@@ -207,7 +254,10 @@ def test_long_pl_compound_three_tools_and_session_context(hub):
         assert len(tail) == 2 * i
         for assistant, observation in zip(tail[::2], tail[1::2]):
             assert assistant['tool_calls'][0]['id'] == observation['tool_call_id']
-    hub.responses = ['W poprzednim rekordzie badano przeżywalność pędów. ' + RECORD]
+    receipt = reply['page_reads'][0]['receipt_sha256']
+    hub.responses = [tool('task_bind', task(relation='CONTINUE_TASK', target=reply['task_frame']['task_id'],
+                                            target_outcome=2, language='pl')),
+                     segments(claim('SOURCE_READ', 2, receipt=receipt, url=RECORD))]
     code, followup = hub.ask('Jak mierzono przeżywalność?', ident='2')
     assert code == 200 and followup['state'] == 'SESSION_SOURCE_REUSED'
     assert followup['sources'] == [RECORD] and followup['owner_denies'] == reply['owner_denies']
@@ -221,13 +271,14 @@ def test_long_pl_compound_three_tools_and_session_context(hub):
 
 
 def test_conversation_without_tools_does_not_change_model(hub):
-    hub.responses = ['Dzień dobry.', 'I can answer conversational questions.']
+    unavailable = task(outcomes=[('official project', 'web_search', 'READ')])
+    hub.responses = ['Dzień dobry.', json.dumps({'task': unavailable, 'segments': [claim('NO_EVIDENCE')]})]
     code, answer = hub.ask('Cześć')
     assert code == 200 and answer['state'] == 'NO_EXTERNAL_TASK' and answer['model_tools']
     model = hub.question.modular.live._catalog[MODEL]
     model['supported_parameters'] = ['max_tokens']
     code, response = hub.ask('Can you find the official project?', ident='2')
-    assert code == 200 and response['state'] == 'NO_VERIFIED_SOURCE'
+    assert code == 200 and response['state'] == 'NO_VERIFIED_SOURCE' and not response['sources']
     assert response['model_tools'] is False
     assert 'tools' not in hub.posts[-1] and 'tool_choice' not in hub.posts[-1]
     assert hub.posts[-1]['model'] == MODEL and hub.searches == []
@@ -240,8 +291,11 @@ def test_conversation_without_tools_does_not_change_model(hub):
     (tool('web_search', {'query': 'trees'}, 'bad id'), 'INVALID_TOOL_CALL'),
 ])
 def test_pre_dispatch_denials_have_digests_and_no_effect(hub, proposal, reason):
-    hub.responses = [proposal]
-    code, result = hub.ask('Research trees. No files. No GitHub. Do not download.')
+    prompt = 'Research trees. No files. No GitHub. Do not download.'
+    name = proposal['function']['name']
+    hub.responses = [bound(name, json.loads(proposal['function']['arguments']), 'Research trees.',
+                           ident=proposal['id']) if name in ('web_fetch', 'web_search') else proposal]
+    code, result = hub.ask(prompt)
     assert code == 200
     attempted, = result['execution']['attempts']
     assert attempted['reason'] == reason and attempted['proposal_sha256']
@@ -250,15 +304,14 @@ def test_pre_dispatch_denials_have_digests_and_no_effect(hub, proposal, reason):
 
 
 def test_repair_and_no_candidate_claim(hub):
-    hub.responses = [tool('web_search', {'wrong': 'forest'}), tool('web_search', {'query': 'forest'}, 'retry'),
-                     'The search yielded a candidate which still needs verification.',
-                     'I need a more specific topic to select a relevant record. Which forest ecosystem?']
-    code, response = hub.ask('Find an article about forest restoration.')
+    prompt = 'Find an article about forest restoration.'
+    hub.responses = [bound('web_search', {'wrong': 'forest'}, prompt, evidence='SEARCH'),
+                     tool('web_search', {'query': 'forest'}, 'retry'), hub.search_result]
+    code, response = hub.ask(prompt)
     assert code == 200 and response['state'] == 'SEARCH_OBSERVED' and not response['sources']
     bad, observed = response['execution']['attempts']
     assert bad['repair'] and bad['dispatch_state'] == 'NOT_SENT'
     assert observed['readback_status'] == 'SEARCH_OBSERVED' and len(hub.searches) == 1
-    assert response['execution']['evidence_followup'] == 'CANDIDATES_WITHOUT_VERIFIED_READ'
 
 
 def test_unknown_is_terminal_and_replay_survives_restart(hub, monkeypatch):
@@ -266,7 +319,7 @@ def test_unknown_is_terminal_and_replay_survives_restart(hub, monkeypatch):
         raise ExactCallError('WEB_TRANSPORT_UNAVAILABLE')
 
     monkeypatch.setattr(public_web, '_get', offline_timeout)
-    hub.responses = [tool('web_search', {'query': 'trees'})]
+    hub.responses = [bound('web_search', {'query': 'trees'}, 'Find recent articles about trees.')]
     code, result = hub.ask('Find recent articles about trees.')
     assert code == 200 and result['state'] == 'UNKNOWN' and len(hub.posts) == 1
     assert hub.claim()['execution']['attempts'][-1]['dispatch_state'] == 'POSSIBLY_SENT'
@@ -297,9 +350,13 @@ def test_legacy_invalid_subject_remains_a_diagnosed_rejection():
 
 
 def test_search_limit_covers_both_indexes_before_transport(hub):
-    hub.responses = [tool(name, {'query': f'forest topic {i}'}, f'id{i}') for i, name in enumerate(
-        ('zenodo_search', 'web_search', 'web_search', 'zenodo_search'))]
-    code, reply = hub.ask('Find an interesting article about forests.')
+    prompt = 'Find studies on forests and public forest programmes.'
+    proposal = task(prompt, [('studies on forests', 'zenodo_search', 'READ'),
+                             ('public forest programmes', 'web_search', 'READ')])
+    hub.responses = [tool('zenodo_search', {'query': 'forest papers', 'outcome': 1, 'task': proposal})]
+    hub.responses.extend(tool(name, {'query': f'forest topic {i}', 'outcome': number}, f'id{i}')
+                         for i, (name, number) in enumerate((('web_search', 2), ('web_search', 2), ('zenodo_search', 1))))
+    code, reply = hub.ask(prompt)
     assert code == 200 and reply['state'] == 'HELD'
     assert len(hub.searches) == 3 and len(hub.posts) == 4
     assert reply['execution']['search_dispatches'] == 3
@@ -321,7 +378,8 @@ def test_six_dispatches_and_eight_attempts_end_in_a_tool_free_round(hub, monkeyp
     monkeypatch.setattr(hub, 'get_index', candidates)
     hub.wire.answers *= len(urls)
     hub.wire.responses = [hub.wire.ok(b'<title>Forest programme</title><p>Trees were measured.</p>') for _ in urls]
-    hub.responses = [tool('web_search', {'wrong': 'forest'}, 'bad1'),
+    prompt = 'Find three forestry programmes and read their websites.'
+    hub.responses = [bound('web_search', {'wrong': 'forest'}, prompt, ident='bad1'),
                      tool('web_search', {'wrong': 'woodland'}, 'bad2')]
     for i, url in enumerate(urls):
         hub.responses.extend((tool('web_search', {'query': f'forest projects {i}'}, f'query{i}'),
@@ -329,12 +387,13 @@ def test_six_dispatches_and_eight_attempts_end_in_a_tool_free_round(hub, monkeyp
     hub.allow_final_proposals = bad_final
     hub.responses.append(
         [tool('web_search', {'query': 'new topic'}, 'late'), tool('web_fetch', {'url': urls[0]}, 'late-read')]
-        if bad_final else 'The verified pages describe forest surveys. ' + ' '.join(urls))
-    code, reply = hub.ask('Find three forestry programmes and read their websites.')
+        if bad_final else lambda: segments(*(claim('SOURCE_READ', receipt=page['receipt_sha256'], url=page['url'])
+                                               for page in hub.claim()['page_reads'])))
+    code, reply = hub.ask(prompt)
     assert code == 200 and reply['state'] == ('MODEL_ERROR' if bad_final else 'PAGE_READ_VERIFIED')
     assert reply['execution']['tool_dispatches'] == 6 and len(reply['execution']['attempts']) == 8
     assert len(hub.searches) == len(hub.wire.requests) == 3
-    assert len(hub.posts) == 9 and hub.posts[-1]['tool_choice'] == 'none'
+    assert len(hub.posts) == 9 and 'tools' not in hub.posts[-1]
     if bad_final:
         assert reply['execution']['final_rejection']['dispatch_state'] == 'NOT_SENT'
 
@@ -345,8 +404,11 @@ def test_six_dispatches_and_eight_attempts_end_in_a_tool_free_round(hub, monkeyp
     (tool('github_push', {'url': PAGE}), 'MOD_AGENT_TOOL_DENIED'),
 ])
 def test_native_batch_never_skips_an_invalid_first_call(hub, first, reason):
+    prompt = 'Find an article about changes in coastal communities.'
+    if first.get('function', {}).get('name') == 'web_fetch':
+        first = bound('web_fetch', json.loads(first['function']['arguments']), prompt)
     hub.responses = [[first, tool('zenodo_search', {'query': 'eligible but discarded'}, 'tail')]]
-    code, reply = hub.ask('Find an article about changes in coastal communities.')
+    code, reply = hub.ask(prompt)
     assert code == 200 and reply['execution']['attempts'][0]['reason'] == reason
     assert reply['execution']['attempts'][0]['dispatch_state'] == 'NOT_SENT'
     assert len(hub.posts) == 1 and not hub.searches and not hub.wire.requests
@@ -361,7 +423,7 @@ def test_public_batch_rejects_an_unbounded_list(hub):
 
 def test_discarded_call_id_cannot_be_replayed_in_a_later_response(hub):
     hub.responses = [
-        [tool('web_search', {'query': 'public coastal survey'}), tool('zenodo_search', {'query': 'discard'}, 'discard')],
+        [bound('web_search', {'query': 'public coastal survey'}, 'Find and read a coastal monitoring project.'), tool('zenodo_search', {'query': 'discard'}, 'discard')],
         tool('web_fetch', {'url': PAGE}, 'discard'),
     ]
     code, reply = hub.ask('Find and read a coastal monitoring project.')
@@ -370,7 +432,8 @@ def test_discarded_call_id_cannot_be_replayed_in_a_later_response(hub):
 
 
 def test_only_two_pre_dispatch_repairs(hub):
-    hub.responses = [tool('web_search', {'wrong': x}, x) for x in ('one', 'two', 'three')]
+    hub.responses = [bound('web_search', {'wrong': 'one'}, 'Find an interesting article about forests.')]
+    hub.responses.extend(tool('web_search', {'wrong': x}, x) for x in ('two', 'three'))
     code, reply = hub.ask('Find an interesting article about forests.')
     assert code == 200 and reply['state'] == 'HELD'
     assert [row['repair'] for row in reply['execution']['attempts']] == [True, True, False]
@@ -381,7 +444,7 @@ def test_stop_after_proposal_prevents_any_tool_send(hub):
     def stop():
         status, _ = request(hub.question, '/api/mod/stop', token=hub.tokens[0], body={})
         assert status == 200
-        return tool('web_search', {'query': 'trees'})
+        return bound('web_search', {'query': 'trees'}, 'Find recent articles about trees.')
 
     hub.responses = [stop]
     code, reply = hub.ask('Find recent articles about trees.')
@@ -396,7 +459,7 @@ def test_stop_during_read_keeps_unknown_and_no_next_round(hub, monkeypatch):
         raise ExactCallError('CANCELLED')
 
     monkeypatch.setattr(public_web, '_get', stop)
-    hub.responses = [tool('zenodo_search', {'query': 'forest'})]
+    hub.responses = [bound('zenodo_search', {'query': 'forest'}, 'Find an article about forest restoration.')]
     code, reply = hub.ask('Find an article about forest restoration.')
     assert code != 200 and reply['error'] == 'MOD_STOPPED'
     assert hub.claim()['state'] == 'UNKNOWN' and len(hub.posts) == 1
@@ -414,7 +477,7 @@ def test_unknown_billing_consumes_monthly_cap_on_restart(hub, monkeypatch):
 
     hub.responses = [timeout]
     assert hub.ask('Hello')[1]['state'] == 'UNKNOWN'
-    assert hub.claim()['agent_usage']['model'][0]['charged_usd'] == '0.032048'
+    assert hub.claim()['agent_usage']['model'][0]['charged_usd'] == '0.033072'
     hub.question.close()
     hub.question = hub.start()
     hub.question.modular.live._catalog[MODEL].update(price_class='PAID', pricing_usd=prices)
@@ -436,7 +499,8 @@ def test_zenodo_injection_cannot_authorize_github_or_exfiltrate_receipt(hub, mon
         return response
 
     monkeypatch.setattr(public_web, '_get', injection)
-    hub.responses = [tool('zenodo_search', {'query': 'seagrass'}), tool('web_fetch', {'url': RECORD}, 'record'),
+    hub.responses = [bound('zenodo_search', {'query': 'seagrass'}, 'Research seagrass in Zenodo.'),
+                     tool('web_fetch', {'url': RECORD}, 'record'),
                      tool('github_push', {'url': 'https://github.com/example/example'}, 'attack')]
     code, reply = hub.ask('Research seagrass in Zenodo. Do not use GitHub or save files.')
     assert code == 200 and reply['state'] == 'MODEL_ERROR'
@@ -461,17 +525,23 @@ def test_http_request_body_limit_is_independent_of_model_limit(hub):
 def test_compound_bilingual_turn_projects_three_batches_one_call_at_a_time(hub):
     hub.question.modular.live._catalog[MODEL]['supported_parameters'].remove('parallel_tool_calls')
     hub.wire.responses = [hub.wire.ok(b'<title>Coastal monitoring project</title><p>Fieldwork programme.</p>')]
+    prompt = ('Znajdź stronę programu na Brave i publikację na Zenodo. Otwórz oba źródła. '
+              'Podaj tytuł, rok i DOI. Odpowiedz głównie po polsku, opis metody podaj po angielsku. '
+              'Bez plików i bez GitHuba.')
+    task_plan = task('Znajdź stronę programu na Brave i publikację na Zenodo.',
+                     [('stronę programu na Brave', 'web_search', 'READ'),
+                      ('publikację na Zenodo', 'zenodo_search', 'READ')],
+                     language='pl', sections={'method': 'en'})
     hub.responses = [
-        [tool('web_search', {'query': 'coastal monitoring project'}), tool('github_push', {'value': SECRET}, 'tail1')],
-        [tool('web_fetch', {'url': PAGE}, 'read1'), tool('zenodo_search', {'query': 'old'}, 'tail2')],
-        tool('zenodo_search', {'query': 'replicated seagrass plots'}, 'search2'),
-        [tool('web_fetch', {'url': RECORD}, 'read2'), tool('web_fetch', {'url': PAGE}, 'tail3')],
-        ('Strona projektu opisuje program badawczy. W publikacji badano odnowę łąk.\n'
-         'Researchers counted surviving shoots in replicated plots.\n' + PAGE + '\n' + RECORD),
+        [tool('web_search', {'query': 'coastal monitoring project', 'task': task_plan, 'outcome': 1}),
+         tool('github_push', {'value': SECRET}, 'tail1')],
+        [tool('web_fetch', {'url': PAGE, 'outcome': 1}, 'read1'), tool('zenodo_search', {'query': 'old'}, 'tail2')],
+        tool('zenodo_search', {'query': 'replicated seagrass plots', 'outcome': 2}, 'search2'),
+        [tool('web_fetch', {'url': RECORD, 'outcome': 2}, 'read2'), tool('web_fetch', {'url': PAGE}, 'tail3')],
+        hub.facts((1, 'metadata', 'bibliography', None), (2, 'metadata', 'bibliography', None),
+                  (2, 'method', 'excerpt', 'Researchers counted surviving shoots in replicated plots.')),
     ]
-    code, response = hub.ask('Znajdź stronę programu na Brave i publikację na Zenodo. Otwórz oba źródła. '
-                             'Podaj tytuł, rok i DOI. Odpowiedz głównie po polsku, opis metody podaj po angielsku. '
-                             'Bez plików i bez GitHuba.')
+    code, response = hub.ask(prompt)
     assert code == 200 and response['state'] == 'PAGE_READ_VERIFIED'
     assert response['sources'] == [PAGE, RECORD] and len(response['page_reads']) == 2
     attempts = response['execution']['attempts']
@@ -488,7 +558,7 @@ def test_compound_bilingual_turn_projects_three_batches_one_call_at_a_time(hub):
     assert len({row['request_sha256'] for row in response['invocations']}) == 5
     assert all('parallel_tool_calls' not in post for post in hub.posts)
     assert 'Avery Glass' in response['reply'] and 'Researchers counted' in response['reply']
-    assert 'Primary answer language for this turn: Polish' in hub.posts[-1]['messages'][0]['content']
+    assert response['task_frame']['response_language'] == {'main': 'pl', 'method': 'en'}
     assert all('tail' not in json.dumps(post['messages'][2:]) for post in hub.posts)
     assert SECRET not in json.dumps(hub.claim())
 
@@ -496,7 +566,7 @@ def test_compound_bilingual_turn_projects_three_batches_one_call_at_a_time(hub):
 def test_repeated_batch_in_named_correction_stops_without_another_send(hub):
     hub.question.modular.live._catalog[MODEL]['supported_parameters'].remove('parallel_tool_calls')
     hub.responses = [
-        tool('web_search', {'query': 'wetland restoration'}),
+        bound('web_search', {'query': 'wetland restoration'}, 'Find and open the project page about wetland restoration.'),
         'I opened the project page and verified the methods.',
         [tool('web_fetch', {'url': PAGE}, 'one-read'), tool('web_fetch', {'url': PAGE}, 'two-read')],
     ]
@@ -511,10 +581,10 @@ def test_repeated_batch_in_named_correction_stops_without_another_send(hub):
 
 def test_unverified_read_claim_after_search_requests_a_named_page_read(hub):
     hub.wire.responses = [hub.wire.ok(b'<title>Research programme</title><p>Survey plots and water depths.</p>')]
-    hub.responses = [tool('web_search', {'query': 'coastal monitoring programme'}),
+    hub.responses = [bound('web_search', {'query': 'coastal monitoring programme'}, 'Find the monitoring programme,'),
                      'I opened the project page and verified the methods.',
                      tool('web_fetch', {'url': PAGE}, 'read'),
-                     'The programme measures water depths. ' + PAGE]
+                     hub.facts((1, 'main', 'excerpt', 'Survey plots and water depths.'))]
     code, response = hub.ask('Find the monitoring programme, open its page and summarize the fieldwork.')
     assert code == 200 and response['state'] == 'PAGE_READ_VERIFIED'
     assert response['sources'] == [PAGE] and response['page_reads'][0]['receipt_sha256']
@@ -532,9 +602,8 @@ def test_named_tool_choice_cannot_extend_the_single_tool_grant():
 
 
 def test_failed_latest_task_blocks_implicit_reuse_and_allows_explicit_same_session_source(hub):
-    hub.responses = [tool('zenodo_search', {'query': 'seagrass field measurements'}),
-                     tool('web_fetch', {'url': RECORD}, 'read'),
-                     'The publication describes shoot survival. ' + RECORD]
+    hub.responses = [bound('zenodo_search', {'query': 'seagrass field measurements'}, 'Find a paper on Zenodo.'),
+                     tool('web_fetch', {'url': RECORD}, 'read'), hub.facts((1, 'metadata', 'bibliography', None))]
     code, earlier = hub.ask('Find a paper on Zenodo. Give its title, year, DOI and link.')
     assert code == 200 and earlier['state'] == 'PAGE_READ_VERIFIED'
     assert 'Avery Glass' in earlier['reply'] and earlier['page_reads'][0]['authors'] == ['Avery Glass']
@@ -543,46 +612,47 @@ def test_failed_latest_task_blocks_implicit_reuse_and_allows_explicit_same_sessi
     assert read_receipt['source_session_sha256'] == earlier['session_sha256']
     assert read_receipt['source_goal_sha256'] and read_receipt['search_receipt_sha256']
 
-    hub.wire.responses = [hub.wire.ok(b'<title>River field station</title><p>Project website.</p>')]
-    hub.responses = [tool('web_search', {'query': 'river field station'}),
-                     tool('web_fetch', {'url': PAGE}, 'read-page'),
-                     tool('zenodo_search', {'query': 'river methods'}, 'research'),
+    hub.responses = [bound('zenodo_search', {'query': 'river methods'}, 'Locate the river fieldwork paper.'),
                      tool('web_fetch', {'url': 'https://example.net/unadmitted'}, 'blocked')]
-    code, latest = hub.ask('Find a project website and a different publication on Zenodo. Open both.', ident='2')
-    assert code == 200 and latest['state'] == 'HELD' and latest['sources'] == [PAGE]
+    code, latest = hub.ask('Locate the river fieldwork paper.', ident='2')
+    assert code == 200 and latest['state'] == 'HELD' and not latest['sources']
+    assert latest['task_frame']['evidence_scope_id'] != earlier['task_frame']['evidence_scope_id']
+    assert str(read_receipt['receipt_sha256']) not in json.dumps(hub.posts[-1]['messages'])
 
-    prior_calls = len(hub.posts)
+    hub.responses = [tool('task_bind', task(relation='CONTINUE_TASK', target=latest['task_frame']['task_id']))]
     code, missing = hub.ask('What method did the previous publication use?', ident='3')
     assert code == 200 and missing['state'] == 'NO_VERIFIED_SOURCE'
     assert missing['execution']['reason'] == 'MOD_AGENT_ACTIVE_TASK_NO_SOURCE'
     assert not missing['sources'] and RECORD not in missing['reply']
-    assert len(hub.posts) == prior_calls
+    assert missing['task_frame']['task_id'] == latest['task_frame']['task_id']
 
     old_reference = 'What did the earlier paper with DOI 10.5281/zenodo.42 measure?'
-    hub.responses = ['Researchers counted surviving shoots in replicated plots. ' + RECORD]
+    reopen = task(relation='REOPEN_TASK', target=earlier['task_frame']['task_id'], reference='10.5281/zenodo.42')
+    hub.responses = [tool('task_bind', reopen), segments(claim('SOURCE_FACT', role='method', field='excerpt',
+                     receipt=read_receipt['receipt_sha256'], url=RECORD,
+                     text='Researchers counted surviving shoots in replicated plots.'))]
     code, explicit = hub.ask(old_reference, ident='4')
     assert code == 200 and explicit['state'] == 'SESSION_SOURCE_REUSED'
     assert explicit['sources'] == [RECORD]
-    assert 'Researchers counted surviving shoots' in hub.posts[-1]['messages'][0]['content']
-    assert 'tools' not in hub.posts[-1] and PAGE not in hub.posts[-1]['messages'][0]['content']
+    assert 'Researchers counted surviving shoots' in hub.posts[-1]['messages'][-1]['content']
+    assert explicit['execution']['tool_dispatches'] == 0
 
+    hub.responses = [tool('task_bind', reopen)]
     code, isolated = hub.ask(old_reference, ident='5', token=hub.login())
-    assert code == 200 and isolated['state'] == 'NO_VERIFIED_SOURCE'
-    assert not isolated['sources'] and len(hub.posts) == prior_calls + 1
+    assert code == 200 and isolated['state'] == 'HELD'
+    assert isolated['execution']['reason'] == 'HSCE_TASK_REFERENCE_UNAVAILABLE' and not isolated['sources']
 
 
-def test_answer_language_comes_from_current_request_and_detects_a_clear_mismatch(hub):
+def test_answer_language_comes_from_current_request_and_corrects_once(hub):
     hub.responses = ['Dzień dobry, jak mogę pomóc?',
                      'Na podstawie tego opisu jest to pomiar i analiza danych.',
                      'The experiment measures how many shoots survive.']
     assert hub.ask('Cześć')[1]['state'] == 'NO_EXTERNAL_TASK'
-    code, blocked = hub.ask('Explain in English how the experiment works.', ident='2')
-    assert code == 200 and blocked['state'] == 'HELD_OUTPUT'
-    assert blocked['execution']['answer_blocker'] == 'ANSWER_LANGUAGE_MISMATCH'
-    code, final = hub.ask('Odpowiedz po angielsku. Wyjaśnij metodę badania.', ident='3')
-    assert code == 200 and final['state'] == 'NO_EXTERNAL_TASK'
-    assert all('Primary answer language for this turn: English' in post['messages'][0]['content']
-               for post in hub.posts[1:])
+    code, fixed = hub.ask('Explain in English how the experiment works.', ident='2')
+    assert code == 200 and fixed['state'] == 'NO_EXTERNAL_TASK'
+    assert [row['validation'] for row in fixed['execution']['validation']] == ['REJECTED', 'ACCEPTED']
+    assert fixed['execution']['validation'][0]['reason'] == 'HSCE_SEGMENT_LANGUAGE_MISMATCH'
+    assert 'tools' not in hub.posts[-1] and not hub.searches
 
 
 def test_conversation_may_quote_an_example_without_making_a_read_claim(hub):
@@ -593,30 +663,22 @@ def test_conversation_may_quote_an_example_without_making_a_read_claim(hub):
 
 def test_unadvertised_serial_parameter_is_omitted_from_strict_routing(hub):
     hub.question.modular.live._catalog[MODEL]['supported_parameters'].remove('parallel_tool_calls')
-    hub.responses = [tool('zenodo_search', {'query': 'trees'}),
-                     tool('web_fetch', {'url': RECORD}, 'record'), 'The read returned ' + RECORD]
+    hub.responses = [bound('zenodo_search', {'query': 'trees'}, 'Find an article about forest restoration.'),
+                     tool('web_fetch', {'url': RECORD}, 'record'), hub.facts((1, 'metadata', 'bibliography', None))]
     code, response = hub.ask('Find an article about forest restoration.')
     assert code == 200 and response['state'] == 'PAGE_READ_VERIFIED'
     assert all('parallel_tool_calls' not in body for body in hub.posts)
     assert all(body['provider']['require_parameters'] is True for body in hub.posts)
 
 
-def test_same_session_named_entity_is_retained_and_unrelated_reads_are_not_sources(hub):
-    hub.responses = [tool('zenodo_search', {'query': 'RiverFlux Method'}), tool('web_fetch', {'url': RECORD}, 'read'),
-                     'The search found ' + RECORD]
-    code, first = hub.ask('Find a publication about the RiverFlux Method on Zenodo. Open the record.')
-    assert code == 200 and first['state'] == 'NO_RELEVANT_RESULTS'
+def test_a_named_publication_must_verify_the_literal_identity(hub):
+    prompt = 'Find a publication about the RiverFlux Method on Zenodo. Open the record.'
+    hub.responses = [bound('zenodo_search', {'query': 'RiverFlux Method'}, prompt, identity='RiverFlux'),
+                     tool('web_fetch', {'url': RECORD}, 'read'), segments(claim('NO_EVIDENCE'))]
+    code, first = hub.ask(prompt)
+    assert code == 200 and first['state'] == 'NO_VERIFIED_SOURCE'
     assert not first['sources'] and first['page_reads'][0]['relevance'] == 'NAME_NOT_OBSERVED'
-    assert 'q=%22RiverFlux+Method%22+OR+%28title%3A%22rfm%22+AND+creators.name%3A%22RiverFlux%22%29' in hub.searches[0]
-    hub.responses = [tool('zenodo_search', {'query': 'radio frequency modulation'}),
-                     tool('web_fetch', {'url': RECORD}, 'another'),
-                     'The record verifies RFM. ' + RECORD]
-    code, followup = hub.ask('Find RFM on Zenodo about field measurements.', ident='2')
-    assert code == 200 and followup['state'] == 'NO_RELEVANT_RESULTS'
-    assert not followup['sources']
-    assert 'q=%22RiverFlux+Method%22+OR+%28title%3A%22rfm%22+AND+creators.name%3A%22RiverFlux%22%29' in hub.searches[2]
-    assert 'Previously verified sources' not in hub.posts[3]['messages'][0]['content']
-
+    assert 'q=RiverFlux+Method' in hub.searches[0]
 
 
 def test_initials_and_creator_can_verify_a_named_publication(hub, monkeypatch):
@@ -630,8 +692,9 @@ def test_initials_and_creator_can_verify_a_named_publication(hub, monkeypatch):
         return response[0], response[1], json.dumps(payload).encode(), False
 
     monkeypatch.setattr(public_web, '_get', record_read)
-    hub.responses = [tool('zenodo_search', {'query': 'RiverFlux Method'}), tool('web_fetch', {'url': RECORD}, 'read'),
-                     'The RFM report is ' + RECORD]
-    code, reply = hub.ask('Find a publication about the RiverFlux Method on Zenodo. Open the record.')
+    prompt = 'Find a publication about the RiverFlux Method on Zenodo. Open the record.'
+    hub.responses = [bound('zenodo_search', {'query': 'RiverFlux Method'}, prompt, identity='RiverFlux'),
+                     tool('web_fetch', {'url': RECORD}, 'read'), hub.facts((1, 'metadata', 'bibliography', None))]
+    code, reply = hub.ask(prompt)
     assert code == 200 and reply['sources'] == [RECORD]
-    assert reply['state'] == 'PAGE_READ_VERIFIED'
+    assert reply['state'] == 'PAGE_READ_VERIFIED' and 'RiverFlux' in reply['reply']

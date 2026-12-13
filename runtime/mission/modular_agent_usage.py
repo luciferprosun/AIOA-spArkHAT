@@ -5,6 +5,7 @@ import json
 import os
 import re
 import stat
+from threading import RLock
 
 from providers.exact import ExactCallError
 
@@ -24,7 +25,7 @@ def _month():
 class AgentUsage:
     """Only the state writer can reserve. Unsettled reservations remain charged."""
 
-    def __init__(self, state, persist):
+    def __init__(self, state, persist, *, claim=None, lock=None):
         self.month = _month()
         self.persist = persist
         self.turn_cap = _limit('AIOA_AGENT_TURN_USD')
@@ -34,8 +35,9 @@ class AgentUsage:
         self.brave = 0
         self.prior_cost = Decimal(0)
         self.prior_brave = 0
-        self.loaded = False
         self.state = state
+        self.claim = claim
+        self.lock = lock if lock is not None else RLock()
         self.proposal_sha256 = None
         self.selected_call_sha256 = None
         self.proposed_call_ids = set()
@@ -50,11 +52,13 @@ class AgentUsage:
     def _read_usage(self):
         if _month() != self.month:
             raise ExactCallError('MOD_AGENT_BUDGET_PERIOD_ENDED')
-        if self.loaded:
-            return
+        self.prior_cost = Decimal(0)
+        self.prior_brave = 0
         start = datetime.fromisoformat(self.month + '-01').replace(tzinfo=timezone.utc).timestamp()
         try:
             for path in self.state.glob('turn-*.json'):
+                if path == self.claim:
+                    continue
                 info = path.lstat()
                 if info.st_mtime < start:
                     continue
@@ -70,16 +74,16 @@ class AgentUsage:
                 raise ValueError
         except (ValueError, KeyError, TypeError, ArithmeticError, OSError, AttributeError):
             raise ExactCallError('MOD_AGENT_BUDGET_UNAVAILABLE') from None
-        self.loaded = True
 
     def reserve_model(self, ceiling, receipt):
-        self._read_usage()
-        new_total = self._charged(self.model) + ceiling
-        if new_total > self.turn_cap or self.prior_cost + new_total > self.month_cap:
-            raise ExactCallError('MOD_AGENT_COST_LIMIT')
-        self.model.append({**receipt, 'state': 'POST_INTENT', 'reserved_usd': str(ceiling),
-                           'charged_usd': str(ceiling), 'cost_usd': None, 'automatic_retry': False})
-        self.persist()
+        with self.lock:
+            self._read_usage()
+            new_total = self._charged(self.model) + ceiling
+            if new_total > self.turn_cap or self.prior_cost + new_total > self.month_cap:
+                raise ExactCallError('MOD_AGENT_COST_LIMIT')
+            self.model.append({**receipt, 'state': 'POST_INTENT', 'reserved_usd': str(ceiling),
+                               'charged_usd': str(ceiling), 'cost_usd': None, 'automatic_retry': False})
+            self.persist()
 
     def settle_model(self, receipt, state, *, cost=None, usage=None, reason=None):
         if not self.model or self.model[-1]['invocation_id'] != receipt['invocation_id']:
@@ -105,11 +109,12 @@ class AgentUsage:
             return False
 
     def reserve_brave(self):
-        self._read_usage()
-        if self.prior_brave + self.brave >= self.brave_cap:
-            raise ExactCallError('MOD_AGENT_SEARCH_QUOTA')
-        self.brave += 1
-        self.persist()
+        with self.lock:
+            self._read_usage()
+            if self.prior_brave + self.brave >= self.brave_cap:
+                raise ExactCallError('MOD_AGENT_SEARCH_QUOTA')
+            self.brave += 1
+            self.persist()
 
     def model_state(self):
         return self.model[-1]['state'] if self.model else 'NOT_REQUESTED'

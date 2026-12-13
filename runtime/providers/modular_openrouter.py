@@ -9,6 +9,7 @@ import time
 from decimal import Decimal, localcontext
 
 from runtime.memory_patch.contracts.serialization import canonical_sha256
+from runtime.mission.modular_hsce import BIND, READ_TOOLS
 from runtime.secret_redaction import contains_sensitive_material
 
 from .config import read_openrouter_api_key
@@ -18,7 +19,6 @@ from .openrouter_catalog import HOST, coding_routes, discover
 from .paid_openrouter import _format_usd, _object
 from .tool_calling import ToolCall
 
-_PUBLIC_READ_NAMES = frozenset(('web_search', 'zenodo_search', 'web_fetch'))
 _MAX_PUBLIC_READ_BATCH = 8
 
 
@@ -254,7 +254,7 @@ class ModularOpenRouter:
         request = ModelEntrypoint.round(request, tools, choice, phase)
         if native_public_read and (budget is None or serial_tools or route_sha256 is not None
                                    or request.invocation.role is not InvocationRole.PRIMARY_AGENT
-                                   or set(request.invocation.grant.names) - _PUBLIC_READ_NAMES):
+                                   or set(request.invocation.grant.names) - (READ_TOOLS | {BIND})):
             raise ExactCallError('MODEL_TOOL_GRANT_MISMATCH')
         key = read_openrouter_api_key()
         payload = self._body(request, model)
@@ -299,6 +299,11 @@ class ModularOpenRouter:
             reply, finish, payload = _completion(raw, request)
             cost, metadata = _telemetry(payload, key)
             if budget is not None:
+                route = payload.get('provider')
+                if (budget.model and type(route) is str and 0 < len(route) <= 80
+                        and all(c.isalnum() or c in ' ._-' for c in route)
+                        and key not in route and not contains_sensitive_material(route)):
+                    budget.model[-1]['observed_route'] = route
                 budget.settle_model(receipt, 'OBSERVED', cost=cost, usage=metadata.get('usage'))
                 if finish == 'tool_calls' or reply.get('tool_calls') or reply.get('function_call'):
                     encoded = json.dumps([reply.get('tool_calls'), reply.get('function_call')],

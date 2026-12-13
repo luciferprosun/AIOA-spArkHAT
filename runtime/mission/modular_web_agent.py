@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from urllib.parse import unquote
 
 from providers.exact import ExactCallError
@@ -16,6 +16,10 @@ from runtime.mission.modular_agent_policy import (
     MAX_MODEL_ROUNDS, MAX_REPAIRS, MAX_TOOL_ATTEMPTS, TURN_SECONDS, answer_language, source_dois,
 )
 from runtime.memory_patch.contracts.serialization import canonical_sha256
+from runtime.mission.modular_hsce import (
+    ANSWER_GUIDANCE, BIND, Relation, TaskProposal, binding_observation, candidate_record, definitions as native_definitions,
+    evidence_answer, require,
+)
 from runtime.secret_redaction import contains_sensitive_material
 from runtime.tools import public_web
 from runtime.mission.modular_intent import public_urls
@@ -80,6 +84,7 @@ class WebAgentTurn:
         self.download_excerpt_sha256 = None
         self.summary_error = None
         self.native = native
+        self.task = native.task if native else None
         self.native_tools = native.registry() if native else {}
 
     def _read_document(self, cancel, deadline, protected, progress):
@@ -136,11 +141,9 @@ class WebAgentTurn:
             return (DOWNLOAD_TOOL,)
         if self.bound_document:
             return ('web_fetch',)
-        return tuple(row['function']['name'] for row in self._lane_definitions())
+        return tuple(self.native_tools) if self.native else tuple(row['function']['name'] for row in self._lane_definitions())
 
     def _lane_definitions(self):
-        if self.native is not None:
-            return [tool.definition() for tool in self.native_tools.values()]
         definitions = (self.documents.definitions() if self.documents is not None
                        else [] if self.commander else DEFINITIONS)
         return [*definitions, *self.commander.definitions()] if self.commander else definitions
@@ -488,6 +491,8 @@ class WebAgentTurn:
 
     def run(self, provider, request, cancel, protected_values, progress, *, step=None, generation_guard=None,
             serial_tools=False, route_sha256=None, budget=None, persist=None):
+        if self.native is not None:
+            return self._run_native(provider, request, cancel, protected_values, progress, generation_guard, budget, persist)
         deadline = min(time.monotonic() + 55, step.deadline) if step else time.monotonic() + 55
         turns = []
         call_ids = set()
@@ -495,47 +500,12 @@ class WebAgentTurn:
                         for url in public_urls(message.content)}
         if self.url_scope is not None:
             allowed_urls = set(self.url_scope)
-        if self.native is not None:
-            if budget is None or persist is None:
-                raise ExactCallError('MOD_AGENT_BUDGET_UNAVAILABLE')
-            deadline = min(time.monotonic() + TURN_SECONDS, self.native.session_expires)
-            allowed_urls = self.native.owner_urls()
-            allowed_urls.update(page['url'] for page in self.native.prior_sources
-                                if self.native.allows_url(page['url']))
-            self.execution = {
-                'adapter': 'WebAgentTurn.run', 'scope_sha256': canonical_sha256({
-                    'turn_id': self.native.turn_id, 'request_sha256': canonical_sha256(self.native.prompt),
-                    'denies': sorted(self.native.denies),
-                    'tools': {name: spec.scope for name, spec in self.native_tools.items()},
-                    'prior_receipts': [page['receipt_sha256'] for page in self.native.prior_sources],
-                    'source_task': self.native.source_task.turn_id if self.native.source_task else None,
-                    'publication_topic': asdict(self.native.publication_topic) if self.native.publication_topic else None,
-                }), 'status': 'NOT_STARTED', 'invoked': False, 'attempts': [],
-                'max_tool_attempts': MAX_TOOL_ATTEMPTS, 'max_model_rounds': MAX_MODEL_ROUNDS,
-                'tool_dispatches': 0, 'search_dispatches': 0,
-                'max_tool_dispatches': MAX_PUBLIC_READ_DISPATCHES, 'max_search_dispatches': MAX_PUBLIC_SEARCH_DISPATCHES,
-                'automatic_retry': False,
-            }
-            if self.native.reference_issue:
-                self.execution.update(status='NO_VERIFIED_SOURCE', reason=self.native.reference_issue)
-                persist()
-                if self.native.language == 'pl':
-                    reply = ('W tym zadaniu nie mam potwierdzonego odczytu tego źródła ani dowodu na metodę. '
-                             'Wskaż konkretne wcześniejsze źródło, jeśli o nie chodzi.')
-                else:
-                    reply = ('This task has no verified read of that source or evidence of its method. '
-                             'Identify the earlier source if you meant a different task.')
-                return reply, None, 'NO_VERIFIED_SOURCE'
-            dispatched = set()
-
         def protected(value, *, detect_common=True):
             return (any(secret and secret in value for secret in protected_values)
                     or detect_common and contains_sensitive_material(value))
 
         definitions = self._lane_definitions()
         limit = (MAX_TOOL_CALLS if self.documents is None else getattr(self.documents, 'tool_limit', 3)) if definitions else 0
-        if self.native is not None:
-            limit = min(MAX_TOOL_ATTEMPTS, MAX_MODEL_ROUNDS - 1) if definitions else 0
         if self.zenodo:
             definitions = [
                 {**row, 'function': {**row['function'], 'description': 'Search public Zenodo research records.'}}
@@ -583,94 +553,29 @@ class WebAgentTurn:
             self.execution = {'adapter': 'public_web.search_pages', 'status': 'NOT_STARTED',
                               'invoked': False, 'automatic_retry': False}
 
-        rounds = MAX_MODEL_ROUNDS if self.native is not None and definitions else limit + 1
-        guidance = None
-        next_tool = None
-        evidence_prompted = False
-        for index in range(rounds):
-            final = index == rounds - 1 or self.native is not None and (
-                len(self.execution['attempts']) >= limit or self.execution['tool_dispatches'] >= MAX_PUBLIC_READ_DISPATCHES)
-            current_request = ModelEntrypoint.guide(request, guidance) if guidance else request
-            guidance = None
+        for index in range(limit + 1):
+            final = index == limit
             cancel.check(deadline)
             progress('WAITING_FOR_MODEL')
             active = definitions
-            if (self.bound_document or self.download) and index == limit:
+            if (self.bound_document or self.download) and final:
                 active = []
             elif research:
                 expected = 'web_search' if index == 0 else 'web_fetch'
-                active = [] if index == limit else [row for row in definitions if row['function']['name'] == expected]
+                active = [] if final else [row for row in definitions if row['function']['name'] == expected]
             elif self.zenodo and index == 0:
                 active = [row for row in definitions if row['function']['name'] == 'web_search']
-            elif self.native is None and self.require_read and not self.download and index == 0 and allowed_urls:
+            elif self.require_read and not self.download and index == 0 and allowed_urls:
                 active = [row for row in definitions if row['function']['name'] == 'web_fetch']
-            forced_tool = None if final else next_tool
-            next_tool = None
-            if forced_tool is not None:
-                active = [row for row in active if row['function']['name'] == forced_tool]
-            try:
-                reply, finish, call = provider.generate_agent(
-                    current_request, turns, active, cancel, deadline, final=final, observe=self._observe,
-                    **({'required': True} if step or research and index < limit or self.native is None and index == 0
-                       and (self.require_read or self.bound_document or self.zenodo or self.download) else {}),
-                    **({'serial_tools': True} if serial_tools else {}),
-                    **({'route_sha256': route_sha256} if route_sha256 is not None else {}),
-                    **({'guard': generation_guard} if generation_guard is not None else {}),
-                    **({'budget': budget, 'native_public_read': True} if self.native is not None else {}),
-                    **({'forced_tool': forced_tool} if forced_tool is not None else {}),
-                )
-            except ExactCallError as error:
-                if self.native is None:
-                    raise
-                if budget.proposal_sha256:
-                    rejected = {'state': 'REJECTED_BEFORE_DISPATCH', 'reason': error.code,
-                                'proposal_sha256': budget.proposal_sha256, 'dispatch_state': 'NOT_SENT'}
-                    if not final:
-                        self.execution['attempts'].append(rejected)
-                    else:
-                        self.execution['final_rejection'] = rejected
-                state = ('UNKNOWN' if budget.model_state() in ('UNKNOWN', 'POST_INTENT') else
-                         'STOPPED' if cancel.cancelled else 'HELD' if error.code.startswith(
-                             ('MOD_AGENT_COST', 'MOD_AGENT_BUDGET', 'MOD_AGENT_PRICE')) else 'MODEL_ERROR')
-                return self._native_status(state, error.code, None, persist)
+            reply, finish, call = provider.generate_agent(
+                request, turns, active, cancel, deadline, final=final, observe=self._observe,
+                **({'required': True} if step or research and not final or index == 0
+                   and (self.require_read or self.bound_document or self.zenodo or self.download) else {}),
+                **({'serial_tools': True} if serial_tools else {}),
+                **({'route_sha256': route_sha256} if route_sha256 is not None else {}),
+                **({'guard': generation_guard} if generation_guard is not None else {}),
+            )
             cancel.check(deadline)
-            if self.native is not None:
-                if not self._native_model_ack(index):
-                    return self._native_status('UNKNOWN', 'MOD_AGENT_MODEL_ACK_UNKNOWN', finish, persist)
-                if call is None:
-                    if not final and self.native.require_read and self.observed_results and not self.page_reads:
-                        prior_urls = {page['url'] for page in self.native.prior_sources
-                                      if self.native.allows_url(page['url'])}
-                        blocker = self.native.reply_blocker(reply, has_read=bool(public_urls(reply or '') & prior_urls),
-                                                            citeable=prior_urls)
-                        if (blocker in ('READ_CLAIM_WITHOUT_RECEIPT', 'UNVERIFIED_URL') and 'web_fetch' in self.native_tools
-                                and self.execution.get('evidence_followup') != 'READ_REQUIRED_AFTER_UNVERIFIED_ANSWER'):
-                            evidence_prompted = True
-                            next_tool = 'web_fetch'
-                            self.execution['evidence_followup'] = 'READ_REQUIRED_AFTER_UNVERIFIED_ANSWER'
-                            guidance = ('Core has search candidates and no verified page read. '
-                                        'Use the admitted read tool to check one relevant candidate before answering.')
-                            persist()
-                            continue
-                        if not evidence_prompted:
-                            evidence_prompted = True
-                            self.execution['evidence_followup'] = 'CANDIDATES_WITHOUT_VERIFIED_READ'
-                            guidance = ('Core has search candidates and no verified read for this request. '
-                                        'If a candidate may match the intended entity, use web_fetch to check '
-                                        'it before answering. If the candidates are off topic, refine the query '
-                                        'using the user’s distinctive terms. Ask for clarification if needed. '
-                                        'Make one tool call at a time.')
-                            persist()
-                            continue
-                    return self._finish_native(reply, finish, persist)
-                if final:
-                    return self._native_status('TOOL_ERROR', 'MOD_AGENT_TOOL_LIMIT', finish, persist)
-                result, terminal = self._native_proposal(
-                    call, call_ids, dispatched, allowed_urls, cancel, deadline, protected, progress, budget, persist)
-                if terminal:
-                    return self._native_status(terminal, result['reason'], finish, persist)
-                self._append_observation(turns, call, 'untrusted_web_data', result)
-                continue
             if self.bound_document:
                 if (len(self.generations) != index + 1 or not self.generations[-1]['generation_sha256']
                         or index and self.generations[0]['generation_sha256']
@@ -830,8 +735,213 @@ class WebAgentTurn:
                       ToolMessage('tool', json.dumps({envelope: result}, ensure_ascii=False, separators=(',', ':')),
                                   tool_call_id=call.call_id)))
 
-    def _native_proposal(self, call, call_ids, dispatched, allowed_urls, cancel, deadline, protected,
-                         progress, budget, persist):
+    def _run_native(self, provider, request, cancel, protected_values, progress, guard, budget, persist):
+        require(budget is not None and persist is not None, 'MOD_AGENT_BUDGET_UNAVAILABLE')
+        deadline = min(time.monotonic() + TURN_SECONDS, self.native.session_expires)
+        turns, dispatched = [], set()
+        self.execution = {
+            'adapter': 'WebAgentTurn.run', 'scope_sha256': canonical_sha256(self.task.journal()), 'status': 'NOT_STARTED',
+            'invoked': False, 'attempts': [], 'tool_dispatches': 0, 'search_dispatches': 0,
+            'max_tool_attempts': MAX_TOOL_ATTEMPTS, 'max_model_rounds': MAX_MODEL_ROUNDS,
+            'max_tool_dispatches': MAX_PUBLIC_READ_DISPATCHES, 'max_search_dispatches': MAX_PUBLIC_SEARCH_DISPATCHES,
+            'automatic_retry': False, 'validation': [],
+        }
+
+        def protected(value, *, detect_common=True):
+            return (any(secret and secret in value for secret in protected_values)
+                    or detect_common and contains_sensitive_material(value))
+
+        correction = False
+        read_reminder = False
+        guidance = None
+        next_tool = None
+        for index in range(MAX_MODEL_ROUNDS):
+            cancel.check(deadline)
+            final = (correction or index == MAX_MODEL_ROUNDS - 1
+                     or len(self.execution['attempts']) >= MAX_TOOL_ATTEMPTS
+                     or self.execution['tool_dispatches'] >= MAX_PUBLIC_READ_DISPATCHES)
+            can_bind = self.task.status == 'UNBOUND'
+            active = (native_definitions(self.native_tools, can_bind) if self.native_tools and not final else [])
+            forced = next_tool if not final else None
+            next_tool = None
+            if forced:
+                active = [row for row in active if row['function']['name'] == forced]
+            current = ModelEntrypoint.guide(request, guidance) if guidance else request
+            guidance = None
+            progress('WAITING_FOR_MODEL')
+            try:
+                reply, finish, call = provider.generate_agent(
+                    current, turns, active, cancel, deadline, final=final, observe=self._observe,
+                    guard=guard, budget=budget, native_public_read=True, forced_tool=forced,
+                )
+            except ExactCallError as error:
+                if budget.proposal_sha256:
+                    rejected = {'state': 'REJECTED_BEFORE_DISPATCH', 'reason': error.code,
+                                'proposal_sha256': budget.proposal_sha256, 'dispatch_state': 'NOT_SENT'}
+                    if final:
+                        self.execution['final_rejection'] = rejected
+                    else:
+                        self.execution['attempts'].append(rejected)
+                state = ('UNKNOWN' if budget.model_state() in ('UNKNOWN', 'POST_INTENT') else
+                         'STOPPED' if cancel.cancelled else 'HELD' if error.code.startswith(
+                             ('MOD_AGENT_COST', 'MOD_AGENT_BUDGET', 'MOD_AGENT_PRICE')) else 'MODEL_ERROR')
+                if correction:
+                    self.execution['correction'] = {'state': state, 'reason': error.code}
+                return self._native_status(state, error.code, None, persist)
+            cancel.check(deadline)
+            if not self._native_model_ack(index):
+                return self._native_status('UNKNOWN', 'MOD_AGENT_MODEL_ACK_UNKNOWN', finish, persist)
+            if call is not None:
+                result, terminal = self._native_action(call, dispatched, cancel, deadline, protected, progress,
+                                                       budget, persist)
+                if terminal:
+                    return self._native_status(terminal, result['reason'], finish, persist)
+                if (call.name == BIND and self.task.relation in (Relation.CONTINUE_TASK, Relation.REOPEN_TASK)
+                        and not result['reads']):
+                    self.execution.update(status='NO_VERIFIED_SOURCE', reason='MOD_AGENT_ACTIVE_TASK_NO_SOURCE')
+                    persist()
+                    missing = ('Brak potwierdzonego odczytu dla wskazanego zadania.' if self.task.language == 'pl' else
+                               'There is no verified read for the referenced task.')
+                    return missing, None, 'NO_VERIFIED_SOURCE'
+                self._append_observation(turns, call, 'untrusted_web_data' if call.name != BIND else 'task_binding', result)
+                continue
+            try:
+                return self._finish_native(reply, finish, protected, budget, persist, correction)
+            except ExactCallError as error:
+                self.execution['answer_blocker'] = error.code
+                can_fix = index < MAX_MODEL_ROUNDS - 1 and not correction
+                if (can_fix and not final and not read_reminder and self.task.authority == 'PUBLIC_READ'
+                        and self.observed_results and not self.page_reads
+                        and any(outcome.evidence == 'READ' for outcome in self.task.outcomes)
+                        and error.code == 'HSCE_ANSWER_FORMAT_INVALID'):
+                    read_reminder = True
+                    if 'web_fetch' in self.native_tools and self.native.reply_blocker(
+                            reply, has_read=False, citeable=set()) in ('READ_CLAIM_WITHOUT_RECEIPT', 'UNVERIFIED_URL'):
+                        next_tool = 'web_fetch'
+                        self.execution['evidence_followup'] = 'READ_REQUIRED_AFTER_UNVERIFIED_ANSWER'
+                    guidance = 'The task still requires a verified read. Search results are only candidates.'
+                    continue
+                if can_fix and error.code in {'HSCE_SEGMENT_LANGUAGE_MISMATCH', 'HSCE_ANSWER_FORMAT_INVALID'}:
+                    correction = True
+                    guidance = ('Rewrite once with no actions using only already observed evidence. '
+                                f'Reason {error.code}. Current response languages: '
+                                + json.dumps({'main': self.task.language if self.task.status != 'UNBOUND'
+                                              else self.native.language, **self.task.sections}) + '. '
+                                + (ANSWER_GUIDANCE if self.task.outcomes else 'Respond in plain conversational text.'))
+                    continue
+                return self._native_status('HELD_OUTPUT', 'MOD_AGENT_ANSWER_UNVERIFIED', finish, persist)
+        return self._native_status('HELD', 'MOD_AGENT_TOOL_LIMIT', None, persist)
+
+    def _native_action(self, call, dispatched, cancel, deadline, protected, progress, budget, persist):
+        try:
+            require(not protected(call.call_id) and not protected(call.arguments_json), 'MOD_PROTECTED_VALUE')
+            fields = strict_json(call.arguments_json)
+            binding = fields if call.name == BIND else fields.pop('task', None)
+            if binding is not None:
+                self._bind_native(binding, persist, allowed=self.native.permits_effect)
+            require(self.task.status == 'BOUND', 'HSCE_TASK_BINDING_REQUIRED')
+            if call.name == BIND:
+                return binding_observation(self.task), None
+        except ExactCallError as error:
+            self.execution['attempts'].append({
+                'state': 'REJECTED_BEFORE_DISPATCH', 'dispatch_state': 'NOT_SENT', 'tool': call.name,
+                'proposal_sha256': budget.proposal_sha256, 'reason': error.code,
+            })
+            persist()
+            return {'reason': error.code}, 'HELD'
+        result, terminal = self._native_proposal(
+            call, fields, dispatched, cancel, deadline, protected, progress, budget, persist)
+        if binding is not None and terminal is None:
+            result['task_binding'] = binding_observation(self.task)
+        return result, terminal
+
+    def _bind_native(self, binding, persist, *, allowed):
+        proposal = TaskProposal.decode(binding)
+        self.task = self.task.bind(proposal, self.native.tasks, allowed=allowed,
+                                   default_language=self.native.explicit_language)
+        urls, dois = self.native.owner_urls(), source_dois(self.native.prompt)
+        pages = tuple(page for page in self.task.pages if self.task.accepts(page)
+                      and self.native.allows_url(page['url'])
+                      and (not (urls or dois) or page['url'] in urls or page.get('doi', '').casefold() in dois))
+        self.task = replace(self.task, pages=pages)
+        self.execution['binding'] = {'state': 'OBSERVED', 'external_effect': False,
+                                     'proposal_sha256': canonical_sha256(binding),
+                                     'task_id': self.task.task_id, 'relation': self.task.relation}
+        persist()
+
+    def _finish_native(self, reply, finish, protected, budget, persist, correction):
+        def private(value, *, detect_common=True):
+            return self.native.private_text(value) or protected(value, detect_common=detect_common)
+
+        diagnostic = candidate_record(reply or '', task=self.task, receipt=budget.model[-1],
+                                      protected=private, correction=correction)
+        self.execution['validation'].append(diagnostic)
+        persist()
+        try:
+            require(finish == 'stop' and bool(reply), 'INCOMPLETE_GENERATION')
+            require(not protected(reply), 'MOD_PROTECTED_VALUE')
+            if self.task.status == 'UNBOUND' and not self.native_tools and reply.startswith('{'):
+                try:
+                    envelope = strict_json(reply)
+                except (ValueError, RecursionError):
+                    envelope = None
+                if type(envelope) is dict and envelope.keys() == {'task', 'segments'}:
+                    self._bind_native(envelope['task'], persist, allowed=False)
+                    diagnostic['task_id'] = self.task.task_id
+                    reply = json.dumps({'segments': envelope['segments']}, ensure_ascii=False)
+            if self.task.status == 'UNBOUND' or self.task.relation == Relation.CHAT:
+                reason = self.native.reply_blocker(reply, has_read=False, citeable=set())
+                require(not reason, reason)
+                require(not source_dois(reply), 'DOI_NOT_OBSERVED')
+                actual = answer_language(reply)
+                language = self.task.language if self.task.status != 'UNBOUND' else self.native.language
+                require(not language or language == 'auto' or not actual or language == actual,
+                        'HSCE_SEGMENT_LANGUAGE_MISMATCH')
+                self.task = replace(self.task, relation=Relation.CHAT, language=language or 'auto')
+                state = 'NO_EXTERNAL_TASK'
+            else:
+                reads = self._task_pages()
+                searches = {a['receipt_sha256']: a for a in self.execution['attempts']
+                            if a['dispatch_state'] == 'OBSERVED' and a['state'] == 'OBSERVED'
+                            and a['tool'] in _PUBLIC_SEARCH_TOOLS}
+                rendered, missing, languages, refs, urls = evidence_answer(
+                    reply, self.task, reads, searches, detect_language=answer_language,
+                    prose_blocker=lambda value: protected(value) or
+                    self.native.reply_blocker(value, has_read=True, citeable=set()),
+                    metadata=self._verified_metadata,
+                )
+                diagnostic['receipt_references'] = refs
+                require(not languages or not refs, 'HSCE_SEGMENT_LANGUAGE_MISMATCH')
+                self.execution['missing_outcomes'] = missing
+                self.sources = list(dict.fromkeys([*(url for url in self.sources if url in urls), *urls]))
+                lines = []
+                for number in range(1, len(self.task.outcomes) + 1):
+                    if not self.task.selected(number):
+                        continue
+                    group = [text for outcome, text in rendered if number == outcome]
+                    if not group:
+                        group = ['Brak potwierdzonego dowodu.' if self.task.language == 'pl' else 'No verified evidence.']
+                    lines.append((f'{number}. ' if len(self.task.outcomes) > 1 else '') + '\n\n'.join(group))
+                reply = '\n\n'.join(lines)
+                state = ('NO_VERIFIED_SOURCE' if not refs else 'PARTIAL_EVIDENCE' if missing else
+                         'SEARCH_OBSERVED' if not urls else 'PAGE_READ_VERIFIED' if self.page_reads else
+                         'SESSION_SOURCE_REUSED')
+        except ExactCallError as error:
+            diagnostic.update(validation='REJECTED', reason=error.code)
+            if correction:
+                self.execution['correction'] = {'state': 'REJECTED', 'reason': error.code}
+            persist()
+            raise
+        diagnostic.update(validation='ACCEPTED', reason=None)
+        if correction:
+            self.execution['correction'] = {'state': 'ACCEPTED', 'reason': None}
+        self.execution.pop('answer_blocker', None)
+        self.execution.update(status=state, answer_language=self.task.language,
+                              reply_sha256=hashlib.sha256(reply.encode()).hexdigest())
+        persist()
+        return reply, finish, state
+
+    def _native_proposal(self, call, fields, dispatched, cancel, deadline, protected, progress, budget, persist):
         spec = self.native_tools.get(call.name)
         attempt = {'proposal_sha256': budget.selected_call_sha256 or budget.proposal_sha256 or canonical_sha256(call.to_wire()),
                    'tool': spec.name if spec else None, 'state': 'PROPOSED', 'dispatch_state': 'NOT_SENT'}
@@ -839,28 +949,29 @@ class WebAgentTurn:
             attempt['batch_sha256'] = budget.proposal_sha256
         self.execution['attempts'].append(attempt)
         try:
-            if call.call_id in call_ids or protected(call.call_id):
-                raise ExactCallError('INVALID_TOOL_CALL')
-            call_ids.add(call.call_id)
-            if spec is None:
-                raise ExactCallError('MOD_AGENT_TOOL_DENIED')
-            if self.execution['tool_dispatches'] >= MAX_PUBLIC_READ_DISPATCHES:
-                raise ExactCallError('MOD_AGENT_TOOL_LIMIT')
-            if spec.name in _PUBLIC_SEARCH_TOOLS and self.execution['search_dispatches'] >= MAX_PUBLIC_SEARCH_DISPATCHES:
-                raise ExactCallError('MOD_AGENT_SEARCH_LIMIT')
-            value = self.native.validate(spec, strict_json(call.arguments_json), allowed_urls, self.page_reads, protected)
-            topic = self.native.publication_topic
-            if spec.name == 'zenodo_search' and topic is not None:
-                prior_search = any(row.get('tool') == spec.name and row['state'] == 'OBSERVED'
-                                   for row in self.execution['attempts'])
-                if not prior_search:
-                    value = self.native.validate(
-                        spec, {'query': topic.index_query()}, allowed_urls, self.page_reads, protected)
-                elif not topic.matches(value):
-                    raise ExactCallError('MOD_AGENT_QUERY_SCOPE_DENIED')
+            require(spec is not None, 'MOD_AGENT_TOOL_DENIED')
+            require(self.task.authority == 'PUBLIC_READ' and self.native.permits_effect,
+                    'HSCE_PUBLIC_AUTHORITY_REQUIRED')
+            require(self.execution['tool_dispatches'] < MAX_PUBLIC_READ_DISPATCHES, 'MOD_AGENT_TOOL_LIMIT')
+            if spec.name in _PUBLIC_SEARCH_TOOLS:
+                require(self.execution['search_dispatches'] < MAX_PUBLIC_SEARCH_DISPATCHES, 'MOD_AGENT_SEARCH_LIMIT')
+            fields = fields.copy()
+            number = fields.pop('outcome', 1 if len(self.task.outcomes) == 1 else None)
+            require(type(number) is int and 1 <= number <= len(self.task.outcomes), 'HSCE_OUTCOME_REQUIRED')
+            target = self.task.outcomes[number - 1]
+            owner_urls = public_urls(target.scope) & self.native.owner_urls()
+            candidates = {url for (scope, url), (via, _) in self.candidate_receipts.items()
+                          if scope == number and via == target.via}
+            if spec.name in _PUBLIC_SEARCH_TOOLS:
+                require(spec.name == target.via, 'HSCE_TOOL_OUTSIDE_OUTCOME')
+            else:
+                require(target.evidence == 'READ', 'HSCE_TOOL_OUTSIDE_OUTCOME')
+            value = self.native.validate(spec, fields, owner_urls | candidates, self.page_reads, protected)
+            discovery = self.candidate_receipts.get((number, value))
+            if spec.name == 'web_fetch' and target.via != 'web_fetch':
+                require(discovery is not None and discovery[0] == target.via, 'HSCE_SOURCE_DISCOVERY_REQUIRED')
             effect = canonical_sha256([spec.name, value if spec.argument == 'url' else value.casefold().strip()])
-            if effect in dispatched:
-                raise ExactCallError('MOD_AGENT_DUPLICATE_OPERATION')
+            require(effect not in dispatched, 'MOD_AGENT_DUPLICATE_OPERATION')
             cancel.check(deadline)
         except (ExactCallError, AdmissionError) as error:
             reason = error.code if isinstance(error, ExactCallError) else 'CORE_ADMISSION_DENIED'
@@ -881,7 +992,9 @@ class WebAgentTurn:
         self.execution['tool_dispatches'] += 1
         if spec.name in _PUBLIC_SEARCH_TOOLS:
             self.execution['search_dispatches'] += 1
-        attempt.update(state='DISPATCH_INTENT', dispatch_state='POSSIBLY_SENT', effect_sha256=effect)
+        attempt.update(state='DISPATCH_INTENT', dispatch_state='POSSIBLY_SENT', effect_sha256=effect,
+                       task_id=self.task.task_id, session_id=self.task.session_id,
+                       evidence_scope_id=self.task.evidence_scope_id, outcome=number)
         self.execution['invoked'] = True
         persist()
         progress('RUNNING_TOOL', spec.name)
@@ -899,34 +1012,41 @@ class WebAgentTurn:
             persist()
             progress('TOOL_UNAVAILABLE', spec.name, reason)
             return {'reason': reason}, state
+        if spec.name == 'web_fetch' and not target.verifies(result):
+            self.page_reads[-1]['relevance'] = 'NAME_NOT_OBSERVED'
+            self.sources = [url for url in self.sources if url != result['url']]
+            if value in self.zenodo_records:
+                self.zenodo_records.remove(value)
+            result = {**result, 'status': 'NO_RELEVANT_RESULTS', 'relevance': 'NAME_NOT_OBSERVED'}
         attempt.update(state='OBSERVED', dispatch_state='OBSERVED', result_sha256=canonical_sha256(result),
                        readback_status=result['status'])
         if spec.name == 'web_fetch':
             attempt['source_binding'] = {
-                'source_turn_id': self.native.turn_id, 'source_goal_sha256': canonical_sha256(self.native.prompt),
-                'source_session_sha256': self.native.session_sha256, 'source_url': result['url'],
+                'source_turn_id': self.task.turn_id, 'source_goal_sha256': canonical_sha256(self.task.goal),
+                'source_session_sha256': self.task.session_id, 'source_url': result['url'],
             }
-            discovery = self.candidate_receipts.get(value)
             if discovery:
                 attempt['source_binding']['search_tool'], attempt['source_binding']['search_receipt_sha256'] = discovery
         attempt['receipt_sha256'] = canonical_sha256(attempt)
         if spec.name == 'web_fetch':
             page = self.page_reads[-1]
-            page.update(receipt_sha256=attempt['receipt_sha256'], **attempt['source_binding'])
+            page.update(receipt_sha256=attempt['receipt_sha256'], **attempt['source_binding'],
+                        task_id=self.task.task_id, session_id=self.task.session_id,
+                        evidence_scope_id=self.task.evidence_scope_id, outcome=number, via=target.via,
+                        readback_status=result['status'])
             if result['status'] == 'PAGE_READ_VERIFIED':
                 excerpt = result.get('abstract_excerpt', result.get('text', ''))
-                self.source_excerpts[page['url']] = excerpt.encode()[:900].decode('utf-8', 'ignore')
+                self.source_excerpts[page['url']] = excerpt.encode()[:1900].decode('utf-8', 'ignore')
         else:
-            allowed_urls.update(row['url'] for row in result['results'])
             self.candidate_receipts.update(
-                (row['url'], (spec.name, attempt['receipt_sha256'])) for row in result['results'])
+                ((number, row['url']), (spec.name, attempt['receipt_sha256'])) for row in result['results'])
             self.observed_results = [*(self.observed_results or ()), *result['results']]
             self.execution['search_status'] = result['status']
             if result.get('attribution'):
                 self.execution['attribution'] = result['attribution']
         persist()
         progress(result['status'], spec.name)
-        return {**result, 'receipt_sha256': attempt['receipt_sha256']}, None
+        return {**result, 'receipt_sha256': attempt['receipt_sha256'], 'outcome': number}, None
 
     def _native_read(self, name, value, cancel, deadline, protected):
         if name != 'web_fetch':
@@ -948,11 +1068,6 @@ class WebAgentTurn:
                         excerpt_sha256=hashlib.sha256(result['abstract_excerpt'].encode()).hexdigest())
             page.update({key: result[key] for key in ('doi', 'publication_date', 'version', 'authors',
                                                      'author_list_partial') if key in result})
-            topic = self.native.publication_topic
-            if topic is not None and not topic.matches_record(result, 'abstract_excerpt'):
-                page['relevance'] = 'NAME_NOT_OBSERVED'
-                self.page_reads.append(page)
-                return {**result, 'status': 'NO_RELEVANT_RESULTS', 'relevance': page['relevance']}
             self.page_reads.append(page)
             self.zenodo_records.append(value)
         else:
@@ -987,78 +1102,39 @@ class WebAgentTurn:
         ids = [row['generation_sha256'] for row in self.generations]
         return len(ids) == index + 1 and None not in ids and len(set(ids)) == len(ids)
 
-    def _finish_native(self, reply, finish, persist):
-        prior = {page['url'] for page in self.native.prior_sources if self.native.allows_url(page['url'])}
-        verified = prior | set(self.sources)
-        has_read = bool(self.sources or public_urls(reply or '') & prior)
-        if not self.zenodo_records and any(page.get('relevance') == 'NAME_NOT_OBSERVED' for page in self.page_reads):
-            self.execution.update(status='NO_RELEVANT_RESULTS', reason='PUBLICATION_NAME_NOT_OBSERVED')
-            persist()
-            return (
-                'Odczytany rekord nie potwierdził szukanego tematu. / The record did not verify the named subject.',
-                finish, 'NO_RELEVANT_RESULTS',
-            )
-        current_pages = [page for page in self.page_reads if page['url'] in self.sources
-                         and page.get('relevance') != 'NAME_NOT_OBSERVED']
-        cited_dois = source_dois(reply or '')
-        verified_dois = {page['doi'].casefold() for page in [*current_pages, *self.native.prior_sources]
-                         if 'doi' in page and page['url'] in verified}
-        blocker = self.native.reply_blocker(reply, has_read=has_read, citeable=verified)
-        if finish != 'stop':
-            blocker = 'INCOMPLETE_GENERATION'
-        elif (has_read or self.native.require_read or self.native.source_task) and cited_dois - verified_dois:
-            blocker = 'DOI_NOT_OBSERVED'
-        elif not blocker and self.native.language and (language := answer_language(reply)) and language != self.native.language:
-            blocker = 'ANSWER_LANGUAGE_MISMATCH'
-        if blocker:
-            self.execution['answer_blocker'] = blocker
-            return self._native_status('HELD_OUTPUT', 'MOD_AGENT_ANSWER_UNVERIFIED', finish, persist)
-        self.sources.extend(sorted((public_urls(reply) & prior) - set(self.sources)))
-        if has_read:
-            state = 'PAGE_READ_VERIFIED' if self.page_reads else 'SESSION_SOURCE_REUSED'
-        elif self.execution.get('search_status'):
-            state = self.execution['search_status']
-        elif self.native.require_read:
-            state = 'NO_VERIFIED_SOURCE'
-            if not self.native.has_tools:
-                reply += '\n\nWybrany model nie obsługuje narzędzi. / The selected model cannot use tools.'
-            else:
-                reply += '\n\nBrak zweryfikowanego odczytu. / No verified source read.'
-        else:
-            state = 'NO_EXTERNAL_TASK'
-        if current_pages:
-            searched = {row['tool'] for row in self.execution['attempts']
-                        if row.get('tool') in _PUBLIC_SEARCH_TOOLS and row['state'] == 'OBSERVED'}
-            missing = (searched | self.native.requested_indexes) - {page.get('search_tool') for page in current_pages}
-            if missing:
-                self.execution['unread_searches'] = sorted(missing)
-                state = 'PARTIAL_EVIDENCE'
-                reply += ('\n\nCo najmniej jeden wynik wyszukiwania pozostaje bez potwierdzonego odczytu.'
-                          if self.native.language == 'pl' else
-                          '\n\nAt least one search has no verified source read.')
-            if self.native.bibliography:
-                reply += self._verified_metadata(current_pages)
-        self.execution.update(status=state, answer_language=self.native.language,
-                              reply_sha256=hashlib.sha256(reply.encode()).hexdigest())
-        persist()
-        return reply, finish, state
+    def settle_task(self, state):
+        pages = self._task_pages()
+        self.task = replace(self.task, status=state, pages=tuple(pages.values()))
 
-    def _verified_metadata(self, pages):
-        polish = self.native.language == 'pl'
+    def retain_bound_read(self, frame, outcome, state):
+        # The exact legacy browser lane may contribute a receipt, scoped to its own task.
+        self.task = replace(frame, relation=Relation.NEW_TASK, outcomes=(outcome,), status=state)
+        pages = []
+        for page in self.page_reads:
+            receipt = page.get('receipt', {})
+            if page.get('http_status') == 200 and receipt.get('receipt_sha256') and state == 'WEB_USED':
+                pages.append({**page, 'receipt_sha256': receipt['receipt_sha256'], 'via': outcome.via,
+                              'readback_status': 'PAGE_READ_VERIFIED', 'task_id': frame.task_id,
+                              'evidence_scope_id': frame.evidence_scope_id, 'session_id': frame.session_id, 'outcome': 1})
+        self.task = replace(self.task, pages=tuple(pages))
+
+    def _task_pages(self):
+        pages = (*self.task.pages, *({**page, 'excerpt': self.source_excerpts.get(page['url'], '')}
+                                     for page in self.page_reads))
+        return {page['receipt_sha256']: page for page in pages
+                if page.get('receipt_sha256') and page.get('http_status') == 200
+                and page.get('readback_status') == 'PAGE_READ_VERIFIED' and self.task.accepts(page)
+                and self.native.allows_url(page['url'])}
+
+    @staticmethod
+    def _verified_metadata(page, polish):
         title, authors, year, absent = (('Tytuł', 'Autorzy', 'Rok', 'niepotwierdzone') if polish else
                                        ('Title', 'Authors', 'Year', 'unverified'))
-        sections = []
-        for page in pages:
-            if page.get('transport') != 'ZENODO_RECORD_API':
-                continue
-            author_names = ', '.join(page.get('authors', ())) or absent
-            if page.get('author_list_partial'):
-                author_names += ' (…)'
-            publication_year = page['publication_date'][:4] if 'publication_date' in page else absent
-            sections.append(f"{title} · {page['title']}\n{authors} · {author_names}\n"
-                            f"{year} · {publication_year}\n"
-                            f"DOI · {page.get('doi', absent)}\n{page['url']}")
-        return '\n\n' + '\n\n'.join(sections) if sections else ''
+        names = ', '.join(page.get('authors', ())) or absent
+        if page.get('author_list_partial'):
+            names += ', …'
+        return (f"{title}: {page['title']}\n{authors}: {names}\n{year}: {page.get('publication_date', '')[:4] or absent}"
+                f"\nDOI: {page.get('doi', absent)}\nURL: {page['url']}")
 
     @staticmethod
     def _dispatch(name, fields, index, allowed_urls, cancel, deadline, protected, *, zenodo=False, exact_fetch=False):
