@@ -122,3 +122,77 @@ def test_directory_rejects_symlink_traversal(monkeypatch):
     monkeypatch.setattr(workspace, '_tree', lambda sha: [{'path': 'runtime', 'mode': '120000', 'type': 'blob'}])
     with pytest.raises(ExactCallError, match='MOD_GITHUB_DIRECTORY_REQUIRED'):
         workspace._directory('a' * 40, safe)
+
+
+def test_planner_offsets_cannot_truncate_or_replace_explicit_topic():
+    from runtime.mission.intent_planner import admit_general_plan_diagnosed
+    from test_live37_r1_provider_contract import T1, T4, plan_for
+
+    for text, start, end, expected in (
+        (T1, 0, len('Find one publication about the Lucife'), 'LuciferSun Constant'),
+        (T4, 5, len(T4), 'lsc neutrino'),
+        ('Find a paper about ocean warming on Zenodo.', 0, 23, 'ocean warming'),
+        ('Znajdź na Zenodo jedną pracę o łąkach morskich.', 0, 37, 'łąkach morskich'),
+    ):
+        proposal = dict(plan_for(T1), start=start, end=end)
+        plan, reason = admit_general_plan_diagnosed(proposal, text)
+        assert reason is None
+        assert qualified_subject(text, plan.subject)[0] == expected
+        assert plan.subject in text
+    for start, end in [(0, 4), (T1.index('record'), T1.index('record')+6)]:
+        plan, reason = admit_general_plan_diagnosed(dict(plan_for(T1), start=start, end=end), T1)
+        assert plan is None and reason == 'PLAN_INVALID_SUBJECT'
+    plan, reason = admit_general_plan_diagnosed(dict(plan_for(T4), start=5, end=len(T4)),
+                                               T4 + ' and push to GitHub')
+    assert plan is None and reason == 'PLAN_INVALID_SUBJECT'
+
+
+@pytest.mark.parametrize('query', ['LuciferSun Constant', 'coastal erosion', 'ice', 'lądy'])
+def test_unrelated_search_hit_cannot_be_read_or_synthesized(monkeypatch, query):
+    other = {'title': 'Improving Diabetes Knowledge of Pharmacy Professionals',
+             'snippet': 'Education through professional development',
+             'url': 'https://zenodo.org/records/7347940'}
+    turn = WebAgentTurn(zenodo=True)
+    calls = []
+
+    def dispatch(tool, arguments, *args, **kwargs):
+        calls.append(tool)
+        return {'index': 'Zenodo', 'results': [other]}
+
+    monkeypatch.setattr(turn, '_dispatch', dispatch)
+    reply, _, state = turn.run_zenodo_search(
+        query, 'a' * 32, CancellationToken(), (), lambda *args: None,
+        read_sources=True, read_guard=lambda: pytest.fail('unexpected read'), result_limit=1)
+    assert state == 'NO_RELEVANT_RESULTS' and calls == ['web_search']
+    assert turn.execution['readback'] == [] and not turn.page_reads and not turn.sources
+    assert turn.execution['search_status'] == 'SEARCH_OBSERVED' and other['url'] not in reply
+    assert 'completion_status' not in turn.execution
+
+
+def test_synthesis_metadata_bound_to_only_the_successfully_read_hit(monkeypatch):
+    turn = WebAgentTurn(zenodo=True)
+    records = [{'url': f'https://zenodo.org/records/{i}', 'title': 'Ocean warming',
+                'snippet': f'Description {i}', 'doi': f'10.5281/zenodo.{i}'} for i in (42, 43)]
+
+    def dispatch(tool, arguments, *args, **kwargs):
+        if tool == 'web_search':
+            return {'index': 'Zenodo', 'results': records}
+        if arguments['url'] == records[0]['url']:
+            raise ExactCallError('WEB_HTTP_503')
+        return dict(url=arguments['url'], content_type='text/html', truncated=True,
+                    document_sha256='1' * 64, text='Ocean warming study')
+
+    def synthesize(pages, deadline, receipt):
+        page, = pages
+        assert page['url'] == records[1]['url']
+        assert page['search_metadata']['snippet'] == 'Description 43'
+        assert 'Description 42' not in str(pages)
+        receipt.update(state='OBSERVED')
+        return 'Observed page', 'stop'
+
+    monkeypatch.setattr(turn, '_dispatch', dispatch)
+    _, _, state = turn.run_zenodo_search(
+        'Ocean warming', 'b' * 32, CancellationToken(), (), lambda *args: None,
+        read_sources=True, read_guard=lambda: None, synthesize=synthesize)
+    assert state == 'WEB_PARTIAL' and len(turn.page_reads) == 1
+    assert 'completion_status' not in turn.execution

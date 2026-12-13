@@ -36,7 +36,7 @@ class SharedPlannerTests(unittest.TestCase):
         self.addCleanup(stack.close)
         root = Path(stack.enter_context(TemporaryDirectory()))
         self.question, self.provider, self.wire = zenodo_http_fixture(
-            stack, root, secrets.token_hex(32), query='Seagrass+restoration')
+            stack, root, secrets.token_hex(32), query='Seagrass+restoration', topic=SUBJECT)
         self.provider.catalog.return_value = ([{'id': MODEL, 'supported_parameters': ['response_format']}], None)
         self.provider.supports_agent.return_value = False
         self.session = self.question.create_session()['token']

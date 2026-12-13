@@ -170,12 +170,12 @@ class WebAgentTurn:
             progress('TOOL_UNAVAILABLE', tool, error.code)
             return 'The Zenodo search could not be completed.', None, 'WEB_UNAVAILABLE'
         rows = observation['results']
-        # A short acronym can match unrelated records via invisible index fields.
-        # Require a visible match for acronym searches and qualified topics.
-        if rows and (any(w.isupper() and len(w) > 1 for w in query.split())
-                     or self.topic_terms):
+        # Match visible metadata before limiting results or opening any record.
+        # Index hits alone can be unrelated even for full words and proper names.
+        self.execution['search_status'] = 'SEARCH_OBSERVED' if rows else 'NO_RESULTS'
+        if rows:
             rows = public_web.relevant_results(query, rows)
-            if not self.topic_terms:
+            if not self.topic_terms and any(w.isupper() and len(w) > 1 for w in query.split()):
                 titles = public_web.relevant_results(query, [{**row, 'snippet': ''} for row in rows])
                 if titles:
                     title_urls = {match['url'] for match in titles}
@@ -194,7 +194,6 @@ class WebAgentTurn:
         state = 'WEB_USED' if rows else 'NO_RESULTS'
         self.execution.update(status=state, evidence_origin='BOUNDED_PUBLIC_HTTP',
                               result_sha256=canonical_sha256(observation), result_limit=result_limit, readback=rows)
-        self.execution['search_status'] = 'SEARCH_OBSERVED' if rows else 'NO_RESULTS'
         progress('TOOL_RESULT' if rows else 'NO_RESULTS', tool, 'Zenodo')
         if not rows:
             return 'Zenodo returned no matching records.', None, state
@@ -253,7 +252,11 @@ class WebAgentTurn:
                        'truncated': page['truncated'], 'document_sha256': page['document_sha256'],
                        'excerpt_sha256': hashlib.sha256(page['text'].encode()).hexdigest()}
             self.page_reads.append({**receipt, 'receipt_sha256': canonical_sha256(receipt)})
+            # Bind metadata to the exact page read. Never attach a failed or unselected hit.
+            record = next(row for row in rows if row['url'] == url)
             observations.append({'url': url, 'kind': 'Zenodo record page excerpt',
+                                 'search_metadata': {key: record[key] for key in
+                                                     ('title', 'doi', 'publication_date', 'snippet') if key in record},
                                  'truncated': page['truncated'], 'text': page['text']})
             progress('TOOL_RESULT', 'web_fetch', receipt['transport'])
         if observations:

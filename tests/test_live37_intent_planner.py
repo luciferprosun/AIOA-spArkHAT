@@ -129,7 +129,7 @@ class GeneralPlannerIntegrationTests(unittest.TestCase):
         subject = 'odbudowie łąk trawy morskiej'
         query = 'odbudowie+%C5%82%C4%85k+trawy+morskiej'
         question, provider, wire = zenodo_http_fixture(
-            stack, root, secrets.token_hex(32), query=query)
+            stack, root, secrets.token_hex(32), query=query, topic=subject)
         model = 'fixture/admitted-model'
         provider.catalog.return_value = (
             [{'id': model, 'supported_parameters': ['response_format']}], None)

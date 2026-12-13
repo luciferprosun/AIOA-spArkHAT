@@ -29,7 +29,7 @@ ORIGINAL = ('Find my research LuciferSun Constant on Zenodo. Search the internet
 MIXED = 'Find on Zenodo LSC and delete the repository.'
 
 
-def zenodo_http_fixture(stack, state, password, *, query='LuciferSun+Constant'):
+def zenodo_http_fixture(stack, state, password, *, query='LuciferSun+Constant', topic='LuciferSun Constant'):
     """Use the authenticated Core with an independent, offline Zenodo response."""
     provider = Mock(spec=['catalog', 'supports_agent', 'generate', 'generate_agent'])
     provider.catalog.return_value = ([], 'FIXTURE_NO_PROVIDER')
@@ -52,8 +52,9 @@ def zenodo_http_fixture(stack, state, password, *, query='LuciferSun+Constant'):
         body = {'hits': {'hits': [
             {'id': 42, 'metadata': {'title': 'Observed fixture title', 'doi': '10.5281/zenodo.42',
                                     'creators': [{'name': 'Sample, A.'}], 'publication_date': '2025-03-19',
-                                    'description': '<p>Observed record description.</p>'}},
-            {'id': 43, 'metadata': {'title': 'Fixture without DOI', 'version': 'v2.1'}},
+                                    'description': f'<p>Observed record description. {topic}</p>'}},
+            {'id': 43, 'metadata': {'title': 'Fixture without DOI', 'version': 'v2.1',
+                                    'description': topic}},
         ]}}
         return url, 'application/json', json.dumps(body).encode(), False
 
@@ -209,7 +210,7 @@ class ZenodoRoutingTests(unittest.TestCase):
         with ExitStack() as stack:
             root = Path(stack.enter_context(TemporaryDirectory()))
             question, provider, transport = zenodo_http_fixture(stack, root, secrets.token_hex(32),
-                                                               query='Sea+grass+restoration')
+                                                               query='Sea+grass+restoration', topic='Sea grass restoration')
             session = question.create_session()['token']
             model = 'fixture/admitted-model'
             provider.catalog.return_value = ([{'id': model}], None)

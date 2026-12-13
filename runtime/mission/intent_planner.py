@@ -14,7 +14,7 @@ from dataclasses import dataclass
 import re
 
 from runtime.mission.modular_intent import (
-    _METADATA_FIELDS, _PROTECTED_TAIL, _ZENODO_SCOPE, _mask_quoted,
+    _METADATA_FIELDS, _PROTECTED_TAIL, _SEARCH_ACTION, _ZENODO_SCOPE, _mask_quoted,
     conversation_only, linguistic, permits_public_planning, zenodo_planner_candidate,
 )
 
@@ -123,16 +123,64 @@ def owner_result_limit(text):
     return 1 if type(text) is str and _SINGLE_RESULT.search(linguistic(text)) else 3
 
 
+_TOPIC = re.compile(r'(?:about|regarding|concerning|o|na temat)\s+(?:the\s+)?', re.I)
+_PUBLICATION = re.compile(
+    r'(?:(?:for|a|an|the|one|single|jedn\w*)\s+){0,3}'
+    r'(?:publications?|papers?|articles?|records?|works?|publikacj\w+|prac\w+|artykuł\w*|rekord\w*)\s+', re.I)
+
+
+def _owner_topics(text):
+    """Bound explicit topics to whole spans of the first search clause, never later instructions."""
+    if not zenodo_planner_candidate(text):
+        return ()
+    verb = _SEARCH_ACTION.match(text)
+    scope = _ZENODO_SCOPE.search(_mask_quoted(text, zenodo=True, preserve_offsets=True))
+    if not verb or not scope or scope.start() <= verb.end():
+        return ()
+    left = text[verb.end():scope.start()].strip()
+    right = re.split(r'[.!?](?:\s|$)', text[scope.end():].strip(), maxsplit=1)[0].strip()
+    if left and right and (qualifier := _TOPIC.match(right)):
+        parts = (left, right[qualifier.end():].strip())
+    else:
+        clause = left or right
+        prefix = _PUBLICATION.match(clause)
+        if not prefix or not (topic := _TOPIC.match(clause, prefix.end())):
+            return ()
+        parts = (clause[topic.end():].strip(),)
+    if (len(' '.join(parts).encode()) > 200 or
+            any(not re.fullmatch(r'[\w -]+', part) or not any(c.isalnum() for c in part)
+                or re.search(r'\b(?:or|lub|albo|then|potem)\b', part, re.I)
+                or _PROTECTED_TAIL.search(linguistic(part)) for part in parts)):
+        return ()
+    return parts
+
+
+def _bound_subject(text, start, end):
+    """Repair imprecise model offsets only with overlapping, unambiguous owner text."""
+    subject = text[start:end].strip()
+    if not subject or not subject.isprintable() or len(subject.encode()) > 200:
+        return None
+    parts = _owner_topics(text)
+    if parts:
+        for part in parts:
+            pos = text.find(part)
+            if pos < 0 or text.count(part) != 1:
+                continue
+            overlap = text[max(start, pos):min(end, pos + len(part))]
+            if any(char.isalnum() for char in overlap):
+                return part
+        return None
+    if ((start and text[start-1].isalnum() and text[start].isalnum())
+            or (end < len(text) and text[end-1].isalnum() and text[end].isalnum())):
+        return None
+    return subject
+
+
 def qualified_subject(text, subject):
     """Preserve both verbatim terms when the named index separates subject and topic."""
-    match = re.fullmatch(
-        r'(?i)\s*(?:find|search for|znajdź|wyszukaj)\s+([\w -]{1,70}?)\s+(?:on|na|w)\s+zenodo'
-        r'\s+(?:about|regarding|concerning|o|na temat)\s+([\w -]{1,70})[.?!]?\s*', text)
-    if match and permits_public_planning(text):
-        parts = tuple(term.strip() for term in match.groups())
-        combined = ' '.join(parts)
-        if subject in parts and len(combined.encode()) <= 200 and all(parts):
-            return combined, parts
+    parts = _owner_topics(text)
+    if subject in parts:
+        return ' '.join(parts), parts
     return subject, ()
 
 
@@ -244,7 +292,7 @@ def admit_general_plan_diagnosed(proposal, current, previous=None,
         return None, 'PLAN_INVALID_SUBJECT'
     # Tolerate a Unicode span that includes surrounding whitespace: the
     # subject is the stripped verbatim span, still owner-bound.
-    subject = text[start:end].strip()
+    subject = _bound_subject(text, start, end)
     if (not subject or not subject.isprintable()
             or len(subject.encode()) > 200
             or not any(char.isalnum() for char in subject)
