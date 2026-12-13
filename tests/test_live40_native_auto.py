@@ -413,3 +413,29 @@ def test_conversation_may_quote_an_example_without_making_a_read_claim(hub):
     hub.responses = ['„Przeczytałem źródło” oznacza, że przeanalizowałem jego treść.']
     code, reply = hub.ask('Wyjaśnij różnicę między wynikiem wyszukiwarki a odczytem źródła.')
     assert code == 200 and reply['state'] == 'NO_EXTERNAL_TASK' and not hub.searches
+
+
+def test_serial_parameter_does_not_depend_on_catalog_listing(hub):
+    hub.question.modular.live._catalog[MODEL]['supported_parameters'].remove('parallel_tool_calls')
+    hub.responses = [tool('zenodo_search', {'query': 'trees'}),
+                     tool('web_fetch', {'url': RECORD}, 'record'), 'The read returned ' + RECORD]
+    code, response = hub.ask('Find an article about forest restoration.')
+    assert code == 200 and response['state'] == 'PAGE_READ_VERIFIED'
+    assert all(body['parallel_tool_calls'] is False for body in hub.posts)
+
+
+def test_same_session_named_entity_is_retained_and_unrelated_reads_are_not_sources(hub):
+    hub.responses = [tool('zenodo_search', {'query': 'RiverFlux Method'}), tool('web_fetch', {'url': RECORD}, 'read'),
+                     'The search found ' + RECORD]
+    code, first = hub.ask('Find a publication about the RiverFlux Method on Zenodo. Open the record.')
+    assert code == 200 and first['state'] == 'NO_RELEVANT_RESULTS'
+    assert not first['sources'] and first['page_reads'][0]['relevance'] == 'NAME_NOT_OBSERVED'
+    assert 'q=%22RiverFlux+Method%22' in hub.searches[0]
+    hub.responses = [tool('zenodo_search', {'query': 'radio frequency modulation'}),
+                     tool('web_fetch', {'url': RECORD}, 'another'),
+                     'The record verifies RFM. ' + RECORD]
+    code, followup = hub.ask('Find RFM on Zenodo about field measurements.', ident='2')
+    assert code == 200 and followup['state'] == 'NO_RELEVANT_RESULTS'
+    assert not followup['sources']
+    assert 'q=%22RiverFlux+Method%22' in hub.searches[2]
+    assert 'Previously verified sources' not in hub.posts[3]['messages'][0]['content']

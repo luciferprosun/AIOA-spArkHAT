@@ -501,6 +501,7 @@ class WebAgentTurn:
                     'denies': sorted(self.native.denies),
                     'tools': {name: spec.scope for name, spec in self.native_tools.items()},
                     'prior_receipts': [page['receipt_sha256'] for page in self.native.prior_sources],
+                    'publication_topic': asdict(self.native.publication_topic) if self.native.publication_topic else None,
                 }), 'status': 'NOT_STARTED', 'invoked': False, 'attempts': [],
                 'max_tool_attempts': MAX_TOOL_ATTEMPTS, 'max_model_rounds': MAX_MODEL_ROUNDS,
                 'automatic_retry': False,
@@ -619,7 +620,7 @@ class WebAgentTurn:
                     return self._native_status('UNKNOWN', 'MOD_AGENT_MODEL_ACK_UNKNOWN', finish, persist)
                 if call is None:
                     if (not final and not evidence_prompted and self.native.require_read and self.observed_results
-                            and not self.page_reads and not self._cites_prior_source(reply)):
+                            and not self.page_reads):
                         evidence_prompted = True
                         self.execution['evidence_followup'] = 'CANDIDATES_WITHOUT_VERIFIED_READ'
                         guidance = ('Core has search candidates and no verified read for this request. '
@@ -810,6 +811,15 @@ class WebAgentTurn:
             if spec is None:
                 raise ExactCallError('MOD_AGENT_TOOL_DENIED')
             value = self.native.validate(spec, strict_json(call.arguments_json), allowed_urls, self.page_reads, protected)
+            topic = self.native.publication_topic
+            if spec.name == 'zenodo_search' and topic is not None:
+                prior_search = any(row.get('tool') == spec.name and row['state'] == 'OBSERVED'
+                                   for row in self.execution['attempts'])
+                if not prior_search:
+                    value = self.native.validate(
+                        spec, {'query': '"' + topic.title + '"'}, allowed_urls, self.page_reads, protected)
+                elif not topic.matches(value):
+                    raise ExactCallError('MOD_AGENT_QUERY_SCOPE_DENIED')
             effect = canonical_sha256([spec.name, value if spec.argument == 'url' else value.casefold().strip()])
             if effect in dispatched:
                 raise ExactCallError('MOD_AGENT_DUPLICATE_OPERATION')
@@ -882,6 +892,11 @@ class WebAgentTurn:
                         abstract_present=bool(result['abstract_excerpt']),
                         excerpt_sha256=hashlib.sha256(result['abstract_excerpt'].encode()).hexdigest())
             page.update({key: result[key] for key in ('doi', 'publication_date', 'version') if key in result})
+            topic = self.native.publication_topic
+            if topic is not None and not topic.matches(result['title'] + ' ' + result['abstract_excerpt']):
+                page['relevance'] = 'NAME_NOT_OBSERVED'
+                self.page_reads.append(page)
+                return {**result, 'status': 'NO_RELEVANT_RESULTS', 'relevance': page['relevance']}
             self.page_reads.append(page)
             self.zenodo_records.append(value)
         else:
@@ -916,14 +931,17 @@ class WebAgentTurn:
         ids = [row['generation_sha256'] for row in self.generations]
         return len(ids) == index + 1 and None not in ids and len(set(ids)) == len(ids)
 
-    def _cites_prior_source(self, reply):
-        return bool(public_urls(reply or '') & {page['url'] for page in self.native.prior_sources
-                                                if self.native.allows_url(page['url'])})
-
     def _finish_native(self, reply, finish, persist):
         prior = {page['url'] for page in self.native.prior_sources if self.native.allows_url(page['url'])}
         verified = prior | set(self.sources)
-        has_read = bool(self.page_reads or public_urls(reply or '') & prior)
+        has_read = bool(self.sources or public_urls(reply or '') & prior)
+        if not self.zenodo_records and any(page.get('relevance') == 'NAME_NOT_OBSERVED' for page in self.page_reads):
+            self.execution.update(status='NO_RELEVANT_RESULTS', reason='PUBLICATION_NAME_NOT_OBSERVED')
+            persist()
+            return (
+                'Odczytany rekord nie potwierdził szukanego tematu. / The record did not verify the named subject.',
+                finish, 'NO_RELEVANT_RESULTS',
+            )
         cited_dois = set(re.findall(r'10\.[0-9]{4,9}/[^\s\])>}]+', reply or ''))
         verified_dois = {page['doi'] for page in [*self.page_reads, *self.native.prior_sources] if 'doi' in page}
         blocker = self.native.reply_blocker(reply, has_read=has_read, citeable=verified)

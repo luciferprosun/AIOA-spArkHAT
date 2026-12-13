@@ -25,7 +25,9 @@ from runtime.memory_patch.errors import MemoryPatchError
 from runtime.mission.agent_identity import InvocationRole
 from runtime.mission.model_entrypoint import InvocationPhase, ModelEntrypoint, release_identity
 from runtime.mission.modular_agent_policy import PROMPT_BYTES as AUTO_PROMPT_BYTES
-from runtime.mission.modular_agent_policy import SESSION_EXCHANGES, PublicReadScope, context_window, github_url
+from runtime.mission.modular_agent_policy import (
+    SESSION_EXCHANGES, PublicReadScope, context_window, github_url, publication_topic,
+)
 from runtime.mission.modular_agent_usage import AgentUsage
 from runtime.mission.modular_capabilities import CapabilitySnapshot, capability_answer, runtime_inventory
 from runtime.mission.modular_connect import ConnectRegistry, GuardedCancellation, PATH as CONNECTIONS, Service, ZENODO_INDEX
@@ -1009,7 +1011,8 @@ class ModularChat:
                     native = PublicReadScope(
                         body['id'], original_prompt, denies, prior_pages, intent.skill == Skill.WEB, bool(model_tools),
                         self.connect._available(Service.BROWSER_DOCUMENT), backend, session_expires,
-                        read_document,
+                        read_document, publication_topic=publication_topic(
+                            original_prompt, conversations.get(session, ())),
                     )
                     system = native.instructions()
                 agent_turn = WebAgentTurn(None if pdf_requested else document_tools, commander,
@@ -1676,8 +1679,9 @@ class ModularChat:
                     evidence = {page['url']: page for page in prior_pages}
                     if native_auto:
                         for page in agent_turn.page_reads:
-                            evidence.pop(page['url'], None)
-                            evidence[page['url']] = page
+                            if page.get('relevance') != 'NAME_NOT_OBSERVED':
+                                evidence.pop(page['url'], None)
+                                evidence[page['url']] = page
                     elif bound_read and agent_turn.page_reads:
                         page, = agent_turn.page_reads
                         evidence[page['url']] = {**page, 'receipt_sha256': page['receipt']['receipt_sha256']}

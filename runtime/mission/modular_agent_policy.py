@@ -4,9 +4,9 @@ import re
 from urllib.parse import unquote
 
 from providers.exact import ExactCallError
-from runtime.mission.intent_planner import owner_result_limit
+from runtime.mission.intent_planner import owner_result_limit, owner_topics
 from runtime.mission.modular_capabilities import public_read_tools
-from runtime.mission.modular_intent import _mask_quoted, linguistic, promises_action, public_urls
+from runtime.mission.modular_intent import _mask_quoted, linguistic, promises_action, public_urls, searches_zenodo
 from runtime.tools import public_web
 
 
@@ -69,6 +69,45 @@ def context_window(history):
 
 
 @dataclass(frozen=True, slots=True)
+class PublicationTopic:
+    title: str
+    name: str
+    initials: str
+
+    def matches(self, evidence):
+        return _name_key(self.name) in _name_key(evidence)
+
+
+def _name_key(value):
+    return ''.join(char.casefold() for char in value if char.isalnum())
+
+
+def _named_topic(prompt):
+    # Reuse the planner's owner-text parser as an optional research hint.
+    # A distinctive name can be checked across languages. General subjects
+    # continue to use ranked candidates without a lexical acceptance threshold.
+    for title in owner_topics(prompt):
+        names = [word for word in title.split()
+                 if word.isalpha() and word[0].isupper()
+                 and any(left.islower() and right.isupper() for left, right in zip(word, word[1:]))]
+        if len(names) == 1 and len(title.encode()) <= 190:
+            initials = ''.join(char for char in title if char.isupper()).casefold()
+            return PublicationTopic(title, names[0], initials)
+    return None
+
+
+def publication_topic(prompt, history):
+    if not searches_zenodo(prompt):
+        return None
+    explicit = _named_topic(prompt)
+    if explicit:
+        return explicit
+    words = set(re.findall(r'[^\W_]+', prompt.casefold()))
+    references = {topic for user, _ in history if (topic := _named_topic(user)) and topic.initials in words}
+    return next(iter(references)) if len(references) == 1 else None
+
+
+@dataclass(frozen=True, slots=True)
 class PublicReadScope:
     turn_id: str
     prompt: str
@@ -80,6 +119,7 @@ class PublicReadScope:
     backend: object
     session_expires: float
     document: object
+    publication_topic: PublicationTopic | None = None
 
     def registry(self):
         return public_read_tools(search=self.backend, https=self.https) if self.has_tools else {}
@@ -94,9 +134,11 @@ class PublicReadScope:
         sources = ', '.join(page['url'] for page in self.prior_sources if self.allows_url(page['url']))
         constraints = ', '.join(sorted(self.denies)) or 'none'
         tool_status = '' if self.has_tools else ' This model has no client tools. Say so if the user requests one.'
+        topic = (f' The owner’s intended publication subject is {self.publication_topic.title}.'
+                 if self.publication_topic else '')
         return (_NATIVE_INSTRUCTIONS + ' Binding exclusions: ' + constraints + '. '
                 + ('Previously verified sources in this session: ' + sources + '. ' if sources else '')
-                + tool_status)
+                + topic + tool_status)
 
     def validate(self, spec, fields, allowed_urls, pages, protected):
         value = fields.get(spec.argument)

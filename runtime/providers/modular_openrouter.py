@@ -222,8 +222,9 @@ class ModularOpenRouter:
         payload['messages'].extend(observations)
         if tools:
             payload.update(tools=tools, tool_choice=choice)
-            # A route that cannot accept the switch still passes through the one-call response check below.
-            if 'parallel_tool_calls' in model['supported_parameters']:
+            # The native loop requires a serial wire request. The catalog
+            # can omit this API parameter even when the response supports it.
+            if budget is not None or 'parallel_tool_calls' in model['supported_parameters']:
                 payload['parallel_tool_calls'] = False
         self._bound_output(payload, request, model, tools, observations)
         body = json.dumps(payload, allow_nan=False, ensure_ascii=False).encode('utf-8')

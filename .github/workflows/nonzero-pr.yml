@@ -157,6 +157,11 @@ jobs:
           bash tests/nz12_ci_host.sh python -B tests/nz12_source_runner.py tests/nz12_ci_acceptance.py --output "$RUNNER_TEMP/aioa-nz12-acceptance-${{ matrix.python-version }}" --codex "$RUNNER_TEMP/aioa-codex-probe/codex-x86_64-unknown-linux-musl" --crypto-site "$RUNNER_TEMP/aioa-browser-crypto-${{ matrix.python-version }}"
       - name: Chat and console transport regressions
         run: node --test tests/*.test.cjs
+      - name: Native AUTO and legacy planner contract
+        env:
+          PYTHONPATH: .:runtime:tests
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python -B -m pytest -p no:cacheprovider -q tests/test_live40_native_auto.py tests/test_live37_r1_provider_contract.py
       - name: Full Core suite and native authority regressions
         run: |
           bash tests/nz12_ci_host.sh python - <<'PY'

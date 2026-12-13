@@ -129,7 +129,7 @@ _PUBLICATION = re.compile(
     r'(?:publications?|papers?|articles?|records?|works?|publikacj\w+|prac\w+|artykuł\w*|rekord\w*)\s+', re.I)
 
 
-def _owner_topics(text):
+def owner_topics(text):
     """Bound explicit topics to whole spans of the first search clause, never later instructions."""
     if not zenodo_planner_candidate(text):
         return ()
@@ -160,7 +160,7 @@ def _bound_subject(text, start, end):
     subject = text[start:end].strip()
     if not subject or not subject.isprintable() or len(subject.encode()) > 200:
         return None
-    parts = _owner_topics(text)
+    parts = owner_topics(text)
     if parts:
         for part in parts:
             pos = text.find(part)
@@ -178,7 +178,7 @@ def _bound_subject(text, start, end):
 
 def qualified_subject(text, subject):
     """Preserve both verbatim terms when the named index separates subject and topic."""
-    parts = _owner_topics(text)
+    parts = owner_topics(text)
     if subject in parts:
         return ' '.join(parts), parts
     return subject, ()
