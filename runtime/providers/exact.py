@@ -60,6 +60,23 @@ def sanitize_diagnostics(value) -> dict:
         item = value.get(key)
         if type(item) is int and minimum <= item <= maximum:
             result[key] = item
+    item = value.get('provider_error_code')
+    if type(item) is str and re.fullmatch(r'PROVIDER_(?:HTTP_[1-5][0-9]{2}|CODE_[4-5][0-9]{2})', item):
+        result['provider_error_code'] = item
+    item = value.get('error_param')
+    # Finite vocabulary, not arbitrary dotted identifiers supplied by upstream.
+    fields = ('decision', 'message', 'start', 'end', 'read_sources', 'metadata',
+              'steps', 'constraints', 'requirements', 'language', 'intent')
+    known = {'response_format', 'response_format.type', 'response_format.json_schema',
+             'response_format.json_schema.name', 'response_format.json_schema.strict',
+             'response_format.json_schema.schema', 'model', 'messages', 'max_tokens',
+             'max_completion_tokens', 'temperature', 'tools', 'tool_choice', 'provider',
+             'provider.require_parameters', 'provider.allow_fallbacks', 'stream', 'n'}
+    base = 'response_format.json_schema.schema'
+    known.update(base + '.' + key for key in ('type', 'properties', 'required', 'additionalProperties'))
+    known.update(base + '.properties.' + field for field in fields)
+    if type(item) is str and item in known:
+        result['error_param'] = item
     usage = value.get('usage')
     if type(usage) is dict:
         clean = {key: usage[key] for key in ('prompt_tokens', 'completion_tokens', 'total_tokens')

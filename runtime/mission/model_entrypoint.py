@@ -253,11 +253,66 @@ class ModelEntrypoint:
             _deny('MODEL_INVOCATION_LIMIT')
         if request.input_bound() + extra > request.max_input_tokens:
             _deny('INPUT_LIMIT_EXCEEDED')
-        schema = {'type': 'json_schema', 'json_schema': json.loads(request.response_schema_json)} if (
-            request.response_schema_json is not None) else None
+        schema = ModelEntrypoint._response_format(request)
         if payload.get('response_format') != schema:
             _deny('MODEL_RESPONSE_CONTRACT_MISMATCH')
-        return ModelEntrypoint._receipt(context, request.messages[0].content, body)
+        receipt = ModelEntrypoint._receipt(context, request.messages[0].content, body)
+        if schema is not None and context.role is InvocationRole.INTENT_PLANNER:
+            if routing is None:
+                _deny('MODEL_ROUTE_BINDING_MISMATCH')
+            receipt['schema_sha256'] = _hash(_bytes(schema['json_schema']['schema']))
+            receipt['response_schema_name'] = schema['json_schema']['name']
+        # Pure wire validation. Only the structured planner transport emits
+        # lifecycle events; other providers keep their existing receipt ABI.
+        return receipt
+
+    @staticmethod
+    def _response_format(request):
+        """Admit only the {name, strict, schema} structured-output wrapper.
+
+        A raw schema body, a double wrapper, unknown wrapper fields or
+        broken JSON are denied locally, before any byte is sent.
+        """
+        if request.response_schema_json is None:
+            return None
+        try:
+            wrapper = json.loads(request.response_schema_json)
+        except (ValueError, TypeError, RecursionError):
+            _deny('MODEL_RESPONSE_CONTRACT_MISMATCH')
+        if request.invocation.role is not InvocationRole.INTENT_PLANNER:
+            return {'type': 'json_schema', 'json_schema': wrapper}
+        if (type(wrapper) is not dict or set(wrapper) != {'name', 'strict', 'schema'}
+                or type(wrapper['name']) is not str
+                or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', wrapper['name'])
+                or wrapper['strict'] is not True
+                or type(wrapper['schema']) is not dict
+                or wrapper['schema'].get('type') != 'object'
+                or set(wrapper['schema']) & {'name', 'strict', 'schema'} == {'name', 'strict', 'schema'}):
+            _deny('MODEL_RESPONSE_CONTRACT_MISMATCH')
+        return {'type': 'json_schema', 'json_schema': wrapper}
+
+    @staticmethod
+    def record(request, receipt, *, state, error=None):
+        """Planner lifecycle evidence. POST_INTENT does not prove a send."""
+        from providers.exact import sanitize_diagnostics
+
+        if request.invocation.role is not InvocationRole.INTENT_PLANNER:
+            _deny('MODEL_RESPONSE_CONTRACT_MISMATCH')
+        if state not in ('WIRE_VALIDATED', 'POST_INTENT', 'REJECTED', 'UNKNOWN'):
+            _deny('MODEL_RESPONSE_CONTRACT_MISMATCH')
+        if request.invocation.sink is None:
+            return
+        event = {**receipt, 'state': state, 'usage': None, 'cost_usd': None,
+                 'automatic_retry': False}
+        if error is not None:
+            code = getattr(error, 'code', 'UNKNOWN')
+            event['error_code'] = code if type(code) is str and re.fullmatch(
+                r'[A-Z][A-Z_0-9]{0,80}', code) else 'MOD_OUTCOME_UNKNOWN'
+            metadata = sanitize_diagnostics(getattr(error, 'safe_metadata', None))
+            for key in ('http_status', 'provider_error_code', 'error_param'):
+                if key in metadata:
+                    event[key] = metadata[key]
+        request.invocation.sink(event)
 
     @staticmethod
     def _receipt(context, instruction, body):

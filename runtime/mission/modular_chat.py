@@ -35,7 +35,7 @@ from runtime.mission.modular_intent import (
     capability_question_language, conversation_only, verified_pdf_request, zenodo_download_request,
 )
 from runtime.mission.intent_planner import (
-    GENERAL_PLAN_SCHEMA, admit_general_plan_diagnosed, clarification_reply,
+    GENERAL_PLAN_RESPONSE_FORMAT, admit_general_plan_diagnosed, clarification_reply,
     general_planner_candidate, plan_invalid_reply,
 )
 from runtime.mission.modular_swarm import PATH as MISSION, ModularSwarm
@@ -971,6 +971,41 @@ class ModularChat:
                 raise ExactCallError('MOD_PROTECTED_VALUE')
             transport = None
             invocation_receipts = []
+
+            def retain_planner_invocation(row):
+                # Called after the durable turn claim is created. Keep one
+                # invocation row (and one cost) while retaining lifecycle stages.
+                with self.lock:
+                    updated = list(invocation_receipts)
+                    matches = [i for i, existing in enumerate(updated)
+                               if existing['invocation_id'] == row['invocation_id']]
+                    state = row['state']
+                    if matches:
+                        if len(matches) != 1:
+                            raise ExactCallError('MOD_PLANNER_RECEIPT_STATE')
+                        index = matches[0]
+                        previous = updated[index]
+                        allowed = {'WIRE_VALIDATED': ('POST_INTENT', 'OBSERVED', 'REJECTED', 'UNKNOWN'),
+                                   'POST_INTENT': ('OBSERVED', 'REJECTED', 'UNKNOWN')}
+                        if (state not in allowed.get(previous['state'], ())
+                                or previous['request_sha256'] != row['request_sha256']):
+                            raise ExactCallError('MOD_PLANNER_RECEIPT_STATE')
+                        updated[index] = {**row, 'automatic_retry': False,
+                                          'lifecycle': [*previous['lifecycle'], state]}
+                    else:
+                        if state != 'WIRE_VALIDATED':
+                            raise ExactCallError('MOD_PLANNER_RECEIPT_STATE')
+                        updated.append({**row, 'automatic_retry': False, 'lifecycle': [state]})
+                    # No new claim, no new writer, no change to replay fencing.
+                    write_atomic(claim, {'state': 'CLAIMED', 'model': model,
+                                         'automatic_retry': False, 'invocations': updated})
+                    descriptor = os.open(self.state, os.O_DIRECTORY)
+                    try:
+                        os.fsync(descriptor)
+                    finally:
+                        os.close(descriptor)
+                    invocation_receipts[:] = updated
+
             if planned_search:
                 search_input = {'current': prompt}
                 if preceding_search:
@@ -992,9 +1027,9 @@ class ModularChat:
                                     'metadata and no steps. Never propose effects.'),
                         ChatMessage('user', json.dumps(search_input, ensure_ascii=False)),
                     ), 256, max_input_tokens=16384, max_response_bytes=8192, timeout_seconds=8,
-                        response_schema_json=json.dumps(GENERAL_PLAN_SCHEMA)),
+                        response_schema_json=json.dumps(GENERAL_PLAN_RESPONSE_FORMAT)),
                     InvocationRole.INTENT_PLANNER, inventory=inventory, skill=Skill.WEB.value,
-                    turn_id=body['id'], session=session, sink=invocation_receipts.append,
+                    turn_id=body['id'], session=session, sink=retain_planner_invocation,
                 )
             elif plan_read:
                 messages = (
@@ -1007,7 +1042,7 @@ class ModularChat:
                     ExactRequest('openrouter', model, messages, 128, max_input_tokens=8192, max_response_bytes=8192,
                                  timeout_seconds=8, response_schema_json=json.dumps(INTENT_PLAN_SCHEMA)),
                     InvocationRole.INTENT_PLANNER, inventory=inventory, skill=Skill.WEB.value,
-                    turn_id=body['id'], session=session, sink=invocation_receipts.append,
+                    turn_id=body['id'], session=session, sink=retain_planner_invocation,
                 )
             elif not (nosana or deterministic):
                 transport = ExactRequest('openai-compat' if compatible else 'openrouter',
@@ -1537,7 +1572,7 @@ class ModularChat:
                           'generation_sha256': generation, 'automatic_retry': False}
                 if invocation_receipts:
                     record['invocations'] = invocation_receipts
-                if bound_pdf or coding_quote is not None:
+                if bound_pdf or coding_quote is not None or planned_search or plan_read:
                     record['reason'] = (error.code if isinstance(error, ExactCallError) else
                                         'CORE_ADMISSION_DENIED' if isinstance(error, AdmissionError) else
                                         'MOD_OUTCOME_UNKNOWN')

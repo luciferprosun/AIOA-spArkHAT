@@ -59,6 +59,14 @@ GENERAL_PLAN_SCHEMA = {
     'additionalProperties': False,
 }
 
+# Wire wrapper for OpenRouter/OpenAI structured outputs. The local
+# validator keeps using the raw GENERAL_PLAN_SCHEMA above; only the
+# provider request carries {name, strict, schema} (LIVE37-R1).
+GENERAL_PLAN_RESPONSE_FORMAT = {
+    'name': 'aioa_general_intent_plan', 'strict': True,
+    'schema': GENERAL_PLAN_SCHEMA,
+}
+
 _LEGACY_KEYS = {'decision', 'message', 'start', 'end', 'read_sources', 'metadata'}
 
 # Owner-stated exclusions, derived by Core from the verbatim message. The
@@ -66,9 +74,11 @@ _LEGACY_KEYS = {'decision', 'message', 'start', 'end', 'read_sources', 'metadata
 _CONSTRAINT_PATTERNS = {
     'no_files': re.compile(
         r'\b(?:bez|nie)\b[^.!?]{0,40}\b(?:plik|zapis|file|sav\w*)|\bno files?\b|'
-        r'\bwithout (?:saving|writing|files?)\b', re.I),
+        r'\bwithout (?:saving|writing|files?)\b|'
+        r'\bdo not (?:save|write|create)\b[^.!?]{0,40}\bfiles?\b', re.I),
     'no_github': re.compile(
-        r'\b(?:bez|nie)\b[^.!?]{0,40}\bgithub|\bno github\b|\bwithout github\b', re.I),
+        r'\b(?:bez|nie)\b[^.!?]{0,40}\bgithub|\bno github\b|\bwithout github\b|'
+        r'\bdo not use github\b', re.I),
     'no_download': re.compile(
         r'\b(?:bez|nie)\b[^.!?]{0,40}\b(?:pobier|download)|\bno download\w*\b|'
         r'\bwithout downloading\b', re.I),

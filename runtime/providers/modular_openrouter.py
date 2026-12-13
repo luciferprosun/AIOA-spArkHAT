@@ -101,8 +101,23 @@ class ModularOpenRouter:
         self._bound_output(payload, request, model)
         body = json.dumps(payload, allow_nan=False).encode('utf-8')
         receipt = ModelEntrypoint.wire(request, body)
-        raw = _complete(body, key, request.max_response_bytes, cancel, deadline)
-        result = _decode_chat(raw, request, key)
+        planner = request.invocation.role is InvocationRole.INTENT_PLANNER
+        options = {}
+        if planner:
+            ModelEntrypoint.record(request, receipt, state='WIRE_VALIDATED')
+            options['before_send'] = lambda: ModelEntrypoint.record(request, receipt, state='POST_INTENT')
+        try:
+            raw = _complete(body, key, request.max_response_bytes, cancel, deadline, **options)
+            result = _decode_chat(raw, request, key)
+        except ExactCallError as error:
+            if planner:
+                # 5xx, timeouts and in-band errors can have unknown outcomes.
+                status = error.safe_metadata.get('http_status')
+                rejected = (status in (400, 401, 403, 404, 405, 413, 415, 422, 429)
+                            and error.code == f'PROVIDER_HTTP_{status}')
+                ModelEntrypoint.record(request, receipt, error=error,
+                                       state='REJECTED' if rejected else 'UNKNOWN')
+            raise
         ModelEntrypoint.observe(request, receipt, usage=result.usage, cost=result.cost_usd)
         return result
 
@@ -269,7 +284,8 @@ def _complete(body, key, limit, cancel, deadline, *, host=HOST, path='/api/v1/ch
         with connection.getresponse() as response:
             check()
             if response.status != 200:
-                raise ExactCallError(f'PROVIDER_HTTP_{response.status}')
+                raise ExactCallError(f'PROVIDER_HTTP_{response.status}',
+                                     safe_metadata=_error_metadata(response, check))
             return _read_paid_frame(response, limit, check)
     except TimeoutError:
         raise ExactCallError('TRANSPORT_TIMEOUT') from None
@@ -280,6 +296,35 @@ def _complete(body, key, limit, cancel, deadline, *, host=HOST, path='/api/v1/ch
         watchdog.cancel()
         cancel.detach()
         connection.close()
+
+
+def _error_metadata(response, check):
+    """Bounded diagnostics. Preserve the HTTP status, never upstream free text."""
+    metadata = {'provider': 'openrouter', 'http_status': response.status,
+                'provider_error_code': f'PROVIDER_HTTP_{response.status}'}
+    check()
+    try:
+        # One sentinel byte detects an oversized body. Existing transport
+        # watchdog and socket deadline still apply to this optional read.
+        raw = response.read(8193)
+    except (OSError, http.client.HTTPException, ExactCallError, ValueError):
+        raw = b''
+    try:
+        check()  # STOP/deadline is not swallowed by diagnostic parsing.
+    except ExactCallError as error:
+        raise ExactCallError(error.code, safe_metadata=metadata) from None
+    try:
+        error = _object(raw, 8192).get('error')
+        if type(error) is dict:
+            param = error.get('param')
+            if type(param) is str:
+                metadata['error_param'] = param
+            code = error.get('code')
+            if type(code) is int and 400 <= code <= 599:
+                metadata['provider_error_code'] = f'PROVIDER_CODE_{code}'
+    except (ValueError, TypeError, RecursionError, ArithmeticError, UnicodeError):
+        pass
+    return sanitize_diagnostics(metadata)
 
 
 def _completion(raw, request):
@@ -294,9 +339,14 @@ def _completion_payload(payload, request):
         error = choice.get('error')
     if error is not None:
         code = error.get('code') if type(error) is dict else None
+        param = error.get('param') if type(error) is dict else None
+        metadata = {'provider': 'openrouter', 'http_status': 200}
         if type(code) is int and 400 <= code <= 599:
-            raise ExactCallError(f'PROVIDER_HTTP_{code}')
-        raise ExactCallError('MOD_PROVIDER_ERROR')
+            metadata['provider_error_code'] = f'PROVIDER_CODE_{code}'
+        if type(param) is str:
+            metadata['error_param'] = param
+        # This is an error object within HTTP 200, not a transport HTTP 400.
+        raise ExactCallError('MOD_PROVIDER_ERROR', safe_metadata=metadata)
     if payload.get('model') != request.requested_model:
         raise ExactCallError('MODEL_IDENTITY_MISMATCH')
     message = choice.get('message')
