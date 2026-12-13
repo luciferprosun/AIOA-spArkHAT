@@ -1,4 +1,5 @@
 """One conversational OpenRouter generation for the private MOD LIVE profile."""
+import hashlib
 import http.client
 import json
 import re
@@ -193,7 +194,7 @@ class ModularOpenRouter:
         return {'tools', 'tool_choice'}.issubset(model['supported_parameters'])
 
     def generate_agent(self, request, turns, tools, cancel, deadline, *, final, observe, required=False, guard=None,
-                       serial_tools=False, route_sha256=None):
+                       serial_tools=False, route_sha256=None, budget=None):
         from runtime.mission.model_entrypoint import InvocationPhase, ModelEntrypoint
 
         model = (self.coding_route(request.requested_model, route_sha256) if route_sha256 is not None
@@ -204,6 +205,8 @@ class ModularOpenRouter:
             raise ExactCallError('MOD_AGENT_MODEL_UNAVAILABLE')
         deadline = min(deadline, time.monotonic() + request.timeout_seconds)
         cancel.check(deadline)
+        if budget is not None:
+            budget.proposal_sha256 = None
         phase = InvocationPhase.FINAL if final else InvocationPhase.AFTER_TOOL if turns else InvocationPhase.INITIAL
         choice = ('none' if final else 'required' if required else 'auto') if tools else None
         request = ModelEntrypoint.round(request, tools, choice, phase)
@@ -211,6 +214,10 @@ class ModularOpenRouter:
         payload = self._body(request, model)
         if serial_tools:
             payload['provider']['max_price'] = _routing_ceiling(model['pricing_usd'])
+        prices = None
+        if budget is not None:
+            prices = _agent_prices(model)
+            payload['provider']['max_price'] = _routing_ceiling(prices)
         observations = [turn.to_wire() for turn in turns]
         payload['messages'].extend(observations)
         if tools:
@@ -226,10 +233,28 @@ class ModularOpenRouter:
             raise ExactCallError('MOD_PROTECTED_VALUE')
         receipt = ModelEntrypoint.wire(request, body, observations=observations)
         options = {} if guard is None else {'before_send': guard}
-        raw = _complete(body, key, request.max_response_bytes, cancel, deadline, **options)
+        if budget is not None:
+            output_bound = payload.get('max_completion_tokens', payload.get('max_tokens'))
+            with localcontext(prec=70):
+                ceiling = (Decimal(prices['prompt']) * request.max_input_tokens
+                           + Decimal(prices['completion']) * output_bound + Decimal(prices['request']))
+
+            def before_send():
+                if guard is not None:
+                    guard()
+                budget.reserve_model(ceiling, receipt)
+
+            options['before_send'] = before_send
         try:
+            raw = _complete(body, key, request.max_response_bytes, cancel, deadline, **options)
             reply, finish, payload = _completion(raw, request)
             cost, metadata = _telemetry(payload, key)
+            if budget is not None:
+                budget.settle_model(receipt, 'OBSERVED', cost=cost, usage=metadata.get('usage'))
+                if finish == 'tool_calls' or reply.get('tool_calls') or reply.get('function_call'):
+                    encoded = json.dumps([reply.get('tool_calls'), reply.get('function_call')],
+                                         default=str, sort_keys=True, ensure_ascii=True).encode()
+                    budget.proposal_sha256 = hashlib.sha256(encoded).hexdigest()
             ModelEntrypoint.observe(request, receipt, usage=metadata.get('usage'), cost=cost)
             observe(metadata.get('request_id'), cost, metadata.get('usage'))
             if finish != 'tool_calls':
@@ -256,8 +281,32 @@ class ModularOpenRouter:
             if any(key in value or contains_sensitive_material(value) for value in (tool.call_id, tool.arguments_json)):
                 raise ExactCallError('MOD_PROTECTED_VALUE')
             return None, finish, tool
+        except ExactCallError as error:
+            if budget is not None and budget.model and budget.model[-1]['state'] == 'POST_INTENT':
+                status = error.safe_metadata.get('http_status')
+                rejected = status in (400, 401, 403, 404, 405, 413, 415, 422, 429)
+                budget.settle_model(receipt, 'REJECTED' if rejected else 'UNKNOWN', reason=error.code)
+            raise
         except (ValueError, TypeError, RecursionError, ArithmeticError):
+            if budget is not None and budget.model and budget.model[-1]['state'] == 'POST_INTENT':
+                budget.settle_model(receipt, 'UNKNOWN', reason='INVALID_PROVIDER_RESPONSE')
             raise ExactCallError('INVALID_PROVIDER_RESPONSE') from None
+
+
+def _agent_prices(model):
+    prices = model.get('pricing_usd', {})
+    # Only bounded text and client tools enter this path. Unknown billing
+    # rules, pricing overrides and extra reasoning fees require another route.
+    try:
+        regular = {key: Decimal(prices[key]) for key in ('prompt', 'completion')}
+        regular['request'] = Decimal(prices.get('request', '0'))
+        reasoning = Decimal(prices.get('internal_reasoning', '0'))
+        if model.get('pricing_override_count', 0) != 0 or reasoning != 0 or any(
+                not value.is_finite() or value < 0 for value in regular.values()):
+            raise ValueError
+    except (KeyError, ArithmeticError, TypeError, ValueError):
+        raise ExactCallError('MOD_AGENT_PRICE_UNKNOWN') from None
+    return {key: _format_usd(value) for key, value in regular.items()}
 
 
 def _complete(body, key, limit, cancel, deadline, *, host=HOST, path='/api/v1/chat/completions',

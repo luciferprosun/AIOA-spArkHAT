@@ -226,6 +226,23 @@ class ModelEntrypoint:
         return context
 
     @staticmethod
+    def _check_pairs(rows):
+        if len(rows) % 2:
+            _deny('MODEL_TOOL_MESSAGE_PAIR')
+        ids = set()
+        for assistant, tool in zip(rows[::2], rows[1::2]):
+            calls = assistant.get('tool_calls')
+            if (set(assistant) != {'role', 'content', 'tool_calls'} or assistant['role'] != 'assistant'
+                    or assistant['content'] is not None or type(calls) is not list or len(calls) != 1
+                    or type(calls[0]) is not dict or set(tool) != {'role', 'content', 'tool_call_id'}
+                    or tool['role'] != 'tool' or not isinstance(tool['content'], str)):
+                _deny('MODEL_TOOL_MESSAGE_PAIR')
+            call_id = calls[0].get('id')
+            if type(call_id) is not str or call_id != tool['tool_call_id'] or call_id in ids:
+                _deny('MODEL_TOOL_MESSAGE_PAIR')
+            ids.add(call_id)
+
+    @staticmethod
     def wire(request, body, *, observations=()):
         """Validate bytes immediately before the existing transport takes ownership."""
         context = ModelEntrypoint._check(request)
@@ -236,6 +253,7 @@ class ModelEntrypoint:
                 or payload.get('messages') != expected + observation_rows
                 or any(row.get('role') not in ('assistant', 'tool') for row in observation_rows)):
             _deny()
+        ModelEntrypoint._check_pairs(observation_rows)
         routing = payload.get('provider')
         if routing is not None and (
                 context.provider != 'openrouter' or type(routing) is not dict

@@ -218,7 +218,7 @@ def admit_general_plan(proposal, current, previous=None,
 
 
 def admit_general_plan_diagnosed(proposal, current, previous=None,
-                                 granted_tools=('web_search', 'web_fetch')):
+                                 granted_tools=('web_search', 'web_fetch'), *, diagnostics=None):
     """Validate a model proposal fail-closed; return (GeneralPlan|None, reason|None).
 
     Reason is a stable validator code (PLAN_INVALID_RANGE, _METADATA,
@@ -289,6 +289,8 @@ def admit_general_plan_diagnosed(proposal, current, previous=None,
     if text is None or not 0 <= start < end <= len(text):
         return None, 'PLAN_INVALID_RANGE'
     if not permits_public_planning(text) or conversation_only(text):
+        if diagnostics is not None:
+            diagnostics['subject_reason'] = 'PUBLIC_PLANNING_SCOPE'
         return None, 'PLAN_INVALID_SUBJECT'
     # Tolerate a Unicode span that includes surrounding whitespace: the
     # subject is the stripped verbatim span, still owner-bound.
@@ -298,6 +300,8 @@ def admit_general_plan_diagnosed(proposal, current, previous=None,
             or not any(char.isalnum() for char in subject)
             or _ZENODO_SCOPE.search(_mask_quoted(subject, zenodo=True))
             or _PROTECTED_TAIL.search(linguistic(_mask_quoted(subject, zenodo=True)))):
+        if diagnostics is not None:
+            diagnostics['subject_reason'] = 'UNBOUND_SPAN' if not subject else 'SUBJECT_NOT_ADMISSIBLE'
         return None, 'PLAN_INVALID_SUBJECT'
     if not parsed_steps or parsed_steps[0][0] not in ('zenodo_search', 'web_search'):
         return None, 'PLAN_INVALID_TOOL'

@@ -590,8 +590,8 @@ def _candidates(provider, rows, returned):
     return result
 
 
-def relevant_results(query, rows):
-    """Match distinct query words against observed text. Snippets are not page reads."""
+def relevant_results(query, rows, *, rank_only=False):
+    """Rank candidate text. Native AUTO keeps even zero-overlap multilingual hits."""
     def words(value):
         return set(re.findall(r'[^\W_]+', value.casefold()))
     terms = words(query) - {'the', 'a', 'an', 'of', 'and', 'on', 'in', 'for', 'project',
@@ -601,13 +601,15 @@ def relevant_results(query, rows):
     for row in rows:
         title = words(row['title'])
         found = terms & (title | words(row['snippet']) | words(unquote(row['url'])))
-        if found and len(found) * 3 >= len(terms) * 2:
+        if rank_only or found and len(found) * 3 >= len(terms) * 2:
             ranked.append((len(found), len(title & terms), row))
     return [row for _, _, row in sorted(ranked, key=lambda match: match[:2], reverse=True)]
 
 
-def search_pages(query, cancel, deadline, *, protected):
+def search_pages(query, cancel, deadline, *, protected, rank_only=False, expected_provider=None):
     provider = search_provider()
+    if expected_provider is not None and provider != expected_provider:
+        raise ExactCallError('SEARCH_PROVIDER_CHANGED')
     if provider is None:
         raise ExactCallError('SEARCH_PROVIDER_UNAVAILABLE')
     key = os.environ.get('BRAVE_SEARCH_API_KEY', '')
@@ -651,7 +653,7 @@ def search_pages(query, cancel, deadline, *, protected):
             seen.add(url)
             rows.append({'url': url, 'title': redact_sensitive_text(title)[:180],
                          'snippet': redact_sensitive_text(snippet)[:350]})
-        results = relevant_results(query, rows)[:3]
+        results = relevant_results(query, rows, rank_only=rank_only)[:3]
         return _candidates(provider, results, len(pages))
     except (ValueError, KeyError, TypeError, RecursionError, AttributeError):
         raise ExactCallError('WEB_SEARCH_RESPONSE_INVALID') from None
@@ -670,44 +672,9 @@ def search_zenodo(query, cancel, deadline, *, protected):
             raise ValueError
         results = []
         for record in records:
-            identity = record['id']
-            if type(identity) is not int or not 1 <= identity < 2**63:
-                raise ValueError
-            metadata = record['metadata']
-            title, excerpt = metadata['title'], metadata.get('description', '')
-            if type(title) is not str or type(excerpt) is not str:
-                raise ValueError
-            title, snippet = _visible(title), _visible(excerpt)
-            if not title or any(protected(value, detect_common=False) for value in (title, snippet)):
-                continue
-            url = f'https://{_ZENODO_HOST}/records/{identity}'
-            page_url(url)
-            observed = {'url': url, 'title': redact_sensitive_text(title)[:180],
-                        'snippet': redact_sensitive_text(snippet)[:350]}
-            doi = record.get('doi') or metadata.get('doi')
-            if type(doi) is str and _DOI.fullmatch(doi) and not protected(doi, detect_common=False):
-                observed['doi'] = doi
-            version = metadata.get('version')
-            if (type(version) is str and version == version.strip() and version.isprintable()
-                    and 1 <= len(version.encode('utf-8')) <= 96 and not protected(version)):
-                observed['version'] = version
-            published = metadata.get('publication_date')
-            if type(published) is str and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', published):
-                try:
-                    observed['publication_date'] = date.fromisoformat(published).isoformat()
-                except ValueError:
-                    pass
-            creators = metadata.get('creators')
-            if type(creators) is list:
-                authors = []
-                for creator in creators[:8]:
-                    name = creator.get('name') if type(creator) is dict else None
-                    if (type(name) is str and name == name.strip() and name.isprintable()
-                            and 1 <= len(name.encode('utf-8')) <= 120 and not protected(name)):
-                        authors.append(name)
-                if authors:
-                    observed.update(authors=authors, author_list_partial=len(authors) != len(creators))
-            results.append(observed)
+            observed = _zenodo_metadata(record, protected)
+            if observed is not None:
+                results.append(observed)
         return _candidates(ZENODO, results, len(records))
     except (ValueError, KeyError, TypeError, RecursionError):
         raise ExactCallError('WEB_SEARCH_RESPONSE_INVALID') from None
@@ -716,6 +683,69 @@ def search_zenodo(query, cancel, deadline, *, protected):
 def zenodo_record_id(url):
     match = re.fullmatch(rf'https://zenodo\.org/records/({_ZENODO_ID})', url)
     return int(match[1]) if match else None
+
+
+def _zenodo_metadata(record, protected, *, excerpt_limit=350):
+    identity = record['id']
+    if type(identity) is not int or not 1 <= identity < 2**63:
+        raise ValueError
+    metadata = record['metadata']
+    title, excerpt = metadata['title'], metadata.get('description', '')
+    if type(title) is not str or type(excerpt) is not str:
+        raise ValueError
+    title, snippet = _visible(title), _visible(excerpt)
+    if not title or any(protected(value, detect_common=False) for value in (title, snippet)):
+        return None
+    url = f'https://{_ZENODO_HOST}/records/{identity}'
+    page_url(url)
+    observed = {'url': url, 'title': redact_sensitive_text(title)[:180],
+                'snippet': redact_sensitive_text(snippet)[:excerpt_limit]}
+    doi = record.get('doi') or metadata.get('doi')
+    if type(doi) is str and _DOI.fullmatch(doi) and not protected(doi, detect_common=False):
+        observed['doi'] = doi
+    version = metadata.get('version')
+    if (type(version) is str and version == version.strip() and version.isprintable()
+            and 1 <= len(version.encode('utf-8')) <= 96 and not protected(version)):
+        observed['version'] = version
+    published = metadata.get('publication_date')
+    if type(published) is str and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', published):
+        try:
+            observed['publication_date'] = date.fromisoformat(published).isoformat()
+        except ValueError:
+            pass
+    creators = metadata.get('creators')
+    if type(creators) is list:
+        authors = []
+        for creator in creators[:8]:
+            name = creator.get('name') if type(creator) is dict else None
+            if (type(name) is str and name == name.strip() and name.isprintable()
+                    and 1 <= len(name.encode('utf-8')) <= 120 and not protected(name)):
+                authors.append(name)
+        if authors:
+            observed.update(authors=authors, author_list_partial=len(authors) != len(creators))
+    return observed
+
+
+def read_zenodo_record(url, cancel, deadline, *, protected):
+    """Observe metadata on the exact public record, independent of search snippets."""
+    identity = zenodo_record_id(url)
+    if identity is None or protected(url):
+        raise ExactCallError('ZENODO_RECORD_SCOPE')
+    endpoint = f'https://{_ZENODO_HOST}/api/records/{identity}'
+    final, content_type, body, truncated = _get(endpoint, cancel, deadline, search=True, protected=protected)
+    try:
+        record = json.loads(body)
+        if truncated or final != endpoint or type(record['id']) is not int or record['id'] != identity:
+            raise ValueError
+        data = _zenodo_metadata(record, protected, excerpt_limit=1501)
+        if data is None or data['url'] != url:
+            raise ValueError
+        abstract = data.pop('snippet')
+    except (ValueError, KeyError, TypeError, RecursionError, AttributeError):
+        raise ExactCallError('ZENODO_RECORD_RESPONSE_INVALID') from None
+    return {**data, 'abstract_excerpt': abstract[:1500], 'observed_url': final,
+            'content_type': content_type, 'truncated': len(abstract) > 1500,
+            'document_sha256': hashlib.sha256(body).hexdigest()}
 
 
 def resolve_zenodo_pdf(record_url, filename, cancel, deadline, *, protected):

@@ -21,7 +21,7 @@ class CapabilitySnapshot:
     model_tools: bool | None
 
 
-def runtime_inventory(chat, *, managed=False, model='', model_tools=None, route=''):
+def runtime_inventory(chat, *, managed=False, model='', model_tools=None, route='', auto_tools=None):
     """Project existing process bindings and policy without invoking a port."""
     from runtime.browser_agent.sparkhat_browser.core import OWNER_TOOL_BINDING_UNVERIFIED
     from runtime.browser_agent.sparkhat_browser.download_stream import DownloadWireBudget
@@ -47,16 +47,21 @@ def runtime_inventory(chat, *, managed=False, model='', model_tools=None, route=
         return CapabilitySnapshot(id_, adapter, 1, readiness, None if available else blocker,
                                   tuple(ops), transport, (), 'CORE_ADMISSION', limits, evidence, model, model_tools)
 
+    def auto_ready(name, legacy):
+        return legacy if auto_tools is None else name in auto_tools
+
     return (
-        row('public_https', broker, 'BROWSER_DOCUMENT_BROKER_UNBOUND', ('web_fetch',),
+        row('public_https', auto_ready('web_fetch', broker), 'BROWSER_DOCUMENT_BROKER_UNBOUND', ('web_fetch',),
             'PublicNavigationBroker.read', 'bounded_https', (('seconds', 10),)),
         row('spark_browser_public', broker and chat.connect.browser_broker.spark_enabled,
             SYSTEM_EGRESS_UNVERIFIED, ('web_fetch',) if broker and chat.connect.browser_broker.spark_enabled else (),
             'SparkhatBrowser', 'spark_brokered_dom', (('seconds', 10),)),
-        row('zenodo_search', web, 'MOD_SKILL_HELD', ('web_search',), 'public_web.search_zenodo', 'Zenodo',
+        row('zenodo_search', auto_ready('zenodo_search', web), 'MOD_SKILL_HELD',
+            ('web_search',) if auto_tools is None else ('zenodo_search',), 'public_web.search_zenodo', 'Zenodo',
             (('results', 3), ('query_bytes', 200)), evidence='OBSERVED_RESULT'),
-        row('web_search', web and backend is not None and model_tools is True,
-            'SEARCH_PROVIDER_UNAVAILABLE' if backend is None else 'MOD_TOOL_MODEL_REQUIRED',
+        row('web_search', auto_ready('web_search', web and backend is not None and model_tools is True),
+            'SEARCH_PROVIDER_UNAVAILABLE' if backend is None else
+            'MOD_AGENT_SEARCH_QUOTA' if auto_tools is not None and model_tools else 'MOD_TOOL_MODEL_REQUIRED',
             ('web_search',), 'public_web.search_pages', backend.name if backend else 'unavailable', (('results', 3), ('query_bytes', 200)),
             degraded=web and backend is not None and model_tools is None),
         row('public_download', web, 'MOD_SKILL_HELD', ('web_download',), 'DownloadWireBudget', 'bounded_https',
@@ -99,3 +104,43 @@ def capability_answer(inventory, *, polish=False):
                   else 'General web search is unavailable.',
                   'Protected capabilities: Chromium ' + states['native_chrome'] + ', GitHub write ' +
                   states['github_write'] + '.')))
+
+
+@dataclass(frozen=True, slots=True)
+class PublicReadTool:
+    name: str
+    adapter: str
+    argument: str
+    max_bytes: int
+    description: str
+    scope: str
+    effect: str = 'PUBLIC_READ'
+
+    def definition(self):
+        return {'type': 'function', 'function': {
+            'name': self.name, 'description': self.description,
+            'parameters': {'type': 'object', 'additionalProperties': False,
+                           'properties': {self.argument: {'type': 'string', 'maxLength': self.max_bytes}},
+                           'required': [self.argument]},
+        }}
+
+
+def public_read_tools(*, search, https):
+    """The owner-scoped AUTO registry. Other lanes retain their own grants."""
+    tools = [
+        PublicReadTool('zenodo_search', 'public_web.search_zenodo', 'query', 200,
+                       'Find candidate research records in Zenodo. A hit is not a verified record.',
+                       'https://zenodo.org/api/records'),
+    ]
+    if search is not None:
+        tools.append(PublicReadTool(
+            'web_search', 'public_web.search_pages', 'query', 200,
+            f'Search the public web with {search.name}. Return candidates, without reading them.',
+            'https://' + search.host))
+    if https:
+        tools.append(PublicReadTool(
+            'web_fetch', 'PublicNavigationBroker.read / Zenodo record', 'url', 1024,
+            'Read one exact public HTTPS page or Zenodo record from the user or a current candidate. '
+            'Use the read to verify its identity and relevance.',
+            'owner URLs and validated candidates in this turn'))
+    return {tool.name: tool for tool in tools}

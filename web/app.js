@@ -3907,6 +3907,21 @@ async function mountModularChat() {
         answer.append(credit);
       }
       appendSources(answer, result.sources);
+      if (result.native_auto && result.observed_results?.length) {
+        const candidates = details('Wyniki wyszukiwania bez odczytu / Unread search results');
+        const list = node('ul');
+        const verified = new Set(result.sources || []);
+        const unique = new Set();
+        for (const candidate of result.observed_results) {
+          if (verified.has(candidate.url) || unique.has(candidate.url)) continue;
+          unique.add(candidate.url);
+          list.append(node('li', candidate.title));
+        }
+        if (list.childElementCount) {
+          candidates.append(list);
+          answer.append(candidates);
+        }
+      }
       workspace?.showResult(answer, result);
       commander?.showResult(result);
       if (result.tool_receipts?.some(receipt => receipt.transport === 'LIVE_GITHUB_PUBLIC_GET')) activity.open = true;
@@ -3925,7 +3940,9 @@ async function mountModularChat() {
         report: result.report_receipt});
       status.textContent = [labels[skill], result.state,
         result.provider === 'nosana' ? 'Nosana' : '',
-        result.cost_usd != null ? result.cost_usd + ' USD' : (result.state === 'LIVE' ? 'cost unknown' : ''),
+        result.cost_usd != null ? result.cost_usd + ' USD' :
+          (result.state === 'LIVE' || result.native_auto && result.invocations?.length ? 'cost unknown' : ''),
+        result.history_omitted ? 'Shortened conversation context' : '',
         result.finish_reason === 'length' ? 'Output truncated at the model limit' : '',
         result.page_reads?.some(page => page.truncated) ? 'Source excerpt reached the read limit' : '',
         result.agent_state !== result.state ? result.agent_state : '']
@@ -3935,7 +3952,7 @@ async function mountModularChat() {
       const beforeDispatch = ['MOD_AGENT_MODEL_UNAVAILABLE', 'MOD_MODEL_UNAVAILABLE', 'MOD_COMPAT_ROUTE_UNCONFIGURED', 'MOD_SKILL_HELD',
         'MOD_MISSION_HELD', 'MOD_MISSION_CONTEXT_UNSUPPORTED', 'MOD_GITHUB_SCOPE_DENIED',
         'MOD_COMMANDER_SCOPE_DENIED', 'MOD_HAT_SCOPE_DENIED', 'MOD_BUSY', 'MOD_INVALID_PROMPT', 'WEB_URL_DENIED',
-        'MOD_EXACT_SOURCE_REQUIRED', 'MOD_PDF_SCOPE_DENIED', 'MOD_PDF_DESTINATION_DENIED',
+        'INPUT_LIMIT_EXCEEDED', 'MOD_AGENT_OWNER_DENY', 'MOD_EXACT_SOURCE_REQUIRED', 'MOD_PDF_SCOPE_DENIED', 'MOD_PDF_DESTINATION_DENIED',
         'DOWNLOAD_SCOPE', 'DOWNLOAD_RECEIPT_UNAVAILABLE'].includes(code);
       if (beforeDispatch) {
         restoreRecovery();

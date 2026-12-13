@@ -31,11 +31,11 @@ _SALUTATION = re.compile(r'^(?:hello|hi|hey|cze[sś][cć]|hej|dzie[nń] dobry)(?
 PROMPT_BYTES = 4096
 
 
-def prompt_within_budget(text):
-    if type(text) is not str or len(text) > PROMPT_BYTES or not text.strip():
+def prompt_within_budget(text, maximum=PROMPT_BYTES):
+    if type(text) is not str or len(text) > maximum or not text.strip():
         return False
     try:
-        return len(text.encode('utf-8')) <= PROMPT_BYTES
+        return len(text.encode('utf-8')) <= maximum
     except UnicodeEncodeError:
         return False
 
@@ -515,6 +515,7 @@ class Intent:
     capability_question: bool = False
     exact_read: str | None = None
     plan_read: bool = False
+    native_auto: bool = False
 
 
 def public_urls(text):
