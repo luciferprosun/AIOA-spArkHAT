@@ -16,6 +16,7 @@ from runtime.secret_redaction import contains_sensitive_material
 from .config import read_openrouter_api_key
 from .exact import (ExactCallError, ProviderResult, _SettlementHTTPResponse, _read_paid_frame,
                     exact_request_body, sanitize_diagnostics)
+from .model_capabilities import ModelCapabilities
 from .openrouter_catalog import HOST, coding_routes, discover
 from .paid_openrouter import _format_usd, _object
 from .tool_calling import ToolCall
@@ -228,7 +229,7 @@ class ModularOpenRouter:
 
     @staticmethod
     def supports_agent(model):
-        return {'tools', 'tool_choice'}.issubset(model['supported_parameters'])
+        return ModelCapabilities.from_catalog('openrouter', model).supports_choice('auto')
 
     def generate_agent(self, request, turns, tools, cancel, deadline, *, final, observe, required=False, guard=None,
                        serial_tools=False, route_sha256=None, budget=None, forced_tool=None, native_public_read=False):
@@ -252,6 +253,9 @@ class ModularOpenRouter:
             if budget is None or final:
                 raise ExactCallError('MODEL_TOOL_GRANT_MISMATCH')
             choice = {'type': 'function', 'function': {'name': forced_tool}}
+        if tools and not ModelCapabilities.from_catalog('openrouter', model).supports_choice(
+                'function' if isinstance(choice, dict) else choice):
+            raise ExactCallError('MODEL_TOOL_CHOICE_UNSUPPORTED')
         request = ModelEntrypoint.round(request, tools, choice, phase)
         if native_public_read and (budget is None or serial_tools or route_sha256 is not None
                                    or request.invocation.role is not InvocationRole.PRIMARY_AGENT

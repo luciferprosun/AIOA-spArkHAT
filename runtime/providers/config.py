@@ -436,6 +436,16 @@ class ProviderManager:
         finally:
             self._catalog_lock.release()
 
+    def model_capabilities(self, model_id):
+        """Project the current cached OpenRouter descriptor without network access."""
+        from .model_capabilities import ModelCapabilities
+
+        row = next((row for row in self.openrouter_catalog().get('models', ())
+                    if row['id'] == model_id), None)
+        if row is None:
+            raise ExactCallError('MODEL_CAPABILITIES_UNKNOWN')
+        return ModelCapabilities.from_catalog('openrouter', row)
+
     @contextmanager
     def direct_fixture_catalog(self):
         """Pin the cached revision through the local fixture's POST."""
