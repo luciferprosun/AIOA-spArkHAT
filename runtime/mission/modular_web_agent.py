@@ -565,6 +565,7 @@ class WebAgentTurn:
 
         rounds = MAX_MODEL_ROUNDS if self.native is not None and definitions else limit + 1
         guidance = None
+        repair_tool = None
         evidence_prompted = False
         for index in range(rounds):
             final = index == rounds - 1 or self.native is not None and len(self.execution['attempts']) >= limit
@@ -582,6 +583,9 @@ class WebAgentTurn:
                 active = [row for row in definitions if row['function']['name'] == 'web_search']
             elif self.native is None and self.require_read and not self.download and index == 0 and allowed_urls:
                 active = [row for row in definitions if row['function']['name'] == 'web_fetch']
+            if repair_tool is not None and not final:
+                active = [row for row in active if row['function']['name'] == repair_tool]
+            repair_tool = None
             try:
                 reply, finish, call = provider.generate_agent(
                     current_request, turns, active, cancel, deadline, final=final, observe=self._observe,
@@ -606,8 +610,10 @@ class WebAgentTurn:
                             and self._repairs_used() < MAX_REPAIRS and not cancel.cancelled
                             and self._native_model_ack(index)):
                         rejected['repair'] = True
+                        repair_tool = budget.repair_tool
                         guidance = ('Core rejected the previous multiple-call proposal before dispatch. '
-                                    'In this response propose one client tool call or answer without a tool.')
+                                    'In this response propose one client tool call with one argument, '
+                                    'or answer without a tool. Continue later with the remaining steps.')
                         persist()
                         continue
                 state = ('UNKNOWN' if budget.model_state() in ('UNKNOWN', 'POST_INTENT') else

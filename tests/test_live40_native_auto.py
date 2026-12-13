@@ -392,8 +392,9 @@ def test_http_request_body_limit_is_independent_of_model_limit(hub):
 
 
 def test_multiple_calls_are_replaced_without_any_batch_dispatch(hub):
+    hub.question.modular.live._catalog[MODEL]['supported_parameters'].remove('parallel_tool_calls')
     hub.responses = [
-        [tool('web_search', {'query': 'tree'}), tool('zenodo_search', {'query': 'tree'}, 'two')],
+        [tool('zenodo_search', {'query': 'tree'}), tool('web_search', {'query': 'tree'}, 'two')],
         tool('zenodo_search', {'query': 'forest'}, 'corrected'),
         tool('web_fetch', {'url': RECORD}, 'read'),
         'The verified source is ' + RECORD,
@@ -407,6 +408,8 @@ def test_multiple_calls_are_replaced_without_any_batch_dispatch(hub):
     assert len(hub.searches) == 2 and hub.claim()['agent_usage']['brave'] == 0
     assert 'rejected the previous multiple-call proposal' in hub.posts[1]['messages'][0]['content']
     assert len(hub.posts[1]['messages']) == 2
+    assert [row['function']['name'] for row in hub.posts[1]['tools']] == ['zenodo_search']
+    assert {row['function']['name'] for row in hub.posts[2]['tools']} == {'zenodo_search', 'web_search', 'web_fetch'}
 
 
 def test_conversation_may_quote_an_example_without_making_a_read_claim(hub):
@@ -415,13 +418,14 @@ def test_conversation_may_quote_an_example_without_making_a_read_claim(hub):
     assert code == 200 and reply['state'] == 'NO_EXTERNAL_TASK' and not hub.searches
 
 
-def test_serial_parameter_does_not_depend_on_catalog_listing(hub):
+def test_unadvertised_serial_parameter_is_omitted_from_strict_routing(hub):
     hub.question.modular.live._catalog[MODEL]['supported_parameters'].remove('parallel_tool_calls')
     hub.responses = [tool('zenodo_search', {'query': 'trees'}),
                      tool('web_fetch', {'url': RECORD}, 'record'), 'The read returned ' + RECORD]
     code, response = hub.ask('Find an article about forest restoration.')
     assert code == 200 and response['state'] == 'PAGE_READ_VERIFIED'
-    assert all(body['parallel_tool_calls'] is False for body in hub.posts)
+    assert all('parallel_tool_calls' not in body for body in hub.posts)
+    assert all(body['provider']['require_parameters'] is True for body in hub.posts)
 
 
 def test_same_session_named_entity_is_retained_and_unrelated_reads_are_not_sources(hub):

@@ -207,6 +207,7 @@ class ModularOpenRouter:
         cancel.check(deadline)
         if budget is not None:
             budget.proposal_sha256 = None
+            budget.repair_tool = None
         phase = InvocationPhase.FINAL if final else InvocationPhase.AFTER_TOOL if turns else InvocationPhase.INITIAL
         choice = ('none' if final else 'required' if required else 'auto') if tools else None
         request = ModelEntrypoint.round(request, tools, choice, phase)
@@ -222,9 +223,9 @@ class ModularOpenRouter:
         payload['messages'].extend(observations)
         if tools:
             payload.update(tools=tools, tool_choice=choice)
-            # The native loop requires a serial wire request. The catalog
-            # can omit this API parameter even when the response supports it.
-            if budget is not None or 'parallel_tool_calls' in model['supported_parameters']:
+            # With require_parameters, sending an unadvertised parameter can
+            # eliminate every route. The response check still enforces one call.
+            if 'parallel_tool_calls' in model['supported_parameters']:
                 payload['parallel_tool_calls'] = False
         self._bound_output(payload, request, model, tools, observations)
         body = json.dumps(payload, allow_nan=False, ensure_ascii=False).encode('utf-8')
@@ -264,6 +265,11 @@ class ModularOpenRouter:
                 return _text(reply, finish, request, key), finish, None
             calls = reply.get('tool_calls')
             if budget is not None and type(calls) is list and len(calls) > 1:
+                first = calls[0]
+                if type(first) is dict and first.get('type') == 'function' and type(first.get('function')) is dict:
+                    name = first['function'].get('name')
+                    if type(name) is str and name in request.invocation.grant.names:
+                        budget.repair_tool = name
                 raise ExactCallError('MOD_AGENT_MULTIPLE_TOOL_CALLS')
             if serial_tools:
                 if final:

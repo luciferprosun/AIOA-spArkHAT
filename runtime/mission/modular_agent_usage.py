@@ -37,6 +37,7 @@ class AgentUsage:
         self.loaded = False
         self.state = state
         self.proposal_sha256 = None
+        self.repair_tool = None
 
     def snapshot(self):
         return {'month': self.month, 'model': list(self.model), 'brave': self.brave}
