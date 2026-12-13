@@ -10270,8 +10270,8 @@
     },
     "runtime/webapp.py": {
       "path": "runtime/webapp.py",
-      "git_blob": "fa8ac7cca239be6af03bf0e57619137a0101d581",
-      "sha256": "219e7246d567314543d2ea5d88c91a3222280479e8d277ae38b48f5c1c8ba7da",
+      "git_blob": "b6a2cc7c17ac4ce0ed0b18da397a2f5bb3800c10",
+      "sha256": "db6d30bdf187dcfbccae50d64f9a06aa4f25f27e638aac07948030f76b9b06e5",
       "definitions": [
         {
           "name": "_coding_mission_purpose",
@@ -10323,19 +10323,19 @@
         },
         {
           "name": "_launch_bounded",
-          "line": 1937
+          "line": 1939
         },
         {
           "name": "_launch_question",
-          "line": 1969
+          "line": 1971
         },
         {
           "name": "_serve_protected_question",
-          "line": 2000
+          "line": 2002
         },
         {
           "name": "main",
-          "line": 2033
+          "line": 2035
         },
         {
           "name": "__init__",
@@ -10563,7 +10563,7 @@
         },
         {
           "name": "serve_handoff",
-          "line": 2018
+          "line": 2020
         },
         {
           "name": "invalidate",
@@ -10918,8 +10918,8 @@
         "worker.start",
         "write_json"
       ],
-      "call_site_count": 1153,
-      "call_sites_sha256": "fac1ccad781f382cd737f70689bdcfc0497df29f632252eb7de4052ce1d7f453"
+      "call_site_count": 1155,
+      "call_sites_sha256": "7fa2b99d9f9c9048b567f94e0ea3e73fa532899a0157d47d82232d8ed7389b6a"
     },
     "runtime/mission/patch_capsule.py": {
       "path": "runtime/mission/patch_capsule.py",
@@ -17198,8 +17198,8 @@
     },
     "runtime/meta_hackathon/runtime_adapter.py": {
       "path": "runtime/meta_hackathon/runtime_adapter.py",
-      "git_blob": "1c2d19250788b58a74c57b9031adeaec3329115c",
-      "sha256": "a6776c54cd986819be241e33e2e7040f6776e190d580e35514366e4dfaf0cc77",
+      "git_blob": "5e8c57eff73c94c39ade74002af59ce0636032a0",
+      "sha256": "d4e22a68da23a4c7effe377fc1049c3fc1f55aa7b917274181eae35ba249eed9",
       "definitions": [
         {
           "name": "__getattr__",
@@ -17207,131 +17207,131 @@
         },
         {
           "name": "sealed_source_path",
-          "line": 263
+          "line": 267
         },
         {
           "name": "current_source",
-          "line": 277
+          "line": 281
         },
         {
           "name": "OfflineMetaComposition",
-          "line": 295
+          "line": 299
         },
         {
           "name": "_desktop_operator_uid",
-          "line": 382
+          "line": 386
         },
         {
           "name": "NativeMobileComposition",
-          "line": 412
+          "line": 416
         },
         {
           "name": "__init__",
-          "line": 296
+          "line": 300
         },
         {
           "name": "enable_unified",
-          "line": 337
+          "line": 341
         },
         {
           "name": "close",
-          "line": 373
+          "line": 377
         },
         {
           "name": "__init__",
-          "line": 419
+          "line": 423
         },
         {
           "name": "_initialize",
-          "line": 532
+          "line": 536
         },
         {
           "name": "_record_initial_admission",
-          "line": 660
+          "line": 664
         },
         {
           "name": "readiness",
-          "line": 671
-        },
-        {
-          "name": "operator_principal",
           "line": 675
         },
         {
+          "name": "operator_principal",
+          "line": 679
+        },
+        {
           "name": "_chat_authority",
-          "line": 690
+          "line": 694
         },
         {
           "name": "_chat_credit_authority",
-          "line": 710
+          "line": 714
         },
         {
           "name": "qualify_tls",
-          "line": 732
+          "line": 736
         },
         {
           "name": "_require_qualified_operator",
-          "line": 779
+          "line": 783
         },
         {
           "name": "public_settings",
-          "line": 785
+          "line": 789
         },
         {
           "name": "model_calls",
-          "line": 791
+          "line": 795
         },
         {
           "name": "operator_auth_status",
-          "line": 797
+          "line": 801
         },
         {
           "name": "renew_operator",
-          "line": 812
+          "line": 816
         },
         {
           "name": "_renew_foundation",
-          "line": 885
+          "line": 889
         },
         {
           "name": "operator_request",
-          "line": 961
+          "line": 965
         },
         {
           "name": "_operator_request",
-          "line": 970
+          "line": 974
         },
         {
           "name": "_close_native",
-          "line": 1046
+          "line": 1050
         },
         {
           "name": "close",
-          "line": 1104
+          "line": 1108
         },
         {
           "name": "fixture",
-          "line": 318
+          "line": 322
         },
         {
           "name": "record",
-          "line": 663
+          "line": 667
         },
         {
           "name": "inspect",
-          "line": 1033
+          "line": 1037
         },
         {
           "name": "record",
-          "line": 935
+          "line": 939
         },
         {
           "name": "revoke",
-          "line": 1025
+          "line": 1029
         },
         {
           "name": "record",
-          "line": 859
+          "line": 863
         }
       ],
       "symbolic_callees": [
@@ -17570,7 +17570,7 @@
         "x509.load_der_x509_certificate"
       ],
       "call_site_count": 568,
-      "call_sites_sha256": "f75c75c0d1e107db4a245631dc3e4364bfe93e7fc5a25e0bd5bafe944efcd14c"
+      "call_sites_sha256": "5c7a53d8fae33e0eaa136a394f27a12c8163246163599fbc525037332cfc76a9"
     },
     "runtime/mission/dependency_lock.py": {
       "path": "runtime/mission/dependency_lock.py",
