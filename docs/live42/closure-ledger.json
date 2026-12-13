@@ -1,0 +1,912 @@
+{
+  "version": 1,
+  "obligations": {
+    "HSCE-01": {
+      "description": "Recover the TaskProposal contract",
+      "source": "LIVE40-HSCE.run/QUALIFICATION/CLOSURE/Q1-ASSESSMENT.md",
+      "status": "OPEN",
+      "dependencies": [],
+      "target_mission": "LIVE42-01",
+      "responsible_component": "HSCE",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "HSCE-02": {
+      "description": "Persist structured Task Binding diagnostics",
+      "source": "LIVE40-HSCE.run/QUALIFICATION/CLOSURE/Q1-ASSESSMENT.md",
+      "status": "OPEN",
+      "dependencies": [
+        "HSCE-01"
+      ],
+      "target_mission": "LIVE42-01",
+      "responsible_component": "HSCE",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "HSCE-03": {
+      "description": "Bind multilingual follow-up to the intended task",
+      "source": "LIVE40-HSCE.run/QUALIFICATION/CLOSURE/Q1-ASSESSMENT.md",
+      "status": "OPEN",
+      "dependencies": [
+        "HSCE-01"
+      ],
+      "target_mission": "LIVE42-02",
+      "responsible_component": "HSCE",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "HSCE-04": {
+      "description": "Distinguish GEN-CAP availability and execution",
+      "source": "LIVE40-HSCE.run/QUALIFICATION/CLOSURE/Q1-ASSESSMENT.md",
+      "status": "OPEN",
+      "dependencies": [],
+      "target_mission": "LIVE42-02",
+      "responsible_component": "HSCE",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "HSCE-05": {
+      "description": "Preserve safe diagnostic receipts",
+      "source": "LIVE40-HSCE.run/QUALIFICATION/CLOSURE/Q1-ASSESSMENT.md",
+      "status": "OPEN",
+      "dependencies": [
+        "HSCE-02"
+      ],
+      "target_mission": "LIVE42-01",
+      "responsible_component": "HSCE",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "HSCE-06": {
+      "description": "Qualify real public research dispatch",
+      "source": "LIVE40-HSCE.run/QUALIFICATION/CLOSURE/Q1-ASSESSMENT.md",
+      "status": "HELD",
+      "dependencies": [
+        "HSCE-01",
+        "HSCE-03",
+        "HSCE-04",
+        "HSCE-05"
+      ],
+      "target_mission": "HSCE requalification",
+      "responsible_component": "HSCE",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Fresh exact LIVE authorization and qualification required",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "HSCE-07": {
+      "description": "Qualify owner preview",
+      "source": "LIVE40-HSCE.run/QUALIFICATION/CLOSURE/Q1-ASSESSMENT.md",
+      "status": "HELD",
+      "dependencies": [
+        "HSCE-06"
+      ],
+      "target_mission": "HSCE requalification",
+      "responsible_component": "HSCE",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Fresh exact LIVE authorization and qualification required",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "CODING-FAIL": {
+      "description": "Resolve historical INVALID_PROVIDER_RESPONSE in protected coding regression",
+      "source": "LIVE40-HSCE.run/REGRESSION.log",
+      "status": "OPEN",
+      "dependencies": [],
+      "target_mission": "LIVE42-03",
+      "responsible_component": "CPL",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "D-9": {
+      "description": "Commander additive requests and exact grants",
+      "source": "LIVE33 package/02_CONVERGENCE_AND_DECISIONS.md",
+      "status": "OPEN",
+      "dependencies": [],
+      "target_mission": "LIVE42-04",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "D-10": {
+      "description": "Aion 2.0 tool calling evidence",
+      "source": "LIVE33 package/02_CONVERGENCE_AND_DECISIONS.md",
+      "status": "OPEN",
+      "dependencies": [],
+      "target_mission": "LIVE42-04",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "D-14": {
+      "description": "HSEA and ANB convergence",
+      "source": "LIVE33 package/02_CONVERGENCE_AND_DECISIONS.md",
+      "status": "OPEN",
+      "dependencies": [],
+      "target_mission": "LIVE42-04",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C1": {
+      "description": "Spark Executor",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved milestone mapping and scoped acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C2": {
+      "description": "Unified Tool Registry",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved milestone mapping and scoped acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C3": {
+      "description": "Qualified Egress",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved milestone mapping and scoped acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C4": {
+      "description": "Semantic DOM Snapshot",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved milestone mapping and scoped acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C5": {
+      "description": "Browser tabs",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved milestone mapping and scoped acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C6": {
+      "description": "PDF integration",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved milestone mapping and scoped acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C7": {
+      "description": "GitHub WRITE",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved milestone mapping and scoped acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C8": {
+      "description": "MissionGrant and UI",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved milestone mapping and scoped acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C9": {
+      "description": "Owner Handover",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved milestone mapping and scoped acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C10": {
+      "description": "Backend tools",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved milestone mapping and scoped acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C11": {
+      "description": "Large downloads and Artifact Inbox",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved milestone mapping and scoped acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C12": {
+      "description": "Speech/OCR input",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved milestone mapping and scoped acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "P1": {
+      "description": "Chromium containment",
+      "source": "Stage I owner directive \u00a73 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "P2": {
+      "description": "Chromium qualified operations",
+      "source": "Stage I owner directive \u00a73 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "SPARK-OWNER": {
+      "description": "Spark Owner and INTERACT",
+      "source": "Stage I owner directive \u00a73 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "GITHUB-APP": {
+      "description": "GitHub App test repository access",
+      "source": "Stage I owner directive \u00a73 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "PYTHON": {
+      "description": "Python workspace execution",
+      "source": "Stage I owner directive \u00a73 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "MCP": {
+      "description": "MCP Commander integration",
+      "source": "Stage I owner directive \u00a73 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "REMOTE-OWNER": {
+      "description": "Remote owner authorization",
+      "source": "Stage I owner directive \u00a73 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "ANB-UNIVERSAL": {
+      "description": "ANB Universal Bridge",
+      "source": "Stage I owner directive \u00a73 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "ANB-SEMANTIC": {
+      "description": "ANB Semantic Bridge",
+      "source": "Stage I owner directive \u00a73 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "ANB-LATENT": {
+      "description": "ANB Latent R&D, disabled",
+      "source": "Stage I owner directive \u00a73 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "G5": {
+      "description": "Independent Muse acceptance",
+      "source": "Stage I owner directive \u00a73 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "G6": {
+      "description": "PDF LIVE acceptance",
+      "source": "Stage I owner directive \u00a73 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "G7": {
+      "description": "Exact CI, CodeQL and release",
+      "source": "Stage I owner directive \u00a73 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "PERFORMANCE": {
+      "description": "Two historical local performance holds",
+      "source": "Stage I owner directive \u00a73 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "Stage II mapping pending",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "LIVE42": {
+      "description": "Roadmap milestone LIVE42",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE42",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "LIVE43": {
+      "description": "Roadmap milestone LIVE43",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE43",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "LIVE44": {
+      "description": "Roadmap milestone LIVE44",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE44",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "LIVE45": {
+      "description": "Roadmap milestone LIVE45",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE45",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "LIVE46": {
+      "description": "Roadmap milestone LIVE46",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE46",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "LIVE47": {
+      "description": "Roadmap milestone LIVE47",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE47",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "ANB-RD-01": {
+      "description": "Roadmap milestone ANB-RD-01",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "ANB-RD-01",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "ANB-RD-02": {
+      "description": "Roadmap milestone ANB-RD-02",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "ANB-RD-02",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "ANB-RD-03": {
+      "description": "Roadmap milestone ANB-RD-03",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "ANB-RD-03",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "ANB-RD-04": {
+      "description": "Roadmap milestone ANB-RD-04",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "ANB-RD-04",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "ANB-RD-05": {
+      "description": "Roadmap milestone ANB-RD-05",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "ANB-RD-05",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "ANB-RD-06": {
+      "description": "Roadmap milestone ANB-RD-06",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "ANB-RD-06",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "ANB-RD-07": {
+      "description": "Roadmap milestone ANB-RD-07",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "ANB-RD-07",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "ANB-RD-08": {
+      "description": "Roadmap milestone ANB-RD-08",
+      "source": "Stage I owner directive \u00a73",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "ANB-RD-08",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    }
+  }
+}
