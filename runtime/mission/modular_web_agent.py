@@ -17,7 +17,7 @@ from runtime.mission.modular_agent_policy import (
 )
 from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.mission.modular_hsce import (
-    ANSWER_GUIDANCE, BIND, Relation, TaskProposal, binding_observation, candidate_record, definitions as native_definitions,
+    ANSWER_GUIDANCE, BIND, Relation, TaskProposal, ProposalInvalid, binding_observation, candidate_record, definitions as native_definitions,
     evidence_answer, require,
 )
 from runtime.secret_redaction import contains_sensitive_material
@@ -755,6 +755,7 @@ class WebAgentTurn:
         read_reminder = False
         guidance = None
         next_tool = None
+        schema_repair = None
         for index in range(MAX_MODEL_ROUNDS):
             cancel.check(deadline)
             final = (correction or index == MAX_MODEL_ROUNDS - 1
@@ -792,10 +793,29 @@ class WebAgentTurn:
             if not self._native_model_ack(index):
                 return self._native_status('UNKNOWN', 'MOD_AGENT_MODEL_ACK_UNKNOWN', finish, persist)
             if call is not None:
+                fields = strict_json(call.arguments_json)
+                effect = {k: v for k, v in fields.items() if k != 'task'} if call.name != BIND else {}
+                if schema_repair is not None and (call.name, effect) != schema_repair:
+                    return self._native_status('HELD', 'HSCE_REPAIR_SCOPE_CHANGED', finish, persist)
                 result, terminal = self._native_action(call, dispatched, cancel, deadline, protected, progress,
                                                        budget, persist)
                 if terminal:
+                    diagnostic = result.get('diagnostic')
+                    if (diagnostic and diagnostic['repair_allowed'] and not final and schema_repair is None
+                            and not self.execution['tool_dispatches'] and len(self.execution['attempts']) == 1
+                            and index < MAX_MODEL_ROUNDS - 1):
+                        schema_repair = (call.name, effect)
+                        diagnostic['remaining_repairs'] = 0
+                        self.execution['schema_repair'] = {'state': 'REQUESTED', 'tool': call.name}
+                        persist()
+                        guidance = ('Core rejected the proposal before dispatch. Correct only its task schema '
+                                    'and keep the same tool and operation arguments. '
+                                    + json.dumps(diagnostic, ensure_ascii=False))
+                        continue
+                    if diagnostic:
+                        diagnostic.update(repair_allowed=False, remaining_repairs=0)
                     return self._native_status(terminal, result['reason'], finish, persist)
+                schema_repair = None
                 if (call.name == BIND and self.task.relation in (Relation.CONTINUE_TASK, Relation.REOPEN_TASK)
                         and not result['reads']):
                     self.execution.update(status='NO_VERIFIED_SOURCE', reason='MOD_AGENT_ACTIVE_TASK_NO_SOURCE')
@@ -843,12 +863,21 @@ class WebAgentTurn:
             if call.name == BIND:
                 return binding_observation(self.task), None
         except ExactCallError as error:
+            repairable = isinstance(error, ProposalInvalid)
+            diagnostic = {
+                'stage': 'TASK_BINDING', 'reason_code': error.code,
+                'field_path': error.field_path if repairable else '',
+                'expected_constraint': error.constraint if repairable else 'existing Core admission policy',
+                'repair_hint': 'Correct the indicated schema field.' if repairable else 'Resolve the scope with the owner.',
+                'proposal_digest': budget.proposal_sha256, 'dispatch_started': False,
+                'repair_allowed': repairable, 'remaining_repairs': int(repairable),
+            }
             self.execution['attempts'].append({
                 'state': 'REJECTED_BEFORE_DISPATCH', 'dispatch_state': 'NOT_SENT', 'tool': call.name,
-                'proposal_sha256': budget.proposal_sha256, 'reason': error.code,
+                'proposal_sha256': budget.proposal_sha256, 'reason': error.code, 'diagnostic': diagnostic,
             })
             persist()
-            return {'reason': error.code}, 'HELD'
+            return {'reason': error.code, 'diagnostic': diagnostic}, 'HELD'
         result, terminal = self._native_proposal(
             call, fields, dispatched, cancel, deadline, protected, progress, budget, persist)
         if binding is not None and terminal is None:

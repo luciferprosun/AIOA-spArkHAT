@@ -45,31 +45,32 @@ _PERMISSIONS = ('PUBLIC_READ', 'NONE', 'AMBIGUOUS')
 _OUTCOME_SCHEMA = {
     'type': 'object', 'additionalProperties': False, 'required': ['scope', 'via', 'evidence'],
     'properties': {
-        'scope': {'type': 'string', 'maxLength': 400},
+        'scope': {'type': 'string', 'maxLength': 400, 'x-maxUtf8Bytes': 400},
         'via': {'type': 'string', 'enum': list(_INDEXES)},
         'evidence': {'type': 'string', 'enum': ['SEARCH', 'READ']},
-        'identity': {'type': 'string', 'maxLength': 160,
+        'identity': {'type': 'string', 'maxLength': 160, 'x-maxUtf8Bytes': 160,
                      'description': 'Optional literal name or identifier from scope which the source must verify.'},
         'deliverables': {'type': 'array', 'maxItems': len(_DELIVERABLES),
-                         'items': {'type': 'string', 'enum': list(_DELIVERABLES)}},
+                         'uniqueItems': True, 'items': {'type': 'string', 'enum': list(_DELIVERABLES)}},
     },
 }
 _PLAN_PROPERTIES = {
     'relation': {'type': 'string', 'enum': [r.value for r in Relation]},
     'authority': {'type': 'string', 'enum': list(_PERMISSIONS)},
-    'instruction': {'type': 'string', 'maxLength': 600,
+    'instruction': {'type': 'string', 'maxLength': 600, 'x-maxUtf8Bytes': 600,
                     'description': 'Verbatim affirmative owner clause authorizing public tools. Empty without authorization.'},
-    'target': {'type': 'string', 'maxLength': 32, 'description': 'One task ID from Core, or empty for a new task.'},
+    'target': {'type': 'string', 'maxLength': 32, 'x-maxUtf8Bytes': 32, 'description': 'One task ID from Core, or empty for a new task.'},
     'target_outcome': {'type': 'integer', 'minimum': 1, 'maximum': 3,
                        'description': 'Referenced outcome for continuation or reopening of a multi-outcome task.'},
-    'reference': {'type': 'string', 'maxLength': 400,
+    'reference': {'type': 'string', 'maxLength': 400, 'x-maxUtf8Bytes': 400,
                   'description': 'Verbatim explicit owner reference for a return to an older task, or empty.'},
     'outcomes': {'type': 'array', 'maxItems': 3, 'items': _OUTCOME_SCHEMA},
     'language': {'type': 'string', 'enum': list(_LANGUAGES)},
     'sections': {'type': 'object', 'properties': {key: {'enum': list(_LANGUAGES)} for key in _ROLES[1:]},
                  'additionalProperties': False},
 }
-_REQUIRED_PLAN_FIELDS = _PLAN_PROPERTIES.keys() - {'target_outcome'}
+_OPTIONAL_DEFAULTS = {'target': '', 'reference': '', 'sections': {}}
+_REQUIRED_PLAN_FIELDS = _PLAN_PROPERTIES.keys() - {'target_outcome', *_OPTIONAL_DEFAULTS}
 BIND_SCHEMA = {'type': 'object', 'properties': _PLAN_PROPERTIES,
                'required': sorted(_REQUIRED_PLAN_FIELDS),
                'additionalProperties': False}
@@ -95,6 +96,44 @@ def definitions(tools, unbound):
 def require(condition, reason):
     if not condition:
         raise ExactCallError(reason)
+
+
+class ProposalInvalid(ExactCallError):
+    def __init__(self, path, constraint):
+        super().__init__('HSCE_TASK_PROPOSAL_INVALID')
+        self.field_path = path
+        self.constraint = constraint
+
+
+def validate_proposal(value, schema, path=''):
+    """Validate the same schema subset exposed to the provider."""
+    kind = schema.get('type')
+    types = {'object': dict, 'array': list, 'string': str, 'integer': int}
+    if kind and type(value) is not types[kind]:
+        raise ProposalInvalid(path, 'type ' + kind)
+    if 'enum' in schema and value not in schema['enum']:
+        raise ProposalInvalid(path, 'one of the declared schema values')
+    if kind == 'object':
+        properties = schema['properties']
+        for key in schema.get('required', ()):
+            if key not in value:
+                raise ProposalInvalid(path + '/' + key, 'required field')
+        if value.keys() - properties.keys():
+            raise ProposalInvalid(path, 'only declared properties')
+        for key, child in value.items():
+            validate_proposal(child, properties[key], path + '/' + key)
+    elif kind == 'array':
+        if len(value) > schema['maxItems']:
+            raise ProposalInvalid(path, 'at most ' + str(schema['maxItems']) + ' items')
+        for index, child in enumerate(value):
+            validate_proposal(child, schema['items'], f'{path}/{index}')
+        if schema.get('uniqueItems') and len(set(value)) != len(value):
+            raise ProposalInvalid(path, 'unique items')
+    elif kind == 'string' and (not bounded(value, schema.get('x-maxUtf8Bytes', 8192))
+                                or len(value) > schema.get('maxLength', 8192)):
+        raise ProposalInvalid(path, 'declared character and UTF-8 byte limit')
+    elif kind == 'integer' and not schema['minimum'] <= value <= schema['maximum']:
+        raise ProposalInvalid(path, 'declared integer range')
 
 
 def bounded(value, size):
@@ -144,31 +183,18 @@ class TaskProposal:
 
     @classmethod
     def decode(cls, value):
-        error = 'HSCE_TASK_PROPOSAL_INVALID'
-        require(type(value) is dict and _REQUIRED_PLAN_FIELDS <= value.keys() <= _PLAN_PROPERTIES.keys(), error)
-        require(value['relation'] in tuple(Relation) and value['authority'] in _PERMISSIONS
-                and bounded(value['instruction'], 600) and bounded(value['target'], 32)
-                and bounded(value['reference'], 400) and value['language'] in _LANGUAGES
-                and type(value['sections']) is dict and not (set(value['sections']) - set(_ROLES[1:]))
-                and all(lang in _LANGUAGES for lang in value['sections'].values())
-                and type(value['outcomes']) is list and len(value['outcomes']) <= 3, error)
-        if 'target_outcome' in value:
-            require(type(value['target_outcome']) is int and 1 <= value['target_outcome'] <= 3, error)
+        validate_proposal(value, BIND_SCHEMA)
+        value = {**_OPTIONAL_DEFAULTS, **value}
         outcomes = []
-        for item in value['outcomes']:
-            require(type(item) is dict and {'scope', 'via', 'evidence'} <= item.keys()
-                    and not (item.keys() - _OUTCOME_SCHEMA['properties'].keys())
-                    and bounded(item['scope'], 400) and bool(item['scope'])
-                    and bounded(item.get('identity', ''), 160) and item.get('identity', '') in item['scope']
-                    and item['via'] in _INDEXES and item['evidence'] in ('SEARCH', 'READ')
-                    and (item['via'] != 'web_fetch' or item['evidence'] == 'READ'), error)
-            deliverables = item.get('deliverables', [])
-            require(type(deliverables) is list and len(deliverables) <= len(_DELIVERABLES)
-                    and all(part in _DELIVERABLES for part in deliverables)
-                    and len(deliverables) == len(set(deliverables))
-                    and (not deliverables or item['evidence'] == 'READ'), error)
-            outcomes.append(Outcome(**{**item, 'deliverables': tuple(deliverables)}))
-        require(len(set(outcomes)) == len(outcomes), error)
+        for index, item in enumerate(value['outcomes']):
+            base = f'/outcomes/{index}'
+            if item.get('identity', '') not in item['scope']:
+                raise ProposalInvalid(base + '/identity', 'literal substring of scope')
+            if item['evidence'] != 'READ' and (item['via'] == 'web_fetch' or item.get('deliverables')):
+                raise ProposalInvalid(base + '/evidence', 'READ for direct fetch or requested deliverables')
+            outcomes.append(Outcome(**{**item, 'deliverables': tuple(item.get('deliverables', ())) }))
+        if len(set(outcomes)) != len(outcomes):
+            raise ProposalInvalid('/outcomes', 'distinct outcomes')
         return cls(**{**value, 'relation': Relation(value['relation']), 'outcomes': tuple(outcomes)})
 
 
