@@ -29,7 +29,7 @@ def _hash(value):
     return hashlib.sha256(value).hexdigest()
 
 
-def _wire_object(body):
+def _wire_object(body, code='IDENTITY_HELD'):
     def unique(pairs):
         value = dict(pairs)
         if len(pairs) != len(value):
@@ -42,7 +42,7 @@ def _wire_object(body):
             raise ValueError('invalid provider object')
         return value
     except (ValueError, TypeError, RecursionError):
-        _deny()
+        _deny(code)
 
 
 def _deny(code='IDENTITY_HELD'):
@@ -212,7 +212,7 @@ class ModelEntrypoint:
 
     @staticmethod
     def _check(request):
-        context = request.invocation
+        context = getattr(request, 'invocation', None)
         if (type(context) is not AgentInvocationContext or context.identity_sha256 != IDENTITY.digest
                 or context.provider != request.provider_connection_id or context.model != request.requested_model
                 or context.transport_scope != request.transport_scope
@@ -275,10 +275,7 @@ class ModelEntrypoint:
         """
         if request.response_schema_json is None:
             return None
-        try:
-            wrapper = json.loads(request.response_schema_json)
-        except (ValueError, TypeError, RecursionError):
-            _deny('MODEL_RESPONSE_CONTRACT_MISMATCH')
+        wrapper = _wire_object(request.response_schema_json, 'MODEL_RESPONSE_CONTRACT_MISMATCH')
         if request.invocation.role is not InvocationRole.INTENT_PLANNER:
             return {'type': 'json_schema', 'json_schema': wrapper}
         if (type(wrapper) is not dict or set(wrapper) != {'name', 'strict', 'schema'}
@@ -298,7 +295,7 @@ class ModelEntrypoint:
 
         if request.invocation.role is not InvocationRole.INTENT_PLANNER:
             _deny('MODEL_RESPONSE_CONTRACT_MISMATCH')
-        if state not in ('WIRE_VALIDATED', 'POST_INTENT', 'REJECTED', 'UNKNOWN'):
+        if state not in ('WIRE_VALIDATED', 'POST_INTENT', 'REJECTED', 'UNKNOWN', 'STOPPED'):
             _deny('MODEL_RESPONSE_CONTRACT_MISMATCH')
         if request.invocation.sink is None:
             return

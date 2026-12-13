@@ -53,16 +53,21 @@ def test_pinned_route_is_rechecked_and_only_exact_provider_is_sent(monkeypatch):
     provider._catalog = {MODEL: CATALOG['models'][0]}
     monkeypatch.setattr('providers.modular_openrouter.read_openrouter_api_key', lambda: 'fixture-key')
     route, = provider.observe_coding_routes(MODEL)
-    request = SimpleNamespace(requested_model=MODEL, provider_connection_id='openrouter',
-        transport_scope='LIVE', direct_chat=False, free_openrouter_route=False, response_schema_json=None,
-        timeout_seconds=5, max_response_bytes=8192, max_output_tokens=256, input_bound=lambda: 40)
-    monkeypatch.setattr('providers.modular_openrouter.exact_request_body',
-                        lambda request: '{"messages":[],"max_tokens":256,"temperature":0}')
+    from providers.exact import ExactRequest
+    from providers.messages import ChatMessage
+    from runtime.mission.agent_identity import InvocationRole
+    from runtime.mission.model_entrypoint import ModelEntrypoint
+
+    request = ModelEntrypoint.prepare(
+        ExactRequest('openrouter', MODEL, (ChatMessage('user', 'Review the proposed file.'),),
+                     256, max_input_tokens=16384, timeout_seconds=5, max_response_bytes=8192),
+        InvocationRole.CODING_WORKER)
+    tools = [{'type': 'function', 'function': {'name': 'file_read', 'parameters': {'type': 'object'}}}]
     transport = Mock(side_effect=ExactCallError('PROVIDER_HTTP_404'))
     monkeypatch.setattr('providers.modular_openrouter._complete', transport)
     cancel = SimpleNamespace(check=lambda deadline: None)
     with pytest.raises(ExactCallError, match='PROVIDER_HTTP_404'):
-        provider.generate_agent(request, [], [{'type': 'function'}], cancel, time.monotonic() + 5,
+        provider.generate_agent(request, [], tools, cancel, time.monotonic() + 5,
             final=False, observe=Mock(), serial_tools=True, route_sha256=route['route_sha256'])
     wire = json.loads(transport.call_args.args[0])
     assert wire['provider'] == {'only': ['azure'], 'order': ['azure'], 'allow_fallbacks': False,
@@ -72,7 +77,7 @@ def test_pinned_route_is_rechecked_and_only_exact_provider_is_sent(monkeypatch):
     endpoints(monkeypatch, [changed])
     assert provider.observe_coding_routes(MODEL)[0]['route_sha256'] != route['route_sha256']
     with pytest.raises(ExactCallError, match='CODING_ROUTE_NOT_OBSERVED'):
-        provider.generate_agent(request, [], [{'type': 'function'}], cancel, time.monotonic() + 5,
+        provider.generate_agent(request, [], tools, cancel, time.monotonic() + 5,
             final=False, observe=Mock(), serial_tools=True, route_sha256=route['route_sha256'])
     transport.assert_called_once()
 

@@ -103,9 +103,16 @@ class ModularOpenRouter:
         receipt = ModelEntrypoint.wire(request, body)
         planner = request.invocation.role is InvocationRole.INTENT_PLANNER
         options = {}
+        post_intent = False
+
+        def mark_post():
+            nonlocal post_intent
+            ModelEntrypoint.record(request, receipt, state='POST_INTENT')
+            post_intent = True
+
         if planner:
             ModelEntrypoint.record(request, receipt, state='WIRE_VALIDATED')
-            options['before_send'] = lambda: ModelEntrypoint.record(request, receipt, state='POST_INTENT')
+            options['before_send'] = mark_post
         try:
             raw = _complete(body, key, request.max_response_bytes, cancel, deadline, **options)
             result = _decode_chat(raw, request, key)
@@ -116,7 +123,8 @@ class ModularOpenRouter:
                 rejected = (status in (400, 401, 403, 404, 405, 413, 415, 422, 429)
                             and error.code == f'PROVIDER_HTTP_{status}')
                 ModelEntrypoint.record(request, receipt, error=error,
-                                       state='REJECTED' if rejected else 'UNKNOWN')
+                                       state='REJECTED' if rejected else
+                                       'STOPPED' if cancel.cancelled and not post_intent else 'UNKNOWN')
             raise
         ModelEntrypoint.observe(request, receipt, usage=result.usage, cost=result.cost_usd)
         return result

@@ -2612,6 +2612,8 @@ function mountCommanderWorkspace(inventory, githubWorkspace, runDiagnostic) {
       github_issues: 'Issues',
       github_pull_requests: 'Latest pull request',
       github_ci: 'Latest Actions run',
+      github_codeql: 'CodeQL check',
+      github_directory: 'Directory contents',
     };
     Object.assign(names, githubNames);
   }
@@ -3034,6 +3036,11 @@ async function mountModularChat() {
   const modelControls = node('div');
   modelControls.className = 'modular-model-controls';
   modelControls.append(labeled('Model', models));
+  if (view.search_backends) {
+    const backends = Object.entries(view.search_backends).map(([name, state]) =>
+      name + ' · ' + (state === 'BRAVE_SEARCH_KEY_REQUIRED' ? 'HELD (key required)' : state));
+    modelControls.append(node('span', backends.join(' | ')));
+  }
   if (/^[a-f0-9]{40}$/.test(activeRelease || '')) {
     modelControls.append(node('span', 'Release ' + activeRelease.slice(0, 7)));
   }
@@ -3901,7 +3908,8 @@ async function mountModularChat() {
       }
       showActivity(result.events || [], {model: result.model, state: result.state,
         generation_state: result.generation_state, task_execution_state: result.task_execution_state,
-        execution: result.execution, read_plan: result.read_plan,
+        execution: result.execution, read_plan: result.read_plan, invocations: result.invocations,
+        reason: result.reason, automatic_retry: result.automatic_retry,
         requested_output_tokens: result.requested_output_tokens, finish_reason: result.finish_reason,
         generation_sha256: result.generation_sha256, usage: result.usage, generations: result.generations,
         page_reads: result.page_reads, tool_receipts: result.tool_receipts, artifact: result.artifact_receipt,

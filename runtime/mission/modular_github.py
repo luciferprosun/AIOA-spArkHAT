@@ -27,6 +27,8 @@ OPERATIONS = {
     'github_commits': 'List recent commits on the selected branch.',
     'github_issues': 'Read the first page of repository issues.',
     'github_pull_requests': 'Read the latest repository pull request.',
+    'github_directory': 'List a bounded directory at the selected branch head.',
+    'github_codeql': 'Read the GitHub Advanced Security CodeQL check at the selected head.',
     'github_ci': 'Read the latest GitHub Actions status for the selected branch head.',
 }
 FILE_OPERATIONS = frozenset({'github_source', 'github_diff'})
@@ -184,6 +186,36 @@ class PublicGitHubWorkspace:
                 and type(value.get('tree')) is list and all(type(row) is dict for row in value['tree']))
         return value['tree']
 
+    def _directory(self, tree, protected):
+        for part in self.path.split('/') if self.path else ():
+            matches = [row for row in self._tree(tree) if row.get('path') == part]
+            require(len(matches) == 1 and matches[0].get('mode') == '040000'
+                    and matches[0].get('type') == 'tree', 'MOD_GITHUB_DIRECTORY_REQUIRED')
+            tree = _sha(matches[0].get('sha'))
+        entries = self._tree(tree)
+        safe = [{'name': row['path'], 'kind': row['type'], 'sha': _sha(row.get('sha'))}
+                for row in entries if type(row.get('path')) is str and PATH.fullmatch(row['path'])
+                and '/' not in row['path'] and len(row['path']) <= 160 and not protected(row['path'])
+                and (row.get('mode'), row.get('type')) in
+                (('040000', 'tree'), ('100644', 'blob'), ('100755', 'blob'))]
+        return dict(path=self.path, directory_sha=tree, items=safe[:30], truncated=len(entries) > 30,
+                    omitted=len(entries) - min(30, len(safe)))
+
+    def _codeql(self, head):
+        result = self._get(f'/commits/{head}/check-runs?check_name=CodeQL&filter=latest&per_page=5')
+        rows, total = result.get('check_runs'), result.get('total_count')
+        require(type(total) is int and type(rows) is list and 0 <= total == len(rows) <= 5)
+        items = []
+        for row in rows:
+            number = row.get('id')
+            require(row.get('head_sha') == head and row.get('name') == 'CodeQL'
+                    and type(number) is int and number > 0
+                    and row.get('app', {}).get('slug') == 'github-advanced-security'
+                    and row.get('url') == f'https://api.github.com{self.prefix}/check-runs/{number}')
+            items.append({'check_id': number, 'name': 'CodeQL', 'state': github_ci._state(row),
+                          'url': self.url + '/runs/' + str(number)})
+        return dict(items=items, total_count=total, required_checks_verified=False)
+
     def _file(self, tree):
         parts = self.path.split('/')
         for index, name in enumerate(parts):
@@ -218,6 +250,7 @@ class PublicGitHubWorkspace:
         return result
 
     def read(self, tool, protected):
+        require(tool in OPERATIONS, 'MOD_GITHUB_SCOPE_DENIED')
         repo = self._get()
         require(self.scoped_transport is None or tool in ('github_repository', 'github_source'),
                 'MOD_GITHUB_SCOPE_DENIED')
@@ -240,7 +273,9 @@ class PublicGitHubWorkspace:
         else:
             head, branch_protected = self._head()
             data.update(branch=self.branch, head_sha=head, commit_url=self.url + '/commit/' + head)
-            if tool == 'github_ci':
+            if tool == 'github_codeql':
+                data.update(self._codeql(head))
+            elif tool == 'github_ci':
                 runs = self._get('/actions/runs?head_sha=' + head + '&per_page=1')
                 rows = runs.get('workflow_runs')
                 require(type(rows) is list and type(runs.get('total_count')) is int
@@ -266,7 +301,9 @@ class PublicGitHubWorkspace:
                 commit, = self._collaboration('commit', sha=head)['items']
                 tree = commit['tree_sha']
                 data['tree_sha'] = tree
-                if tool == 'github_repository':
+                if tool == 'github_directory':
+                    data.update(self._directory(tree, protected))
+                elif tool == 'github_repository':
                     data.update(default_branch=repo['default_branch'], protected=branch_protected)
                     if self.visibility == 'public':
                         files = [row['path'] for row in self._tree(tree)

@@ -91,6 +91,11 @@ def write_atomic(path, value):
             handle.flush()
             os.fsync(handle.fileno())
             os.replace(temporary, path)
+            descriptor = os.open(path.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
@@ -220,7 +225,11 @@ class ModularChat:
         if self.web_agent and not managed:
             from runtime.mission.modular_commander import BROWSER, LICENSE, inventory
 
+            from runtime.tools.public_web import search_configured
+
             status['tools'] = ['web_search', 'web_fetch']
+            status['search_backends'] = {'Zenodo': 'AVAILABLE',
+                                         'Brave Search': 'CONFIGURED' if search_configured() else 'BRAVE_SEARCH_KEY_REQUIRED'}
             status['agent_workspace'] = {'documents': True, 'session_memory': True,
                                          'pdf': 'AVAILABLE' if shutil.which('pdftotext') else 'MOD_PDF_PARSER_UNAVAILABLE',
                                          'durable_memory': 'HELD', 'workspace_commit': 'HELD',
@@ -728,6 +737,16 @@ class ModularChat:
                 return 200, {'state': 'NEEDS_SCOPE', 'skill': Skill.WEB, 'reason': 'BROWSER_DOCUMENT_BROKER_UNBOUND'}
             deterministic = bool(zenodo_query or github_auto or download_auto or pdf_followup
                                  or bound_read and not plan_read or capability_auto)
+            if (unified and intent.skill == Skill.WEB and not deterministic and not planned_search
+                    and not bound_read and not public_urls(body['prompt']) and not managed
+                    and not {'workspace', 'commander', 'github'}.intersection(body)):
+                from runtime.tools.public_web import search_configured
+
+                if not search_configured():
+                    return 200, {'state': 'HELD', 'skill': Skill.WEB, 'reason': 'BRAVE_SEARCH_KEY_REQUIRED',
+                                 'model': body['model'], 'task_execution_state': 'HELD', 'automatic_retry': False,
+                                 'generation_state': 'NOT_REQUESTED', 'sources': [],
+                                 'reply': 'Brave Search requires a host key. Podaj adres HTTPS lub skonfiguruj Brave Search.'}
             python_execution = bool(intent and intent.python_execution
                                     or coding_mode and self.openrouter_handoff is not None)
             coding_draft = None
@@ -985,7 +1004,7 @@ class ModularChat:
                             raise ExactCallError('MOD_PLANNER_RECEIPT_STATE')
                         index = matches[0]
                         previous = updated[index]
-                        allowed = {'WIRE_VALIDATED': ('POST_INTENT', 'OBSERVED', 'REJECTED', 'UNKNOWN'),
+                        allowed = {'WIRE_VALIDATED': ('POST_INTENT', 'OBSERVED', 'REJECTED', 'UNKNOWN', 'STOPPED'),
                                    'POST_INTENT': ('OBSERVED', 'REJECTED', 'UNKNOWN')}
                         if (state not in allowed.get(previous['state'], ())
                                 or previous['request_sha256'] != row['request_sha256']):
@@ -999,11 +1018,6 @@ class ModularChat:
                     # No new claim, no new writer, no change to replay fencing.
                     write_atomic(claim, {'state': 'CLAIMED', 'model': model,
                                          'automatic_retry': False, 'invocations': updated})
-                    descriptor = os.open(self.state, os.O_DIRECTORY)
-                    try:
-                        os.fsync(descriptor)
-                    finally:
-                        os.close(descriptor)
                     invocation_receipts[:] = updated
 
             if planned_search:
@@ -1068,7 +1082,8 @@ class ModularChat:
             # Native ownership requires the exact runtime.providers token type.
             cancel = (NativeCancellationToken() if managed else
                       GuardedCancellation(search_guard if planned_search else document_guard) if document_guard and (
-                          bound_read or bound_pdf or compatible or download_scope or deterministic or planned_search)
+                          bound_read or bound_pdf or compatible or download_scope or deterministic or planned_search
+                          or unified and agent_mode and intent.skill == Skill.WEB)
                       else CancellationToken())
             # Owner-wide durable fence. Never read or dispatch a previous claim.
             if self.live is None and sum(1 for _ in self.state.glob('turn-*.json')) >= 128:
@@ -1162,6 +1177,12 @@ class ModularChat:
                     zenodo_query = plan.subject if plan else None
                     zenodo_read = plan.read_sources if plan else False
                     search_metadata = plan.metadata if plan else ()
+                    if plan and 'year' in plan.requirements and 'publication_date' not in search_metadata:
+                        search_metadata = (*search_metadata, 'publication_date')
+                    if zenodo_query and not preceding_search:
+                        from runtime.mission.intent_planner import qualified_subject
+
+                        zenodo_query, agent_turn.topic_terms = qualified_subject(prompt, zenodo_query)
                     read_plan_receipt = {
                         'index': ZENODO_INDEX, 'decision': decision,
                         'generation_sha256': agent_turn.generations[-1]['generation_sha256'],
@@ -1256,7 +1277,9 @@ class ModularChat:
                     cancel.check(deadline)
                     agent_turn._observe(result.request_id, result.cost_usd, result.usage)
                     answer = result.content
-                    if (not result.request_id or result.finish_reason != 'stop' or not answer.strip()
+                    from runtime.mission.modular_intent import promises_action
+
+                    if (promises_action(answer) or not result.request_id or result.finish_reason != 'stop' or not answer.strip()
                             or contains_sensitive_material(answer)
                             or any(value and value in answer for value in protected)
                             or public_urls(answer) - {page['url'] for page in observations}):
@@ -1379,7 +1402,8 @@ class ModularChat:
                     # A provider completion is not an observed external result.
                     outcome = agent_state
                     reply = 'The requested external operation has not been verified. See Activity and receipts.'
-                if deterministic or plan_read or planned_search and intent.skill == Skill.WEB:
+                if (deterministic or plan_read or planned_search and intent.skill == Skill.WEB
+                        or agent_turn and agent_turn.execution and agent_turn.execution.get('adapter') == 'public_web.search_pages'):
                     outcome = agent_state
                 if bound_pdf:
                     receipt = agent_turn.page_reads[0]['receipt']
@@ -1419,7 +1443,7 @@ class ModularChat:
                             record['generation_state'] = ('OBSERVED' if agent_turn.generations else
                                                           'UNOBSERVED' if synthesis.get('state') == 'UNKNOWN' else
                                                           'NOT_REQUESTED')
-                        elif not plan_read:
+                        elif not plan_read and not agent_turn.generations:
                             record['generation_state'] = 'NOT_REQUESTED'
                 if pdf_requested or pdf_followup or unified and agent_turn is not None and agent_turn.page_reads:
                     record['page_reads'] = agent_turn.page_reads
@@ -1572,6 +1596,10 @@ class ModularChat:
                           'generation_sha256': generation, 'automatic_retry': False}
                 if invocation_receipts:
                     record['invocations'] = invocation_receipts
+                if cancel.cancelled:
+                    record['task_execution_state'] = 'STOPPED'
+                elif invocation_receipts and invocation_receipts[-1].get('state') == 'REJECTED':
+                    record['task_execution_state'] = 'REJECTED'
                 if bound_pdf or coding_quote is not None or planned_search or plan_read:
                     record['reason'] = (error.code if isinstance(error, ExactCallError) else
                                         'CORE_ADMISSION_DENIED' if isinstance(error, AdmissionError) else

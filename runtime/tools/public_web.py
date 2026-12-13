@@ -7,6 +7,7 @@ import hashlib
 from html.parser import HTMLParser
 import ipaddress
 import json
+import os
 from queue import Empty, Queue
 import re
 import socket
@@ -20,10 +21,10 @@ from runtime.meta_hackathon.network_admission import _public_ips
 from providers.exact import CancellationToken, ExactCallError, _SettlementHTTPResponse
 from runtime.secret_redaction import contains_sensitive_material, redact_sensitive_text
 
-_SEARCH_HOST = 'en.wikipedia.org'
+_SEARCH_HOST = 'api.search.brave.com'
 _ZENODO_HOST = 'zenodo.org'
 _SEARCH_ENDPOINTS = {
-    _SEARCH_HOST: '/w/rest.php/v1/search/page',
+    _SEARCH_HOST: '/res/v1/web/search',
     _ZENODO_HOST: '/api/records',
 }
 _MAX_BYTES = 512 * 1024
@@ -231,12 +232,19 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
                 if parsed.query or url == query_url and '?' in url:
                     target += '?' + parsed.query
                 check()
-                connection.request('GET', target, headers={
+                headers = {
                     'User-Agent': 'AIOA-spArkHAT/0.2 (https://github.com/luciferprosun/AIOA-spArkHAT)',
                     'Accept-Encoding': 'identity',
                     'Accept': ('*/*' if file_response is not None else
                                'application/json' if search else 'text/html, text/plain'),
-                })
+                }
+                # The subscription token belongs only to the fixed, non-redirecting index.
+                if search and parsed.hostname == _SEARCH_HOST:
+                    if parsed.path != _SEARCH_ENDPOINTS[_SEARCH_HOST] or offline_wire is not None:
+                        raise ExactCallError('WEB_URL_DENIED')
+                    headers['X-Subscription-Token'] = _brave_key()
+                check()
+                connection.request('GET', target, headers=headers)
                 with connection.getresponse() as response:
                     check()
                     if response.status in (301, 302, 303, 307, 308):
@@ -524,30 +532,74 @@ def fetch_page(url, cancel, deadline, *, protected, exact=False):
     return {'url': final_url, 'text': text[:4500], 'truncated': truncated or len(text) > 4500}
 
 
-def search_pages(query, cancel, deadline, *, protected):
-    endpoint = f'https://{_SEARCH_HOST}/w/rest.php/v1/search/page?'
-    _, _, body, truncated = _get(endpoint + urlencode({'q': query, 'limit': 3}), cancel, deadline,
-                                 search=True, protected=protected)
+def _brave_key():
+    value = os.environ.get('BRAVE_SEARCH_API_KEY', '')
+    if not re.fullmatch(r'[A-Za-z0-9._~-]{16,256}', value):
+        raise ExactCallError('BRAVE_SEARCH_KEY_REQUIRED')
+    return value
+
+
+def search_configured():
     try:
-        pages = json.loads(body)['pages']
-        if truncated or type(pages) is not list or len(pages) > 3:
+        _brave_key()
+    except ExactCallError:
+        return False
+    return True
+
+
+def relevant_results(query, rows):
+    """Match distinct query words against observed text. Snippets are not page reads."""
+    def words(value):
+        return set(re.findall(r'[^\W_]+', value.casefold()))
+    terms = words(query) - {'the', 'a', 'an', 'of', 'and', 'on', 'in', 'for', 'project',
+                            'projekt', 'webpage', 'website', 'strona', 'www', 'na', 'o', 'w', 'i'}
+    terms = terms or words(query)
+    ranked = []
+    for row in rows:
+        title = words(row['title'])
+        found = terms & (title | words(row['snippet']) | words(unquote(row['url'])))
+        if found and len(found) * 3 >= len(terms) * 2:
+            ranked.append((len(found), len(title & terms), row))
+    return [row for _, _, row in sorted(ranked, key=lambda match: match[:2], reverse=True)]
+
+
+def search_pages(query, cancel, deadline, *, protected):
+    key = _brave_key()
+    if (type(query) is not str or not query.strip() or not query.isprintable()
+            or len(query.encode()) > 200 or len(query.split()) > 75 or key in unquote(query)
+            or protected(query) or protected(unquote(query))):
+        raise ExactCallError('WEB_PROTECTED_VALUE')
+    endpoint = f'https://{_SEARCH_HOST}{_SEARCH_ENDPOINTS[_SEARCH_HOST]}?'
+    params = {'q': query, 'count': 5, 'result_filter': 'web', 'text_decorations': 'false'}
+    _, _, body, truncated = _get(endpoint + urlencode(params), cancel, deadline, search=True, protected=protected)
+    try:
+        payload = json.loads(body)
+        if truncated or type(payload) is not dict or 'web' not in payload or 'error' in payload:
             raise ValueError
-        results = []
+        pages = [] if payload['web'] is None else payload['web']['results']
+        if type(pages) is not list or len(pages) > 5:
+            raise ValueError
+        rows = []
+        seen = set()
         for page in pages:
-            key = page['key']
-            if not isinstance(key, str) or not key or key in {'.', '..'} or '/' in key:
+            url, title, description = page['url'], page['title'], page.get('description')
+            if type(title) is not str or type(url) is not str or type(description) not in (str, type(None)):
+                raise ValueError
+            try:
+                page_url(url)
+            except ExactCallError:
                 continue
-            url = f'https://{_SEARCH_HOST}/wiki/' + quote(key, safe='')
-            page_url(url)
-            title = page['title']
-            snippet = _visible(page.get('excerpt') or '')
-            if type(title) is not str or any(protected(value, detect_common=False)
-                                             for value in (unquote(url), title, snippet)):
+            title, snippet = _visible(title), _visible(description or '')
+            if (not title or url in seen or any(key in value or protected(value, detect_common=False)
+                                               for value in (unquote(url), title, snippet))):
                 continue
-            results.append({'url': url, 'title': redact_sensitive_text(title)[:180],
-                            'snippet': redact_sensitive_text(snippet)[:350]})
-        return {'index': 'English Wikipedia', 'results': results}
-    except (ValueError, KeyError, TypeError, RecursionError):
+            seen.add(url)
+            rows.append({'url': url, 'title': redact_sensitive_text(title)[:180],
+                         'snippet': redact_sensitive_text(snippet)[:350]})
+        results = relevant_results(query, rows)[:3]
+        return {'index': 'Brave Search', 'results': results, 'returned': len(pages),
+                'status': 'SEARCH_OBSERVED' if results else 'NO_RELEVANT_RESULTS' if pages else 'NO_RESULTS'}
+    except (ValueError, KeyError, TypeError, RecursionError, AttributeError):
         raise ExactCallError('WEB_SEARCH_RESPONSE_INVALID') from None
 
 

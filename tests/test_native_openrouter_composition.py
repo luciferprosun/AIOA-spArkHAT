@@ -112,10 +112,17 @@ def test_managed_serial_tool_response_is_bounded_and_never_redispatched(monkeypa
     provider = ModularOpenRouter()
     provider._catalog[model] = {"supported_parameters": ["tools", "tool_choice", "max_tokens"],
                                 "pricing_usd": {"prompt": "0.0000004", "completion": "0.0000016"}}
-    request = SimpleNamespace(requested_model=model, provider_connection_id="openrouter", transport_scope="LIVE",
-                              direct_chat=False, free_openrouter_route=False, response_schema_json=None,
-                              timeout_seconds=5, max_response_bytes=8192, max_output_tokens=256)
-    monkeypatch.setattr(provider, "_body", lambda *_: {"messages": [], "max_tokens": 256, "provider": {}})
+    from providers.exact import ExactRequest
+    from providers.messages import ChatMessage
+    from runtime.mission.agent_identity import InvocationRole
+    from runtime.mission.model_entrypoint import ModelEntrypoint
+
+    request = ModelEntrypoint.prepare(
+        ExactRequest('openrouter', model, (ChatMessage('user', 'Review the proposed file.'),),
+                     256, max_input_tokens=16384, timeout_seconds=5, max_response_bytes=8192),
+        InvocationRole.CODING_WORKER)
+    tools = [{'type': 'function', 'function': {'name': 'file_read', 'parameters': {'type': 'object'}}}]
+    provider._catalog[model]["price_class"] = "PAID"
     monkeypatch.setattr("providers.modular_openrouter.read_openrouter_api_key", lambda: "offline-placeholder")
     response = {"id": "gen-contract-single", "model": model, "usage": {"cost": "0.001"},
                 "choices": [{"message": {"role": "assistant", **fields}, "finish_reason": "tool_calls"}]}
@@ -123,7 +130,7 @@ def test_managed_serial_tool_response_is_bounded_and_never_redispatched(monkeypa
     monkeypatch.setattr("providers.modular_openrouter._complete", transport)
     observe = Mock()
     with pytest.raises(ExactCallError, match=code):
-        provider.generate_agent(request, [], [{"type": "function"}], CancellationToken(), time.monotonic() + 5,
+        provider.generate_agent(request, [], tools, CancellationToken(), time.monotonic() + 5,
                                 final=final, observe=observe, serial_tools=True)
     transport.assert_called_once()
     outgoing = json.loads(transport.call_args.args[0])

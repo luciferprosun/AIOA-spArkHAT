@@ -482,6 +482,8 @@ GITHUB_READ_KINDS = {
     'github_branches': r'\b(?:branches|ga[lł][eę]zie)\b',
     'github_issues': r'\b(?:issues?|tickets?|zg[lł]oszenia)\b',
     'github_pull_requests': r'\b(?:pull requests?|PR)\b',
+    'github_codeql': r'\bcodeql\b',
+    'github_directory': r'\b(?:directory|folder|katalog)\b',
     'github_ci': r'\b(?:ci|actions|workflows?|pipeline)\b',
 }
 GITHUB_EFFECT = re.compile(
@@ -578,6 +580,7 @@ def repository_targets(prompt):
     paths = {first or second for first, second in REPO_FILE.findall(body)}
     paths = {path for path in paths if not REPO_NAME.fullmatch(path) or '.' in path.split('/')[-1]}
     paths.update(EXPLICIT_REPO_FILE.findall(body))
+    paths.update(re.findall(r'(?i)\b(?:directory|folder|katalog)\s+`?([\w./-]+)`?', body))
     if not paths and BARE_README.search(body):
         paths.add('README.md')
     names = {name.rstrip('.') for name in REPO_URL.findall(prompt)} | {
@@ -601,7 +604,7 @@ def github_connect_read(prompt):
             return False
     prose = REPO_BRANCH.sub('', REPO_FILE.sub('', HTTPS.sub('', prompt)))
     return not re.search(r'\b(?:diff|issues?|tickets?|pull requests?|commits?|branches|actions|workflows?|ci|'
-                         r'history|compare|write|push|publish|merge|delete|edycja|zgłoszenia|porównaj)\b',
+                         r'codeql|directory|folder|katalog|history|compare|write|push|publish|merge|delete|edycja|zgłoszenia|porównaj)\b',
                          prose, re.I)
 
 
@@ -609,7 +612,7 @@ def github_read_operations(prose, paths):
     """Use a closed menu of typed reads for a clear owner request."""
     text = REPO_BRANCH.sub('', REPO_FILE.sub('', prose))
     operations = tuple(name for name, pattern in GITHUB_READ_KINDS.items() if re.search(pattern, text, re.I))
-    if paths and 'github_diff' not in operations:
+    if paths and not {'github_diff', 'github_directory'}.intersection(operations):
         operations = ('github_source', *operations)
     if len(operations) > 2 or GITHUB_EFFECT.search(text):
         return ()
@@ -655,6 +658,8 @@ def classify(prompt, *, files=False, connector=False, github_grant=False, recent
     drafting = DRAFT.match(prose) and (CODE.search(prose) or has_draft and REVISE.search(prose))
     read = _READ_ACTION.match(matching)
     repo = (REPO.search(prose) or REPO_URL.search(action)
+            or GITHUB_READ.match(prose) and REPO_NAME.search(prose) and not urls
+            and any(re.search(pattern, prose, re.I) for pattern in GITHUB_READ_KINDS.values())
             or read and not urls and REPO_NAME.search(prose)
             and (BARE_README.search(prose) or REPO_FILE.search(prose))
             or repository_context and (read or GITHUB_READ.match(prose))

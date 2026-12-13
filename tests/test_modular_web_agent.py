@@ -135,7 +135,7 @@ def test_public_search_with_browser_lab_selected_routes_to_zenodo(tmp_path, monk
         assert not protected(query)
         calls.append(query)
         return {'index': 'Zenodo', 'results': [{'url': 'https://zenodo.org/records/42',
-                                               'title': 'Theory record', 'snippet': 'Observed abstract'}]}
+                                               'title': 'Teorie LSC', 'snippet': 'Observed abstract'}]}
 
     class Provider:
         def catalog(self):

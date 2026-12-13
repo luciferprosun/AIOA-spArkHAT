@@ -75,13 +75,13 @@ _CONSTRAINT_PATTERNS = {
     'no_files': re.compile(
         r'\b(?:bez|nie)\b[^.!?]{0,40}\b(?:plik|zapis|file|sav\w*)|\bno files?\b|'
         r'\bwithout (?:saving|writing|files?)\b|'
-        r'\bdo not (?:save|write|create)\b[^.!?]{0,40}\bfiles?\b', re.I),
+        r'\b(?:do not|don[\x27’]t|never) (?:save|write|create)\b[^.!?]{0,40}\bfiles?\b', re.I),
     'no_github': re.compile(
         r'\b(?:bez|nie)\b[^.!?]{0,40}\bgithub|\bno github\b|\bwithout github\b|'
-        r'\bdo not use github\b', re.I),
+        r'\b(?:do not|don[\x27’]t|never)\b[^.!?]{0,40}\bgithub\b', re.I),
     'no_download': re.compile(
         r'\b(?:bez|nie)\b[^.!?]{0,40}\b(?:pobier|download)|\bno download\w*\b|'
-        r'\bwithout downloading\b', re.I),
+        r'\bwithout downloading\b|\b(?:do not|don[\x27’]t|never) download\b', re.I),
 }
 
 
@@ -121,6 +121,19 @@ _SINGLE_RESULT = re.compile(
 def owner_result_limit(text):
     """'jedna publikacja' / 'one publication' caps reads at one record."""
     return 1 if type(text) is str and _SINGLE_RESULT.search(linguistic(text)) else 3
+
+
+def qualified_subject(text, subject):
+    """Preserve both verbatim terms when the named index separates subject and topic."""
+    match = re.fullmatch(
+        r'(?i)\s*(?:find|search for|znajdź|wyszukaj)\s+([\w -]{1,70}?)\s+(?:on|na|w)\s+zenodo'
+        r'\s+(?:about|regarding|concerning|o|na temat)\s+([\w -]{1,70})[.?!]?\s*', text)
+    if match and permits_public_planning(text):
+        parts = tuple(term.strip() for term in match.groups())
+        combined = ' '.join(parts)
+        if subject in parts and len(combined.encode()) <= 200 and all(parts):
+            return combined, parts
+    return subject, ()
 
 
 def general_planner_candidate(prompt):
