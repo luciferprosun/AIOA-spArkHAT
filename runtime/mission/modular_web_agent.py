@@ -16,6 +16,7 @@ from runtime.mission.modular_agent_policy import (
     MAX_MODEL_ROUNDS, MAX_REPAIRS, MAX_TOOL_ATTEMPTS, TURN_SECONDS, answer_language, source_dois,
 )
 from runtime.memory_patch.contracts.serialization import canonical_sha256
+from runtime.mission.infrastructure_snapshot import InfrastructureSnapshot
 from runtime.mission.modular_hsce import (
     ANSWER_GUIDANCE, BIND, Relation, TaskProposal, ProposalInvalid, binding_observation, candidate_record, definitions as native_definitions,
     evidence_answer, require,
@@ -768,7 +769,13 @@ class WebAgentTurn:
             next_tool = None
             if forced:
                 active = [row for row in active if row['function']['name'] == forced]
-            current = ModelEntrypoint.guide(request, guidance) if guidance else request
+            snapshot = InfrastructureSnapshot.capture(
+                self.native, self.native_tools, budget, deadline=deadline,
+                dispatches=MAX_PUBLIC_READ_DISPATCHES - self.execution['tool_dispatches'],
+                searches=MAX_PUBLIC_SEARCH_DISPATCHES - self.execution['search_dispatches'],
+            )
+            state = json.dumps(snapshot.model_view(time.monotonic()), separators=(',', ':'))
+            current = ModelEntrypoint.guide(request, 'Core infrastructure: ' + state + ('\n' + guidance if guidance else ''))
             guidance = None
             progress('WAITING_FOR_MODEL')
             try:
