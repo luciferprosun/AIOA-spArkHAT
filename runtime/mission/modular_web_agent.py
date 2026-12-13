@@ -9,7 +9,7 @@ from dataclasses import asdict, replace
 from urllib.parse import unquote
 
 from providers.exact import ExactCallError
-from providers.tool_calling import ToolMessage, strict_json
+from providers.tool_calling import ExecutionReceipt, ToolMessage, ToolObservation, strict_json
 from runtime.browser_agent.public_navigation import ChromiumReadback
 from runtime.core_admission import AdmissionError
 from runtime.mission.model_entrypoint import ModelEntrypoint
@@ -736,8 +736,7 @@ class WebAgentTurn:
     @staticmethod
     def _append_observation(turns, call, envelope, result):
         turns.extend((ToolMessage('assistant', None, tool_calls=(call,)),
-                      ToolMessage('tool', json.dumps({envelope: result}, ensure_ascii=False, separators=(',', ':')),
-                                  tool_call_id=call.call_id)))
+                      ToolObservation(envelope, result).message(call)))
 
     def _run_native(self, provider, request, cancel, protected_values, progress, guard, budget, persist):
         require(budget is not None and persist is not None, 'MOD_AGENT_BUDGET_UNAVAILABLE')
@@ -828,7 +827,7 @@ class WebAgentTurn:
                         'proposal_sha256': budget.proposal_sha256, 'state': 'OBSERVED', 'external_effect': False,
                     })
                     persist()
-                    self._append_observation(turns, call, 'untrusted_web_data', result)
+                    self._append_observation(turns, call, 'capability_discovery', result)
                     continue
                 require(call.name == BIND or call.name in visible, 'MOD_AGENT_TOOL_DENIED')
                 result, terminal = self._native_action(call, dispatched, cancel, deadline, protected, progress,
@@ -1105,7 +1104,7 @@ class WebAgentTurn:
             }
             if discovery:
                 attempt['source_binding']['search_tool'], attempt['source_binding']['search_receipt_sha256'] = discovery
-        attempt['receipt_sha256'] = canonical_sha256(attempt)
+        attempt['receipt_sha256'] = ExecutionReceipt.seal(attempt)
         if spec.name == 'web_fetch':
             page = self.page_reads[-1]
             page.update(receipt_sha256=attempt['receipt_sha256'], **attempt['source_binding'],
