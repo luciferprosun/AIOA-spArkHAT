@@ -16,7 +16,7 @@ class Verification(StrEnum):
 @dataclass(frozen=True, slots=True)
 class ModelCapabilities:
     provider: str
-    model: str
+    model: str | None
     endpoint: str | None
     revision: str
     features: frozenset[str]
@@ -44,7 +44,7 @@ class ModelCapabilities:
             'multimodal': bool(set(inputs + outputs) - {'text'}),
         }.items() if supported)
         limit = row.get('context_length')
-        return cls(provider, row['id'], row.get('upstream') or row.get('endpoint_id'),
+        return cls(provider, row.get('id'), row.get('upstream') or row.get('endpoint_id'),
                    canonical_sha256(row), features, limit if type(limit) is int and limit > 0 else None,
                    inputs, outputs, choices)
 
@@ -57,7 +57,7 @@ class ModelCapabilities:
             raise ValueError('invalid capability clock')
         if feature not in self.features:
             return Verification.UNKNOWN
-        if (evidence is not None and type(evidence) is CapabilityEvidence and self.endpoint
+        if (evidence is not None and type(evidence) is CapabilityEvidence and self.model and self.endpoint
                 and evidence.identity == self.identity and feature in evidence.features
                 and evidence.observed_at <= now < evidence.expires_at):
             return evidence.verification
