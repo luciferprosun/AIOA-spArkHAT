@@ -10,6 +10,7 @@ from decimal import Decimal, localcontext
 
 from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.mission.modular_hsce import BIND, READ_TOOLS
+from runtime.mission.warrant import WarrantError
 from runtime.secret_redaction import contains_sensitive_material
 
 from .config import read_openrouter_api_key
@@ -343,6 +344,9 @@ class ModularOpenRouter:
                 rejected = status in (400, 401, 403, 404, 405, 413, 415, 422, 429)
                 budget.settle_model(receipt, 'REJECTED' if rejected else 'UNKNOWN', reason=error.code)
             raise
+        except WarrantError:
+            # Preserve the Guardian denial for the owning turn boundary.
+            raise
         except (ValueError, TypeError, RecursionError, ArithmeticError):
             if budget is not None and budget.model and budget.model[-1]['state'] == 'POST_INTENT':
                 budget.settle_model(receipt, 'UNKNOWN', reason='INVALID_PROVIDER_RESPONSE')
@@ -402,6 +406,8 @@ def _complete(body, key, limit, cancel, deadline, *, host=HOST, path='/api/v1/ch
             return _read_paid_frame(response, limit, check)
     except TimeoutError:
         raise ExactCallError('TRANSPORT_TIMEOUT') from None
+    except WarrantError:
+        raise
     except (OSError, http.client.HTTPException, ValueError):
         code = 'TRANSPORT_TIMEOUT' if time.monotonic() >= deadline else 'TRANSPORT_ERROR'
         raise ExactCallError(code) from None
