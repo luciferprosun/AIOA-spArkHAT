@@ -817,7 +817,7 @@ class WebAgentTurn:
                                    for row in self.execution['attempts'])
                 if not prior_search:
                     value = self.native.validate(
-                        spec, {'query': '"' + topic.title + '"'}, allowed_urls, self.page_reads, protected)
+                        spec, {'query': topic.index_query()}, allowed_urls, self.page_reads, protected)
                 elif not topic.matches(value):
                     raise ExactCallError('MOD_AGENT_QUERY_SCOPE_DENIED')
             effect = canonical_sha256([spec.name, value if spec.argument == 'url' else value.casefold().strip()])
@@ -893,7 +893,7 @@ class WebAgentTurn:
                         excerpt_sha256=hashlib.sha256(result['abstract_excerpt'].encode()).hexdigest())
             page.update({key: result[key] for key in ('doi', 'publication_date', 'version') if key in result})
             topic = self.native.publication_topic
-            if topic is not None and not topic.matches(result['title'] + ' ' + result['abstract_excerpt']):
+            if topic is not None and not topic.matches_record(result, 'abstract_excerpt'):
                 page['relevance'] = 'NAME_NOT_OBSERVED'
                 self.page_reads.append(page)
                 return {**result, 'status': 'NO_RELEVANT_RESULTS', 'relevance': page['relevance']}

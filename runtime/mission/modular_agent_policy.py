@@ -74,8 +74,20 @@ class PublicationTopic:
     name: str
     initials: str
 
+    def index_query(self):
+        title = f'"{self.title}"'
+        qualified = f'{title} OR (title:"{self.initials}" AND creators.name:"{self.name}")'
+        return qualified if len(qualified.encode()) <= 200 else title
+
     def matches(self, evidence):
         return _name_key(self.name) in _name_key(evidence)
+
+    def matches_record(self, record, excerpt_key):
+        if self.matches(record['title'] + ' ' + record[excerpt_key]):
+            return True
+        title_words = set(re.findall(r'[^\W_]+', record['title'].casefold()))
+        return self.initials in title_words and any(
+            _name_key(author) == _name_key(self.name) for author in record.get('authors', ()))
 
 
 def _name_key(value):

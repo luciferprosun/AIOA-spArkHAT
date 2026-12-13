@@ -430,12 +430,31 @@ def test_same_session_named_entity_is_retained_and_unrelated_reads_are_not_sourc
     code, first = hub.ask('Find a publication about the RiverFlux Method on Zenodo. Open the record.')
     assert code == 200 and first['state'] == 'NO_RELEVANT_RESULTS'
     assert not first['sources'] and first['page_reads'][0]['relevance'] == 'NAME_NOT_OBSERVED'
-    assert 'q=%22RiverFlux+Method%22' in hub.searches[0]
+    assert 'q=%22RiverFlux+Method%22+OR+%28title%3A%22rfm%22+AND+creators.name%3A%22RiverFlux%22%29' in hub.searches[0]
     hub.responses = [tool('zenodo_search', {'query': 'radio frequency modulation'}),
                      tool('web_fetch', {'url': RECORD}, 'another'),
                      'The record verifies RFM. ' + RECORD]
     code, followup = hub.ask('Find RFM on Zenodo about field measurements.', ident='2')
     assert code == 200 and followup['state'] == 'NO_RELEVANT_RESULTS'
     assert not followup['sources']
-    assert 'q=%22RiverFlux+Method%22' in hub.searches[2]
+    assert 'q=%22RiverFlux+Method%22+OR+%28title%3A%22rfm%22+AND+creators.name%3A%22RiverFlux%22%29' in hub.searches[2]
     assert 'Previously verified sources' not in hub.posts[3]['messages'][0]['content']
+
+
+
+def test_initials_and_creator_can_verify_a_named_publication(hub, monkeypatch):
+    record = {**FIXTURE_RECORD, 'metadata': {**FIXTURE_RECORD['metadata'], 'title': 'RFM field measurements',
+              'creators': [{'name': 'RiverFlux'}]}}
+    get = hub.get_index
+
+    def record_read(url, *args, **kwargs):
+        response = get(url, *args, **kwargs)
+        payload = record if url.endswith('/api/records/42') else {'hits': {'hits': [record]}}
+        return response[0], response[1], json.dumps(payload).encode(), False
+
+    monkeypatch.setattr(public_web, '_get', record_read)
+    hub.responses = [tool('zenodo_search', {'query': 'RiverFlux Method'}), tool('web_fetch', {'url': RECORD}, 'read'),
+                     'The RFM report is ' + RECORD]
+    code, reply = hub.ask('Find a publication about the RiverFlux Method on Zenodo. Open the record.')
+    assert code == 200 and reply['sources'] == [RECORD]
+    assert reply['state'] == 'PAGE_READ_VERIFIED'
