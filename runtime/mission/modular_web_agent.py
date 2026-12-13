@@ -12,13 +12,18 @@ from providers.tool_calling import ToolMessage, strict_json
 from runtime.browser_agent.public_navigation import ChromiumReadback
 from runtime.core_admission import AdmissionError
 from runtime.mission.model_entrypoint import ModelEntrypoint
-from runtime.mission.modular_agent_policy import MAX_MODEL_ROUNDS, MAX_REPAIRS, MAX_TOOL_ATTEMPTS, TURN_SECONDS
+from runtime.mission.modular_agent_policy import (
+    MAX_MODEL_ROUNDS, MAX_REPAIRS, MAX_TOOL_ATTEMPTS, TURN_SECONDS, answer_language, source_dois,
+)
 from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.secret_redaction import contains_sensitive_material
 from runtime.tools import public_web
 from runtime.mission.modular_intent import public_urls
 
 MAX_TOOL_CALLS = 2
+MAX_PUBLIC_READ_DISPATCHES = 6
+MAX_PUBLIC_SEARCH_DISPATCHES = 3
+_PUBLIC_SEARCH_TOOLS = frozenset(('zenodo_search', 'web_search'))
 ZENODO_READ_LIMIT = 2
 ZENODO_PLAN_SECONDS = 35
 DOWNLOAD_TOOL = 'web_download'
@@ -56,6 +61,8 @@ class WebAgentTurn:
         self.generations = []
         self.sources = []
         self.page_reads = []
+        self.source_excerpts = {}
+        self.candidate_receipts = {}
         self.documents = documents
         self.commander = commander
         self.url_scope = url_scope
@@ -501,11 +508,24 @@ class WebAgentTurn:
                     'denies': sorted(self.native.denies),
                     'tools': {name: spec.scope for name, spec in self.native_tools.items()},
                     'prior_receipts': [page['receipt_sha256'] for page in self.native.prior_sources],
+                    'source_task': self.native.source_task.turn_id if self.native.source_task else None,
                     'publication_topic': asdict(self.native.publication_topic) if self.native.publication_topic else None,
                 }), 'status': 'NOT_STARTED', 'invoked': False, 'attempts': [],
                 'max_tool_attempts': MAX_TOOL_ATTEMPTS, 'max_model_rounds': MAX_MODEL_ROUNDS,
+                'tool_dispatches': 0, 'search_dispatches': 0,
+                'max_tool_dispatches': MAX_PUBLIC_READ_DISPATCHES, 'max_search_dispatches': MAX_PUBLIC_SEARCH_DISPATCHES,
                 'automatic_retry': False,
             }
+            if self.native.reference_issue:
+                self.execution.update(status='NO_VERIFIED_SOURCE', reason=self.native.reference_issue)
+                persist()
+                if self.native.language == 'pl':
+                    reply = ('W tym zadaniu nie mam potwierdzonego odczytu tego źródła ani dowodu na metodę. '
+                             'Wskaż konkretne wcześniejsze źródło, jeśli o nie chodzi.')
+                else:
+                    reply = ('This task has no verified read of that source or evidence of its method. '
+                             'Identify the earlier source if you meant a different task.')
+                return reply, None, 'NO_VERIFIED_SOURCE'
             dispatched = set()
 
         def protected(value, *, detect_common=True):
@@ -568,7 +588,8 @@ class WebAgentTurn:
         next_tool = None
         evidence_prompted = False
         for index in range(rounds):
-            final = index == rounds - 1 or self.native is not None and len(self.execution['attempts']) >= limit
+            final = index == rounds - 1 or self.native is not None and (
+                len(self.execution['attempts']) >= limit or self.execution['tool_dispatches'] >= MAX_PUBLIC_READ_DISPATCHES)
             current_request = ModelEntrypoint.guide(request, guidance) if guidance else request
             guidance = None
             cancel.check(deadline)
@@ -595,7 +616,7 @@ class WebAgentTurn:
                     **({'serial_tools': True} if serial_tools else {}),
                     **({'route_sha256': route_sha256} if route_sha256 is not None else {}),
                     **({'guard': generation_guard} if generation_guard is not None else {}),
-                    **({'budget': budget} if self.native is not None else {}),
+                    **({'budget': budget, 'native_public_read': True} if self.native is not None else {}),
                     **({'forced_tool': forced_tool} if forced_tool is not None else {}),
                 )
             except ExactCallError as error:
@@ -608,17 +629,6 @@ class WebAgentTurn:
                         self.execution['attempts'].append(rejected)
                     else:
                         self.execution['final_rejection'] = rejected
-                    if (not final and forced_tool is None and budget.repair_tool is not None
-                            and error.code == 'MOD_AGENT_MULTIPLE_TOOL_CALLS'
-                            and self._repairs_used() < MAX_REPAIRS and not cancel.cancelled
-                            and self._native_model_ack(index)):
-                        rejected['repair'] = True
-                        next_tool = budget.repair_tool
-                        guidance = ('Core rejected the previous multiple-call proposal before dispatch. '
-                                    'Propose one call to the admitted function. Continue with the remaining '
-                                    'steps after receiving the observation.')
-                        persist()
-                        continue
                 state = ('UNKNOWN' if budget.model_state() in ('UNKNOWN', 'POST_INTENT') else
                          'STOPPED' if cancel.cancelled else 'HELD' if error.code.startswith(
                              ('MOD_AGENT_COST', 'MOD_AGENT_BUDGET', 'MOD_AGENT_PRICE')) else 'MODEL_ERROR')
@@ -823,8 +833,10 @@ class WebAgentTurn:
     def _native_proposal(self, call, call_ids, dispatched, allowed_urls, cancel, deadline, protected,
                          progress, budget, persist):
         spec = self.native_tools.get(call.name)
-        attempt = {'proposal_sha256': budget.proposal_sha256 or canonical_sha256(call.to_wire()),
+        attempt = {'proposal_sha256': budget.selected_call_sha256 or budget.proposal_sha256 or canonical_sha256(call.to_wire()),
                    'tool': spec.name if spec else None, 'state': 'PROPOSED', 'dispatch_state': 'NOT_SENT'}
+        if budget.selected_call_sha256:
+            attempt['batch_sha256'] = budget.proposal_sha256
         self.execution['attempts'].append(attempt)
         try:
             if call.call_id in call_ids or protected(call.call_id):
@@ -832,6 +844,10 @@ class WebAgentTurn:
             call_ids.add(call.call_id)
             if spec is None:
                 raise ExactCallError('MOD_AGENT_TOOL_DENIED')
+            if self.execution['tool_dispatches'] >= MAX_PUBLIC_READ_DISPATCHES:
+                raise ExactCallError('MOD_AGENT_TOOL_LIMIT')
+            if spec.name in _PUBLIC_SEARCH_TOOLS and self.execution['search_dispatches'] >= MAX_PUBLIC_SEARCH_DISPATCHES:
+                raise ExactCallError('MOD_AGENT_SEARCH_LIMIT')
             value = self.native.validate(spec, strict_json(call.arguments_json), allowed_urls, self.page_reads, protected)
             topic = self.native.publication_topic
             if spec.name == 'zenodo_search' and topic is not None:
@@ -862,6 +878,9 @@ class WebAgentTurn:
                 persist()
                 return {'reason': error.code}, 'HELD'
         dispatched.add(effect)
+        self.execution['tool_dispatches'] += 1
+        if spec.name in _PUBLIC_SEARCH_TOOLS:
+            self.execution['search_dispatches'] += 1
         attempt.update(state='DISPATCH_INTENT', dispatch_state='POSSIBLY_SENT', effect_sha256=effect)
         self.execution['invoked'] = True
         persist()
@@ -882,11 +901,25 @@ class WebAgentTurn:
             return {'reason': reason}, state
         attempt.update(state='OBSERVED', dispatch_state='OBSERVED', result_sha256=canonical_sha256(result),
                        readback_status=result['status'])
+        if spec.name == 'web_fetch':
+            attempt['source_binding'] = {
+                'source_turn_id': self.native.turn_id, 'source_goal_sha256': canonical_sha256(self.native.prompt),
+                'source_session_sha256': self.native.session_sha256, 'source_url': result['url'],
+            }
+            discovery = self.candidate_receipts.get(value)
+            if discovery:
+                attempt['source_binding']['search_tool'], attempt['source_binding']['search_receipt_sha256'] = discovery
         attempt['receipt_sha256'] = canonical_sha256(attempt)
         if spec.name == 'web_fetch':
-            self.page_reads[-1]['receipt_sha256'] = attempt['receipt_sha256']
+            page = self.page_reads[-1]
+            page.update(receipt_sha256=attempt['receipt_sha256'], **attempt['source_binding'])
+            if result['status'] == 'PAGE_READ_VERIFIED':
+                excerpt = result.get('abstract_excerpt', result.get('text', ''))
+                self.source_excerpts[page['url']] = excerpt.encode()[:900].decode('utf-8', 'ignore')
         else:
             allowed_urls.update(row['url'] for row in result['results'])
+            self.candidate_receipts.update(
+                (row['url'], (spec.name, attempt['receipt_sha256'])) for row in result['results'])
             self.observed_results = [*(self.observed_results or ()), *result['results']]
             self.execution['search_status'] = result['status']
             if result.get('attribution'):
@@ -913,7 +946,8 @@ class WebAgentTurn:
             page.update(requested_url=value, http_status=200, transport='ZENODO_RECORD_API',
                         abstract_present=bool(result['abstract_excerpt']),
                         excerpt_sha256=hashlib.sha256(result['abstract_excerpt'].encode()).hexdigest())
-            page.update({key: result[key] for key in ('doi', 'publication_date', 'version') if key in result})
+            page.update({key: result[key] for key in ('doi', 'publication_date', 'version', 'authors',
+                                                     'author_list_partial') if key in result})
             topic = self.native.publication_topic
             if topic is not None and not topic.matches_record(result, 'abstract_excerpt'):
                 page['relevance'] = 'NAME_NOT_OBSERVED'
@@ -964,14 +998,18 @@ class WebAgentTurn:
                 'Odczytany rekord nie potwierdził szukanego tematu. / The record did not verify the named subject.',
                 finish, 'NO_RELEVANT_RESULTS',
             )
-        cited_dois = set(re.findall(r'10\.[0-9]{4,9}/[^\s\])>}]+', reply or ''))
-        verified_dois = {page['doi'] for page in [*self.page_reads, *self.native.prior_sources] if 'doi' in page}
+        current_pages = [page for page in self.page_reads if page['url'] in self.sources
+                         and page.get('relevance') != 'NAME_NOT_OBSERVED']
+        cited_dois = source_dois(reply or '')
+        verified_dois = {page['doi'].casefold() for page in [*current_pages, *self.native.prior_sources]
+                         if 'doi' in page and page['url'] in verified}
         blocker = self.native.reply_blocker(reply, has_read=has_read, citeable=verified)
         if finish != 'stop':
             blocker = 'INCOMPLETE_GENERATION'
-        elif (has_read or self.native.require_read) and any(
-                doi.rstrip('.,;') not in verified_dois for doi in cited_dois):
+        elif (has_read or self.native.require_read or self.native.source_task) and cited_dois - verified_dois:
             blocker = 'DOI_NOT_OBSERVED'
+        elif not blocker and self.native.language and (language := answer_language(reply)) and language != self.native.language:
+            blocker = 'ANSWER_LANGUAGE_MISMATCH'
         if blocker:
             self.execution['answer_blocker'] = blocker
             return self._native_status('HELD_OUTPUT', 'MOD_AGENT_ANSWER_UNVERIFIED', finish, persist)
@@ -988,9 +1026,39 @@ class WebAgentTurn:
                 reply += '\n\nBrak zweryfikowanego odczytu. / No verified source read.'
         else:
             state = 'NO_EXTERNAL_TASK'
-        self.execution.update(status=state, reply_sha256=hashlib.sha256(reply.encode()).hexdigest())
+        if current_pages:
+            searched = {row['tool'] for row in self.execution['attempts']
+                        if row.get('tool') in _PUBLIC_SEARCH_TOOLS and row['state'] == 'OBSERVED'}
+            missing = (searched | self.native.requested_indexes) - {page.get('search_tool') for page in current_pages}
+            if missing:
+                self.execution['unread_searches'] = sorted(missing)
+                state = 'PARTIAL_EVIDENCE'
+                reply += ('\n\nCo najmniej jeden wynik wyszukiwania pozostaje bez potwierdzonego odczytu.'
+                          if self.native.language == 'pl' else
+                          '\n\nAt least one search has no verified source read.')
+            if self.native.bibliography:
+                reply += self._verified_metadata(current_pages)
+        self.execution.update(status=state, answer_language=self.native.language,
+                              reply_sha256=hashlib.sha256(reply.encode()).hexdigest())
         persist()
         return reply, finish, state
+
+    def _verified_metadata(self, pages):
+        polish = self.native.language == 'pl'
+        title, authors, year, absent = (('Tytuł', 'Autorzy', 'Rok', 'niepotwierdzone') if polish else
+                                       ('Title', 'Authors', 'Year', 'unverified'))
+        sections = []
+        for page in pages:
+            if page.get('transport') != 'ZENODO_RECORD_API':
+                continue
+            author_names = ', '.join(page.get('authors', ())) or absent
+            if page.get('author_list_partial'):
+                author_names += ' (…)'
+            publication_year = page['publication_date'][:4] if 'publication_date' in page else absent
+            sections.append(f"{title} · {page['title']}\n{authors} · {author_names}\n"
+                            f"{year} · {publication_year}\n"
+                            f"DOI · {page.get('doi', absent)}\n{page['url']}")
+        return '\n\n' + '\n\n'.join(sections) if sections else ''
 
     @staticmethod
     def _dispatch(name, fields, index, allowed_urls, cancel, deadline, protected, *, zenodo=False, exact_fetch=False):

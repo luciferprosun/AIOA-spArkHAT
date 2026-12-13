@@ -8,6 +8,7 @@ import threading
 import time
 from decimal import Decimal, localcontext
 
+from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.secret_redaction import contains_sensitive_material
 
 from .config import read_openrouter_api_key
@@ -16,6 +17,41 @@ from .exact import (ExactCallError, ProviderResult, _SettlementHTTPResponse, _re
 from .openrouter_catalog import HOST, coding_routes, discover
 from .paid_openrouter import _format_usd, _object
 from .tool_calling import ToolCall
+
+_PUBLIC_READ_NAMES = frozenset(('web_search', 'zenodo_search', 'web_fetch'))
+_MAX_PUBLIC_READ_BATCH = 8
+
+
+def _tool_call(row):
+    if type(row) is not dict or row.get('type') != 'function' or type(row.get('function')) is not dict:
+        raise ExactCallError('INVALID_TOOL_CALL')
+    call = ToolCall(row.get('id'), row['function'].get('name'), row['function'].get('arguments'))
+    call.validate()
+    return call
+
+
+def _select_public_read_call(calls, budget):
+    if len(calls) > _MAX_PUBLIC_READ_BATCH:
+        raise ExactCallError('MOD_AGENT_TOOL_BATCH_LIMIT')
+    proposals = [_tool_call(row) for row in calls]
+    ids = {call.call_id for call in proposals}
+    if len(ids) != len(proposals) or ids & budget.proposed_call_ids:
+        raise ExactCallError('INVALID_TOOL_CALL')
+    budget.proposed_call_ids.update(ids)
+    if len(proposals) > 1:
+        budget.selected_call_sha256 = canonical_sha256(proposals[0].to_wire())
+        budget.model[-1]['tool_call_projection'] = {
+            'batch_sha256': budget.proposal_sha256,
+            'selected_call_sha256': budget.selected_call_sha256,
+            'discarded_count': len(proposals) - 1,
+            'discarded': [
+                {'proposal_sha256': canonical_sha256(call.to_wire()), 'dispatch_state': 'NOT_SENT'}
+                for call in proposals[1:]
+            ],
+            'reason': 'MOD_AGENT_PUBLIC_READ_SERIAL_PROJECTION',
+        }
+        budget.persist()
+    return proposals[0]
 
 
 def _routing_ceiling(prices):
@@ -194,7 +230,8 @@ class ModularOpenRouter:
         return {'tools', 'tool_choice'}.issubset(model['supported_parameters'])
 
     def generate_agent(self, request, turns, tools, cancel, deadline, *, final, observe, required=False, guard=None,
-                       serial_tools=False, route_sha256=None, budget=None, forced_tool=None):
+                       serial_tools=False, route_sha256=None, budget=None, forced_tool=None, native_public_read=False):
+        from runtime.mission.agent_identity import InvocationRole
         from runtime.mission.model_entrypoint import InvocationPhase, ModelEntrypoint
 
         model = (self.coding_route(request.requested_model, route_sha256) if route_sha256 is not None
@@ -207,7 +244,7 @@ class ModularOpenRouter:
         cancel.check(deadline)
         if budget is not None:
             budget.proposal_sha256 = None
-            budget.repair_tool = None
+            budget.selected_call_sha256 = None
         phase = InvocationPhase.FINAL if final else InvocationPhase.AFTER_TOOL if turns else InvocationPhase.INITIAL
         choice = ('none' if final else 'required' if required else 'auto') if tools else None
         if forced_tool is not None:
@@ -215,6 +252,10 @@ class ModularOpenRouter:
                 raise ExactCallError('MODEL_TOOL_GRANT_MISMATCH')
             choice = {'type': 'function', 'function': {'name': forced_tool}}
         request = ModelEntrypoint.round(request, tools, choice, phase)
+        if native_public_read and (budget is None or serial_tools or route_sha256 is not None
+                                   or request.invocation.role is not InvocationRole.PRIMARY_AGENT
+                                   or set(request.invocation.grant.names) - _PUBLIC_READ_NAMES):
+            raise ExactCallError('MODEL_TOOL_GRANT_MISMATCH')
         key = read_openrouter_api_key()
         payload = self._body(request, model)
         if serial_tools:
@@ -270,13 +311,6 @@ class ModularOpenRouter:
                     raise ExactCallError('MOD_AGENT_FORCED_TOOL_NOT_RETURNED')
                 return _text(reply, finish, request, key), finish, None
             calls = reply.get('tool_calls')
-            if budget is not None and type(calls) is list and len(calls) > 1:
-                first = calls[0]
-                if type(first) is dict and first.get('type') == 'function' and type(first.get('function')) is dict:
-                    name = first['function'].get('name')
-                    if type(name) is str and name in request.invocation.grant.names:
-                        budget.repair_tool = name
-                raise ExactCallError('MOD_AGENT_MULTIPLE_TOOL_CALLS')
             if serial_tools:
                 if final:
                     raise ExactCallError('CODING_TOOL_CALL_AFTER_LIMIT')
@@ -286,13 +320,13 @@ class ModularOpenRouter:
                     raise ExactCallError('CODING_TOOL_CALL_LIST_REQUIRED')
                 if len(calls) > 1:
                     raise ExactCallError('CODING_MULTIPLE_TOOL_CALLS')
-            if final or reply.get('function_call') or type(calls) is not list or len(calls) != 1:
+            if (final or reply.get('function_call') or native_public_read and reply.get('function_call') is not None
+                    or type(calls) is not list or not calls):
                 raise ExactCallError('MOD_AGENT_TOOL_CALL_UNSUPPORTED')
-            call = calls[0]
-            if type(call) is not dict or call.get('type') != 'function' or type(call.get('function')) is not dict:
-                raise ExactCallError('INVALID_TOOL_CALL')
-            tool = ToolCall(call.get('id'), call['function'].get('name'), call['function'].get('arguments'))
-            tool.validate()
+            if len(calls) > 1 and (not native_public_read or forced_tool is not None or not tools):
+                raise ExactCallError('MOD_AGENT_MULTIPLE_TOOL_CALLS' if budget is not None else
+                                     'MOD_AGENT_TOOL_CALL_UNSUPPORTED')
+            tool = (_select_public_read_call(calls, budget) if native_public_read else _tool_call(calls[0]))
             if tool.name not in request.invocation.grant.names:
                 raise ExactCallError('MOD_AGENT_TOOL_DENIED')
             if any(key in value or contains_sensitive_material(value) for value in (tool.call_id, tool.arguments_json)):

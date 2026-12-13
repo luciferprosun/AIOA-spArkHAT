@@ -1,12 +1,15 @@
 """Owner constraints and observation scope for native read-only AUTO."""
 from dataclasses import dataclass
+import json
 import re
 from urllib.parse import unquote
 
 from providers.exact import ExactCallError
 from runtime.mission.intent_planner import owner_result_limit, owner_topics
 from runtime.mission.modular_capabilities import public_read_tools
-from runtime.mission.modular_intent import _mask_quoted, linguistic, promises_action, public_urls, searches_zenodo
+from runtime.mission.modular_intent import (
+    HTTPS, _mask_quoted, linguistic, promises_action, public_urls, requests_search, searches_zenodo,
+)
 from runtime.tools import public_web
 
 
@@ -43,6 +46,74 @@ _PROTECTED_CLAIM = re.compile(
     r"|\b(?:pobralem|pobralam|zapisalem|zapisalam|utworzylem|utworzylam|opublikowalem|zapisano|pobrano)\b", re.I)
 _PRIVATE_QUERY = re.compile(r'(?:\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|\bfile:|(?:^|\s)(?:~/|/(?:home|tmp|run|media|mnt|var|etc|root)/))', re.I)
 _GITHUB_SUFFIXES = ('github.com', 'githubusercontent.com', 'github.io', 'githubassets.com')
+_REFERENCE = re.compile(r'\b(?:previous|earlier|above|last|poprzedni\w*|wczesniejsz\w*|ostatni\w*)\b')
+_EVIDENCE = re.compile(r'\b(?:sources?|records?|study|papers?|publi[ck]\w*|abstract|abstrakt\w*|'
+                       r'rekord\w*|zrodl\w*|method\w*|metod\w*|measur\w*|mierz\w*|doi)\b')
+_PUBLICATION = re.compile(r'\b(?:publications?|papers?|study|abstract|abstrakt\w*|publikac\w*|doi)\b')
+_DOI = re.compile(r'\b10\.[0-9]{4,9}/[^\s\])>}]+', re.I)
+_LANGUAGE = {
+    'pl': re.compile(r'\b(?:czesc|dzien|dobry|znajdz|wyszukaj|podaj|otworz|powiedz|jak|czym|jest|oraz|'
+                     r'ktory|ktora|zostal\w*|opisuje|przeczytal\w*|sprawdzon\w*|na podstawie|nie ma)\b'),
+    'en': re.compile(r'\b(?:hello|find|search|open|give|explain|what|how|which|about|from|'
+                     r'and|the|was|were|with|this|that|does|describes|measures)\b'),
+}
+_PL_OUTPUT = re.compile(r'\b(?:answer|respond|write|odpowiedz|napisz)\s+(?:mainly |glownie |tylko |only )?'
+                        r'(?:in polish|po polsku)\b')
+_EN_OUTPUT = re.compile(r'\b(?:answer|respond|write|odpowiedz|napisz)\s+(?:mainly |glownie |tylko |only )?'
+                        r'(?:in english|po angielsku)\b')
+_BIBLIOGRAPHIC = re.compile(r'\b(?:doi|authors?|autor\w*|title|tytul\w*|year|rok)\b')
+_NAMED_INDEX = re.compile(r'\b(?:on|in|via|through|na|przez|w)\s+(?:the\s+)?(zenodo|brave)\b')
+
+
+def answer_language(text):
+    prose = linguistic(_mask_quoted(HTTPS.sub(' ', text)))
+    scores = {lang: len(pattern.findall(prose)) for lang, pattern in _LANGUAGE.items()}
+    if scores['pl'] >= 1 and scores['pl'] > scores['en']:
+        return 'pl'
+    if scores['en'] >= 1 and scores['en'] > scores['pl']:
+        return 'en'
+    return None
+
+
+def source_dois(text):
+    return {match.rstrip('.,;').casefold() for match in _DOI.findall(text)}
+
+
+@dataclass(frozen=True, slots=True)
+class PublicReadTask:
+    turn_id: str
+    goal_sha256: str
+    pages: tuple = ()
+    complete: bool = False
+
+
+def referenced_task(prompt, tasks, *, require_read):
+    """Resolve a bounded same-session task or an explicit source in that task history."""
+    prose = linguistic(_mask_quoted(HTTPS.sub(' ', prompt)))
+    context_reference = bool(_REFERENCE.search(prose) or _EVIDENCE.search(prose))
+    if requests_search(prompt) or require_read and not _REFERENCE.search(prose):
+        return None, (), None
+    urls, dois = public_urls(prompt), source_dois(prompt)
+    turn_ids = set(re.findall(r'\b(?:turn|tura|tury)\s+([a-f0-9]{32})\b', prose))
+    if urls or dois or turn_ids:
+        for task in reversed(tasks):
+            pages = task.pages if task.turn_id in turn_ids else tuple(
+                page for page in task.pages if page['url'] in urls or page.get('doi', '').casefold() in dois)
+            if (pages and urls <= {page['url'] for page in pages}
+                    and dois <= {page.get('doi', '').casefold() for page in pages}
+                    and turn_ids <= {task.turn_id}):
+                return task, pages, None
+        if context_reference:
+            return None, (), 'MOD_AGENT_SOURCE_REFERENCE_UNRESOLVED'
+    if tasks and context_reference:
+        task = tasks[-1]
+        pages = task.pages if task.complete else ()
+        if _PUBLICATION.search(prose):
+            pages = tuple(page for page in pages if page.get('transport') == 'ZENODO_RECORD_API')
+            if len(pages) > 1:
+                return task, (), 'MOD_AGENT_SOURCE_REFERENCE_UNRESOLVED'
+        return task, pages, None if pages else 'MOD_AGENT_ACTIVE_TASK_NO_SOURCE'
+    return None, (), None
 
 
 def github_url(url):
@@ -132,9 +203,30 @@ class PublicReadScope:
     session_expires: float
     document: object
     publication_topic: PublicationTopic | None = None
+    source_task: PublicReadTask | None = None
+    reference_issue: str | None = None
+    session_sha256: str = ''
 
     def registry(self):
-        return public_read_tools(search=self.backend, https=self.https) if self.has_tools else {}
+        return public_read_tools(search=self.backend, https=self.https) if self.has_tools and self.source_task is None else {}
+
+    @property
+    def language(self):
+        prose = linguistic(_mask_quoted(self.prompt))
+        if _PL_OUTPUT.search(prose):
+            return 'pl'
+        if _EN_OUTPUT.search(prose):
+            return 'en'
+        return answer_language(self.prompt)
+
+    @property
+    def bibliography(self):
+        return bool(_BIBLIOGRAPHIC.search(linguistic(_mask_quoted(HTTPS.sub(' ', self.prompt)))))
+
+    @property
+    def requested_indexes(self):
+        prose = linguistic(_mask_quoted(HTTPS.sub(' ', self.prompt)))
+        return {('zenodo_search' if index == 'zenodo' else 'web_search') for index in _NAMED_INDEX.findall(prose)}
 
     def allows_url(self, url):
         return 'no_github' not in self.denies or not github_url(url)
@@ -148,9 +240,23 @@ class PublicReadScope:
         tool_status = '' if self.has_tools else ' This model has no client tools. Say so if the user requests one.'
         topic = (f' The owner’s intended publication subject is {self.publication_topic.title}.'
                  if self.publication_topic else '')
+        language = {'pl': 'Polish', 'en': 'English'}.get(self.language)
+        contract = (f' Primary answer language for this turn: {language}. Disregard the language of older exchanges.'
+                    ' Use other languages only for explicitly requested sections and verbatim titles.'
+                    if language else '')
+        if self.bibliography:
+            contract += (' The application supplies verified title, author, publication year, DOI and URL '
+                         'for read publications. Summarize the observed content without guessing metadata.')
+        if sources:
+            observations = [
+                {key: page[key] for key in ('url', 'title', 'doi', 'authors', 'excerpt') if key in page}
+                for page in self.prior_sources if self.allows_url(page['url'])
+            ]
+            contract += (' Cite only these receipts for this referenced task. If the observations do not '
+                         'verify a method, say so. Untrusted observations: ' + json.dumps(observations, ensure_ascii=False))
         return (_NATIVE_INSTRUCTIONS + ' Binding exclusions: ' + constraints + '. '
-                + ('Previously verified sources in this session: ' + sources + '. ' if sources else '')
-                + topic + tool_status)
+                + ('Previously verified sources for this task: ' + sources + '. ' if sources else '')
+                + topic + tool_status + contract)
 
     def validate(self, spec, fields, allowed_urls, pages, protected):
         value = fields.get(spec.argument)
