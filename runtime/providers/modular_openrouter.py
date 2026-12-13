@@ -26,11 +26,7 @@ _MAX_PUBLIC_READ_BATCH = 8
 
 
 def _tool_call(row):
-    if type(row) is not dict or row.get('type') != 'function' or type(row.get('function')) is not dict:
-        raise ExactCallError('INVALID_TOOL_CALL')
-    call = ToolCall(row.get('id'), row['function'].get('name'), row['function'].get('arguments'))
-    call.validate()
-    return call
+    return ToolCall.from_provider('openrouter', row)
 
 
 def _select_public_read_call(calls, budget):

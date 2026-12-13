@@ -35,6 +35,38 @@ class ToolCall:
     name: str
     arguments_json: str
 
+    @classmethod
+    def from_provider(cls, family, row):
+        """Decode one proposal. Only the owning adapter may admit it."""
+        checked(type(row) is dict, 'INVALID_TOOL_CALL')
+        if family in ('openrouter', 'openai', 'openai-compat', 'deepseek', 'local'):
+            checked(row.get('type') == 'function' and type(row.get('function')) is dict,
+                    'INVALID_TOOL_CALL')
+            fn = row['function']
+            result = cls(row.get('id'), fn.get('name'), fn.get('arguments'))
+        elif family == 'anthropic':
+            checked(row.get('type') == 'tool_use', 'INVALID_TOOL_CALL')
+            result = cls(row.get('id'), row.get('name'), cls._structured_arguments(row.get('input')))
+        elif family == 'gemini':
+            checked('thoughtSignature' not in row and 'thought_signature' not in row,
+                    'MODEL_TOOL_PROVIDER_STATE_UNSUPPORTED')
+            fn = row.get('functionCall')
+            checked(type(fn) is dict, 'INVALID_TOOL_CALL')
+            checked(bool(fn.get('id')), 'MODEL_TOOL_CORRELATION_REQUIRED')
+            result = cls(fn['id'], fn.get('name'), cls._structured_arguments(fn.get('args', {})))
+        else:
+            raise ExactCallError('MODEL_TOOL_FORMAT_UNSUPPORTED')
+        result.validate()
+        return result
+
+    @staticmethod
+    def _structured_arguments(value):
+        checked(type(value) is dict, 'INVALID_TOOL_CALL')
+        try:
+            return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+        except (ValueError, TypeError, RecursionError):
+            raise ExactCallError('INVALID_TOOL_CALL') from None
+
     def validate(self):
         checked(type(self.call_id) is str and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', self.call_id), 'INVALID_TOOL_CALL')
         checked(type(self.name) is str and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]{0,63}', self.name), 'INVALID_TOOL_CALL')

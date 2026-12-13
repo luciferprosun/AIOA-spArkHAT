@@ -436,6 +436,13 @@ class ProviderManager:
         finally:
             self._catalog_lock.release()
 
+    @staticmethod
+    def normalize_tool_call(provider_family, payload):
+        """Normalize an observed tool proposal without selecting or invoking a provider."""
+        from .tool_calling import ToolCall
+
+        return ToolCall.from_provider(provider_family, payload)
+
     def model_capabilities(self, model_id):
         """Project the current cached OpenRouter descriptor without network access."""
         from .model_capabilities import ModelCapabilities
