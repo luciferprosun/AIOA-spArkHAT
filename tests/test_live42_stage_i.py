@@ -57,3 +57,29 @@ def test_ledger_preserves_obligations_and_authority(change):
         records['HSCE-01']['dependencies'] = ['HSCE-07']
     with pytest.raises(ValueError):
         module.validate(after, before)
+
+
+def test_capability_explanation_is_rendered_by_core(hub):
+    hub.responses = [tool('task_bind', {**task(relation='CHAT', language='en'),
+                                       'capability_explanation': True})]
+    reply = hub.ask('Can an available search tool prove it has read an article?')[1]
+    assert reply['state'] == 'CAPABILITY_STATUS' and 'Execution requires its own receipt' in reply['reply']
+    assert not hub.searches and reply['execution']['tool_dispatches'] == 0
+
+
+@pytest.mark.parametrize(('first', 'followup', 'language'), [
+    ('Znajdź publiczne dane o ruchu w porcie.', 'Explain the result in English.', 'en'),
+    ('Find public records about harbour surveys.', 'Odpowiedz po polsku i wyjaśnij metodę.', 'pl'),
+])
+def test_multilingual_failed_task_keeps_objective(hub, first, followup, language):
+    binding = task(first, [(first, 'zenodo_search', 'READ')])
+    hub.responses = [tool('task_bind', binding), '{"segments":[{"kind":"NO_EVIDENCE","role":"main","outcome":1}]}']
+    first_reply = hub.ask(first)[1]
+    target = first_reply['task_frame']['task_id']
+    hub.responses = [tool('task_bind', task(relation='CONTINUE_TASK', target=target, language=language))]
+    reply = hub.ask(followup, ident='2')[1]
+    assert reply['state'] == 'NO_VERIFIED_SOURCE'
+    frame = reply['task_frame']
+    assert frame['task_id'] == target and frame['goal_sha256'] == first_reply['task_frame']['goal_sha256']
+    assert frame['response_language']['main'] == language
+    assert frame['input_sha256'] != first_reply['task_frame']['input_sha256'] and not hub.searches

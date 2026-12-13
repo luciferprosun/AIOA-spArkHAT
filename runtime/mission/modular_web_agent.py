@@ -84,7 +84,8 @@ class WebAgentTurn:
         self.download_excerpt_sha256 = None
         self.summary_error = None
         self.native = native
-        self.task = native.task if native else None
+        self.task = replace(native.task, source_language=answer_language(native.prompt),
+                            explicit_output_language=native.explicit_language) if native else None
         self.native_tools = native.registry() if native else {}
 
     def _read_document(self, cancel, deadline, protected, progress):
@@ -816,6 +817,13 @@ class WebAgentTurn:
                         diagnostic.update(repair_allowed=False, remaining_repairs=0)
                     return self._native_status(terminal, result['reason'], finish, persist)
                 schema_repair = None
+                if call.name == BIND and self.task.capability_explanation:
+                    from runtime.mission.modular_capabilities import execution_evidence_description
+
+                    reply = execution_evidence_description(self.task.language == 'pl')
+                    self.execution.update(status='CAPABILITY_STATUS', invoked=False)
+                    persist()
+                    return reply, finish, 'CAPABILITY_STATUS'
                 if (call.name == BIND and self.task.relation in (Relation.CONTINUE_TASK, Relation.REOPEN_TASK)
                         and not result['reads']):
                     self.execution.update(status='NO_VERIFIED_SOURCE', reason='MOD_AGENT_ACTIVE_TASK_NO_SOURCE')

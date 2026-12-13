@@ -60,6 +60,7 @@ _PLAN_PROPERTIES = {
     'instruction': {'type': 'string', 'maxLength': 600, 'x-maxUtf8Bytes': 600,
                     'description': 'Verbatim affirmative owner clause authorizing public tools. Empty without authorization.'},
     'target': {'type': 'string', 'maxLength': 32, 'x-maxUtf8Bytes': 32, 'description': 'One task ID from Core, or empty for a new task.'},
+    'capability_explanation': {'type': 'boolean', 'description': 'Explain capability versus execution with no effect. CHAT only.'},
     'target_outcome': {'type': 'integer', 'minimum': 1, 'maximum': 3,
                        'description': 'Referenced outcome for continuation or reopening of a multi-outcome task.'},
     'reference': {'type': 'string', 'maxLength': 400, 'x-maxUtf8Bytes': 400,
@@ -70,7 +71,7 @@ _PLAN_PROPERTIES = {
                  'additionalProperties': False},
 }
 _OPTIONAL_DEFAULTS = {'target': '', 'reference': '', 'sections': {}}
-_REQUIRED_PLAN_FIELDS = _PLAN_PROPERTIES.keys() - {'target_outcome', *_OPTIONAL_DEFAULTS}
+_REQUIRED_PLAN_FIELDS = _PLAN_PROPERTIES.keys() - {'target_outcome', 'capability_explanation', *_OPTIONAL_DEFAULTS}
 BIND_SCHEMA = {'type': 'object', 'properties': _PLAN_PROPERTIES,
                'required': sorted(_REQUIRED_PLAN_FIELDS),
                'additionalProperties': False}
@@ -108,7 +109,7 @@ class ProposalInvalid(ExactCallError):
 def validate_proposal(value, schema, path=''):
     """Validate the same schema subset exposed to the provider."""
     kind = schema.get('type')
-    types = {'object': dict, 'array': list, 'string': str, 'integer': int}
+    types = {'object': dict, 'array': list, 'string': str, 'integer': int, 'boolean': bool}
     if kind and type(value) is not types[kind]:
         raise ProposalInvalid(path, 'type ' + kind)
     if 'enum' in schema and value not in schema['enum']:
@@ -180,6 +181,7 @@ class TaskProposal:
     language: str
     sections: dict[str, str]
     target_outcome: int | None = None
+    capability_explanation: bool = False
 
     @classmethod
     def decode(cls, value):
@@ -215,10 +217,14 @@ class TaskFrame:
     sections: dict[str, str] = field(default_factory=dict)
     pages: tuple[dict, ...] = ()
     selected_outcome: int | None = None
+    original_input: str = field(default='', repr=False)
+    source_language: str | None = None
+    explicit_output_language: str | None = None
+    capability_explanation: bool = False
 
     @classmethod
     def start(cls, session_id, turn_id, prompt, denies):
-        return cls(uuid4().hex, session_id, turn_id, uuid4().hex, prompt, denies)
+        return cls(uuid4().hex, session_id, turn_id, uuid4().hex, prompt, denies, original_input=prompt)
 
     def journal(self):
         return {
@@ -232,6 +238,10 @@ class TaskFrame:
             'response_language': {'main': self.language, **self.sections}, 'authority': self.authority,
             'authorization_constraints': sorted(self.authorization_constraints),
             'selected_outcome': self.selected_outcome,
+            'input_sha256': canonical_sha256(self.original_input or self.goal),
+            'source_language': self.source_language,
+            'explicit_output_language': self.explicit_output_language,
+            'capability_explanation': self.capability_explanation,
         }
 
     def bind(self, proposal, tasks, *, allowed, default_language):
@@ -244,7 +254,10 @@ class TaskFrame:
         require(access != 'NONE' or not proposal.instruction, 'HSCE_TASK_PROPOSAL_INVALID')
         language = proposal.language if proposal.language != 'auto' else default_language or 'auto'
         require(not default_language or language == default_language, 'HSCE_TASK_LANGUAGE_CONFLICT')
+        require(not proposal.capability_explanation or relation == Relation.CHAT,
+                'HSCE_TASK_PROPOSAL_INVALID')
         result = replace(self, relation=relation, authority=access, language=language, sections=proposal.sections,
+                         capability_explanation=proposal.capability_explanation,
                          status='BOUND', outcomes=proposal.outcomes)
         if relation in (Relation.CHAT, Relation.NEW_TASK):
             require(not proposal.target and not proposal.reference and proposal.target_outcome is None,
@@ -268,7 +281,9 @@ class TaskFrame:
                 require(not task.pages or len(task.outcomes) == 1 or selected is not None, 'HSCE_OUTCOME_REQUIRED')
                 return replace(result, task_id=task.task_id, evidence_scope_id=task.evidence_scope_id, goal=task.goal,
                                parent_task_id=task.parent_task_id, outcomes=task.outcomes, pages=task.pages,
-                               selected_outcome=selected)
+                               selected_outcome=selected,
+                               language=default_language or task.explicit_output_language or result.language,
+                               explicit_output_language=default_language or task.explicit_output_language)
             require(proposal.target_outcome is None, 'HSCE_TASK_REFERENCE_INVALID')
             result = replace(result, parent_task_id=task.task_id)
         require(all(o.scope in self.goal for o in result.outcomes), 'HSCE_TASK_SCOPE_NOT_OBSERVED')
@@ -290,11 +305,18 @@ class TaskFrame:
 
 def task_menu(tasks):
     return [{'task_id': task.task_id, 'goal': task.goal[:180], 'status': task.status,
-             'outcomes': [o.scope[:120] for o in task.outcomes]} for task in tasks]
+             'outcomes': [{'number': number, 'scope': o.scope[:120], 'identity': o.identity,
+                           'expected': list(o.deliverables)}
+                          for number, o in enumerate(task.outcomes, 1)],
+             'source_language': task.source_language, 'output_language': task.explicit_output_language} for task in tasks]
 
 
 TASK_GUIDANCE = (
     'Start without earlier receipts. For ordinary conversation reply directly without tools. '
+    'For a question about capability versus evidence of execution, use task_bind with CHAT, '
+    'authority NONE and capability_explanation true. The Core supplies the distinction. '
+    'A declaration, implementation or qualification never establishes authorization, dispatch, '
+    'execution or verified results. Describe execution only with the corresponding receipt. '
     'Before any external call, bind a NEW_TASK or CORRECT_TASK in its task argument, with an exact owner '
     'instruction and verbatim scope per intended outcome. Set authority NONE when tools are forbidden or '
     'unneeded, AMBIGUOUS when unclear. A goal with independent sources needs distinct numbered outcomes, '
@@ -303,6 +325,8 @@ TASK_GUIDANCE = (
     'including bibliography for requested publication metadata. Use task_bind for CONTINUE_TASK of the latest task, '
     'REOPEN_TASK with an explicit reference to an older task, or clarification. '
     'Select the specific target_outcome when a referenced task has several outcomes. '
+    'Bind a follow-up even if the latest task failed or the user changed language. '
+    'Resolve references from task identity and objective, independently of response language. '
     'Failed tasks stay latest. Never borrow evidence from another task. '
     'Explicit restrictions apply to the whole turn. A new task has no inherited evidence. '
     'Model proposals cannot authorize protected effects.'

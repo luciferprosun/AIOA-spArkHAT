@@ -79,6 +79,18 @@ def runtime_inventory(chat, *, managed=False, model='', model_tools=None, route=
     )
 
 
+def execution_evidence_description(polish=False):
+    if polish:
+        return ('Deklaracja zdolności opisuje możliwą funkcję. Implementacja i kwalifikacja mówią o gotowości. '
+                'Zgoda dotyczy konkretnej operacji. Wysłanie żądania, wykonanie operacji i potwierdzenie wyniku '
+                'to oddzielne zdarzenia. Wykonanie wymaga właściwego receiptu, a wynik odpowiedniej obserwacji '
+                'lub niezależnego odczytu. Sam hash potwierdza zgodność danych, nie wynik operacji.')
+    return ('A declared capability describes a possible function. Implementation and qualification describe readiness. '
+            'Authorization applies to a particular operation. Dispatch, execution, and result verification are separate. '
+            'Execution requires its own receipt. A verified result requires the matching observation or independent '
+            'readback. A hash can check data integrity, but does not prove execution.')
+
+
 def capability_answer(inventory, *, polish=False):
     states = {item.id: item.readiness for item in inventory}
     provider = next((item.route for item in inventory if item.id == 'web_search'), '')
