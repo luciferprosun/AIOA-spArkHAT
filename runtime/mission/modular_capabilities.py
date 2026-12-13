@@ -156,3 +156,36 @@ def public_read_tools(*, search, https):
             'Use the read to verify its identity and relevance.',
             'owner URLs and validated candidates in this turn'))
     return {tool.name: tool for tool in tools}
+
+
+DISCOVER = 'discover_public_tools'
+
+
+def discovery_schema():
+    return {'type': 'function', 'function': {
+        'name': DISCOVER,
+        'description': 'Read public capability descriptions or request exact schemas. Does not grant execution.',
+        'parameters': {'type': 'object', 'additionalProperties': False, 'properties': {
+            'query': {'type': 'string', 'maxLength': 160},
+            'names': {'type': 'array', 'maxItems': 3, 'items': {'type': 'string', 'maxLength': 64}},
+        }},
+    }}
+
+
+def discover_public_tools(tools, fields):
+    """Project this turn's existing registry. Never read or mutate grants."""
+    from providers.exact import ExactCallError
+
+    query, names = fields.get('query', ''), fields.get('names', [])
+    if (set(fields) - {'query', 'names'} or type(query) is not str or len(query.encode()) > 160
+            or type(names) is not list or len(names) > 3
+            or any(type(name) is not str or len(name) > 64 for name in names)):
+        raise ExactCallError('DISCOVERY_ARGUMENTS_INVALID')
+    if set(names) - tools.keys():
+        raise ExactCallError('DISCOVERY_SCHEMA_UNAVAILABLE')
+    terms = set(query.casefold().replace('_', ' ').split())
+    ranked = sorted(tools.values(), key=lambda tool: (
+        -len(terms & set((tool.name.replace('_', ' ') + ' ' + tool.description).casefold().split())), tool.name))
+    return {'catalog': [{'name': tool.name, 'description': tool.description} for tool in ranked[:3]],
+            'schemas': [tools[name].definition() for name in dict.fromkeys(names)],
+            'authority': 'NONE', 'external_effect': False}

@@ -2,6 +2,7 @@
 from decimal import Decimal, localcontext
 import hashlib
 import json
+import os
 import re
 import time
 from dataclasses import asdict, replace
@@ -16,6 +17,7 @@ from runtime.mission.modular_agent_policy import (
     MAX_MODEL_ROUNDS, MAX_REPAIRS, MAX_TOOL_ATTEMPTS, TURN_SECONDS, answer_language, source_dois,
 )
 from runtime.memory_patch.contracts.serialization import canonical_sha256
+from runtime.mission.modular_capabilities import DISCOVER, discover_public_tools, discovery_schema
 from runtime.mission.infrastructure_snapshot import InfrastructureSnapshot
 from runtime.mission.modular_hsce import (
     ANSWER_GUIDANCE, BIND, Relation, TaskProposal, ProposalInvalid, binding_observation, candidate_record, definitions as native_definitions,
@@ -758,13 +760,19 @@ class WebAgentTurn:
         guidance = None
         next_tool = None
         schema_repair = None
+        progressive = os.getenv('AIOA_AGENT_PROGRESSIVE_DISCOVERY') == '1'
+        visible = set() if progressive else set(self.native_tools)
+        discovery_rounds = 0
         for index in range(MAX_MODEL_ROUNDS):
             cancel.check(deadline)
             final = (correction or index == MAX_MODEL_ROUNDS - 1
                      or len(self.execution['attempts']) >= MAX_TOOL_ATTEMPTS
                      or self.execution['tool_dispatches'] >= MAX_PUBLIC_READ_DISPATCHES)
             can_bind = self.task.status == 'UNBOUND'
-            active = (native_definitions(self.native_tools, can_bind) if self.native_tools and not final else [])
+            exposed = {name: tool for name, tool in self.native_tools.items() if name in visible}
+            active = (native_definitions(exposed, can_bind) if self.native_tools and not final else [])
+            if progressive and self.native_tools and not final and discovery_rounds < 2:
+                active.append(discovery_schema())
             forced = next_tool if not final else None
             next_tool = None
             if forced:
@@ -805,6 +813,21 @@ class WebAgentTurn:
                 effect = {k: v for k, v in fields.items() if k != 'task'} if call.name != BIND else {}
                 if schema_repair is not None and (call.name, effect) != schema_repair:
                     return self._native_status('HELD', 'HSCE_REPAIR_SCOPE_CHANGED', finish, persist)
+                if call.name == DISCOVER:
+                    try:
+                        require(progressive and discovery_rounds < 2 and not final, 'DISCOVERY_UNAVAILABLE')
+                        result = discover_public_tools(self.native_tools, fields)
+                    except ExactCallError as error:
+                        return self._native_status('HELD', error.code, finish, persist)
+                    discovery_rounds += 1
+                    visible.update(fields.get('names', []))
+                    self.execution.setdefault('discovery', []).append({
+                        'proposal_sha256': budget.proposal_sha256, 'state': 'OBSERVED', 'external_effect': False,
+                    })
+                    persist()
+                    self._append_observation(turns, call, 'untrusted_web_data', result)
+                    continue
+                require(call.name == BIND or call.name in visible, 'MOD_AGENT_TOOL_DENIED')
                 result, terminal = self._native_action(call, dispatched, cancel, deadline, protected, progress,
                                                        budget, persist)
                 if terminal:
@@ -850,7 +873,7 @@ class WebAgentTurn:
                         and any(outcome.evidence == 'READ' for outcome in self.task.outcomes)
                         and error.code == 'HSCE_ANSWER_FORMAT_INVALID'):
                     read_reminder = True
-                    if 'web_fetch' in self.native_tools and self.native.reply_blocker(
+                    if 'web_fetch' in visible and self.native.reply_blocker(
                             reply, has_read=False, citeable=set()) in ('READ_CLAIM_WITHOUT_RECEIPT', 'UNVERIFIED_URL'):
                         next_tool = 'web_fetch'
                         self.execution['evidence_followup'] = 'READ_REQUIRED_AFTER_UNVERIFIED_ANSWER'

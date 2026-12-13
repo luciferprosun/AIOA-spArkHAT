@@ -9,6 +9,7 @@ import time
 from decimal import Decimal, localcontext
 
 from runtime.memory_patch.contracts.serialization import canonical_sha256
+from runtime.mission.modular_capabilities import DISCOVER
 from runtime.mission.modular_hsce import BIND, READ_TOOLS
 from runtime.mission.warrant import WarrantError
 from runtime.secret_redaction import contains_sensitive_material
@@ -259,7 +260,7 @@ class ModularOpenRouter:
         request = ModelEntrypoint.round(request, tools, choice, phase)
         if native_public_read and (budget is None or serial_tools or route_sha256 is not None
                                    or request.invocation.role is not InvocationRole.PRIMARY_AGENT
-                                   or set(request.invocation.grant.names) - (READ_TOOLS | {BIND})):
+                                   or set(request.invocation.grant.names) - (READ_TOOLS | {BIND, DISCOVER})):
             raise ExactCallError('MODEL_TOOL_GRANT_MISMATCH')
         key = read_openrouter_api_key()
         payload = self._body(request, model)
