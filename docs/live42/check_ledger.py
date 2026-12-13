@@ -24,7 +24,7 @@ def validate(current, previous=None, *, verified_decisions=()):
             return
         visiting.add(key)
         row = rows[key]
-        if set(row) != FIELDS or row['status'] not in STATES:
+        if not FIELDS <= set(row) <= FIELDS | {'roadmap_reference'} or row['status'] not in STATES:
             raise ValueError(f'invalid record {key}')
         if key in old and any(row[field] != old[key][field] for field in ('source', 'requires_live', 'acceptance_criteria')):
             raise ValueError(f'acceptance provenance changed for {key}')
