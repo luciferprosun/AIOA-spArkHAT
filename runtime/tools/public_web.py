@@ -659,22 +659,25 @@ def search_pages(query, cancel, deadline, *, protected, rank_only=False, expecte
         raise ExactCallError('WEB_SEARCH_RESPONSE_INVALID') from None
 
 
-def search_zenodo(query, cancel, deadline, *, protected):
+def search_zenodo(query, cancel, deadline, *, protected, rank_only=False):
     """Read published Zenodo metadata, without sending cookies or credentials."""
     if (type(query) is not str or not query.strip() or not query.isprintable()
             or len(query.encode('utf-8')) > 200 or protected(query) or protected(unquote(query))):
         raise ExactCallError('WEB_PROTECTED_VALUE')
-    _, _, body, truncated = _get(ZENODO.endpoint({'q': query, 'size': 3}), cancel, deadline,
+    size = 6 if rank_only else 3
+    _, _, body, truncated = _get(ZENODO.endpoint({'q': query, 'size': size}), cancel, deadline,
                                  search=True, protected=protected)
     try:
         records = json.loads(body)['hits']['hits']
-        if truncated or type(records) is not list or len(records) > 3:
+        if truncated or type(records) is not list or len(records) > size:
             raise ValueError
         results = []
         for record in records:
             observed = _zenodo_metadata(record, protected)
             if observed is not None:
                 results.append(observed)
+        if rank_only:
+            results = relevant_results(query, results, rank_only=True)[:3]
         return _candidates(ZENODO, results, len(records))
     except (ValueError, KeyError, TypeError, RecursionError):
         raise ExactCallError('WEB_SEARCH_RESPONSE_INVALID') from None

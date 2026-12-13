@@ -11,6 +11,7 @@ from providers.exact import ExactCallError
 from providers.tool_calling import ToolMessage, strict_json
 from runtime.browser_agent.public_navigation import ChromiumReadback
 from runtime.core_admission import AdmissionError
+from runtime.mission.model_entrypoint import ModelEntrypoint
 from runtime.mission.modular_agent_policy import MAX_MODEL_ROUNDS, MAX_REPAIRS, MAX_TOOL_ATTEMPTS, TURN_SECONDS
 from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.secret_redaction import contains_sensitive_material
@@ -561,7 +562,13 @@ class WebAgentTurn:
             self.execution = {'adapter': 'public_web.search_pages', 'status': 'NOT_STARTED',
                               'invoked': False, 'automatic_retry': False}
 
-        for index in range(limit + 1):
+        rounds = MAX_MODEL_ROUNDS if self.native is not None and definitions else limit + 1
+        guidance = None
+        evidence_prompted = False
+        for index in range(rounds):
+            final = index == rounds - 1 or self.native is not None and len(self.execution['attempts']) >= limit
+            current_request = ModelEntrypoint.guide(request, guidance) if guidance else request
+            guidance = None
             cancel.check(deadline)
             progress('WAITING_FOR_MODEL')
             active = definitions
@@ -576,7 +583,7 @@ class WebAgentTurn:
                 active = [row for row in definitions if row['function']['name'] == 'web_fetch']
             try:
                 reply, finish, call = provider.generate_agent(
-                    request, turns, active, cancel, deadline, final=index == limit, observe=self._observe,
+                    current_request, turns, active, cancel, deadline, final=final, observe=self._observe,
                     **({'required': True} if step or research and index < limit or self.native is None and index == 0
                        and (self.require_read or self.bound_document or self.zenodo or self.download) else {}),
                     **({'serial_tools': True} if serial_tools else {}),
@@ -590,23 +597,40 @@ class WebAgentTurn:
                 if budget.proposal_sha256:
                     rejected = {'state': 'REJECTED_BEFORE_DISPATCH', 'reason': error.code,
                                 'proposal_sha256': budget.proposal_sha256, 'dispatch_state': 'NOT_SENT'}
-                    if index < limit:
+                    if not final:
                         self.execution['attempts'].append(rejected)
                     else:
                         self.execution['final_rejection'] = rejected
+                    if (not final and error.code == 'MOD_AGENT_MULTIPLE_TOOL_CALLS'
+                            and self._repairs_used() < MAX_REPAIRS and not cancel.cancelled
+                            and self._native_model_ack(index)):
+                        rejected['repair'] = True
+                        guidance = ('Core rejected the previous multiple-call proposal before dispatch. '
+                                    'In this response propose one client tool call or answer without a tool.')
+                        persist()
+                        continue
                 state = ('UNKNOWN' if budget.model_state() in ('UNKNOWN', 'POST_INTENT') else
                          'STOPPED' if cancel.cancelled else 'HELD' if error.code.startswith(
                              ('MOD_AGENT_COST', 'MOD_AGENT_BUDGET', 'MOD_AGENT_PRICE')) else 'MODEL_ERROR')
                 return self._native_status(state, error.code, None, persist)
             cancel.check(deadline)
             if self.native is not None:
-                acknowledgements = [row['generation_sha256'] for row in self.generations]
-                if (len(acknowledgements) != index + 1 or None in acknowledgements
-                        or len(set(acknowledgements)) != len(acknowledgements)):
+                if not self._native_model_ack(index):
                     return self._native_status('UNKNOWN', 'MOD_AGENT_MODEL_ACK_UNKNOWN', finish, persist)
                 if call is None:
+                    if (not final and not evidence_prompted and self.native.require_read and self.observed_results
+                            and not self.page_reads and not self._cites_prior_source(reply)):
+                        evidence_prompted = True
+                        self.execution['evidence_followup'] = 'CANDIDATES_WITHOUT_VERIFIED_READ'
+                        guidance = ('Core has search candidates and no verified read for this request. '
+                                    'If a candidate may match the intended entity, use web_fetch to check '
+                                    'it before answering. If the candidates are off topic, refine the query '
+                                    'using the user’s distinctive terms. Ask for clarification if needed. '
+                                    'Make one tool call at a time.')
+                        persist()
+                        continue
                     return self._finish_native(reply, finish, persist)
-                if index == limit:
+                if final:
                     return self._native_status('TOOL_ERROR', 'MOD_AGENT_TOOL_LIMIT', finish, persist)
                 result, terminal = self._native_proposal(
                     call, call_ids, dispatched, allowed_urls, cancel, deadline, protected, progress, budget, persist)
@@ -792,8 +816,7 @@ class WebAgentTurn:
             cancel.check(deadline)
         except (ExactCallError, AdmissionError) as error:
             reason = error.code if isinstance(error, ExactCallError) else 'CORE_ADMISSION_DENIED'
-            repair = reason == 'MOD_AGENT_ARGUMENTS_DENIED' and sum(
-                row.get('repair') is True for row in self.execution['attempts']) < MAX_REPAIRS
+            repair = reason == 'MOD_AGENT_ARGUMENTS_DENIED' and self._repairs_used() < MAX_REPAIRS
             attempt.update(state='REJECTED_BEFORE_DISPATCH', reason=reason, repair=repair)
             persist()
             progress('TOOL_UNAVAILABLE', attempt['tool'], reason)
@@ -846,8 +869,7 @@ class WebAgentTurn:
                 result = public_web.search_pages(value, cancel, deadline, protected=protected, rank_only=True,
                                                  expected_provider=self.native.backend)
             else:
-                result = public_web.search_zenodo(value, cancel, deadline, protected=protected)
-                result['results'] = public_web.relevant_results(value, result['results'], rank_only=True)
+                result = public_web.search_zenodo(value, cancel, deadline, protected=protected, rank_only=True)
             result['results'] = [row for row in result['results'] if self.native.allows_url(row['url'])]
             if not result['results']:
                 result['status'] = 'NO_RELEVANT_RESULTS' if result['returned'] else 'NO_RESULTS'
@@ -887,15 +909,31 @@ class WebAgentTurn:
         persist()
         return (f'Stan operacji / Operation status · {state} · {reason}.', finish, state)
 
+    def _repairs_used(self):
+        return sum(row.get('repair') is True for row in self.execution['attempts'])
+
+    def _native_model_ack(self, index):
+        ids = [row['generation_sha256'] for row in self.generations]
+        return len(ids) == index + 1 and None not in ids and len(set(ids)) == len(ids)
+
+    def _cites_prior_source(self, reply):
+        return bool(public_urls(reply or '') & {page['url'] for page in self.native.prior_sources
+                                                if self.native.allows_url(page['url'])})
+
     def _finish_native(self, reply, finish, persist):
         prior = {page['url'] for page in self.native.prior_sources if self.native.allows_url(page['url'])}
         verified = prior | set(self.sources)
         has_read = bool(self.page_reads or public_urls(reply or '') & prior)
         cited_dois = set(re.findall(r'10\.[0-9]{4,9}/[^\s\])>}]+', reply or ''))
         verified_dois = {page['doi'] for page in [*self.page_reads, *self.native.prior_sources] if 'doi' in page}
-        if (finish != 'stop' or not self.native.verify_reply(reply, has_read=has_read, citeable=verified)
-                or (has_read or self.native.require_read)
-                and any(doi.rstrip('.,;') not in verified_dois for doi in cited_dois)):
+        blocker = self.native.reply_blocker(reply, has_read=has_read, citeable=verified)
+        if finish != 'stop':
+            blocker = 'INCOMPLETE_GENERATION'
+        elif (has_read or self.native.require_read) and any(
+                doi.rstrip('.,;') not in verified_dois for doi in cited_dois):
+            blocker = 'DOI_NOT_OBSERVED'
+        if blocker:
+            self.execution['answer_blocker'] = blocker
             return self._native_status('HELD_OUTPUT', 'MOD_AGENT_ANSWER_UNVERIFIED', finish, persist)
         self.sources.extend(sorted((public_urls(reply) & prior) - set(self.sources)))
         if has_read:

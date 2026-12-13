@@ -211,6 +211,14 @@ class ModelEntrypoint:
         )
 
     @staticmethod
+    def guide(request, instruction):
+        context = ModelEntrypoint._check(request)
+        return ModelEntrypoint._compile(
+            request, request.messages[1:],
+            replace(context, instructions=context.instructions + '\n' + instruction),
+        )
+
+    @staticmethod
     def _check(request):
         context = getattr(request, 'invocation', None)
         if (type(context) is not AgentInvocationContext or context.identity_sha256 != IDENTITY.digest

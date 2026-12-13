@@ -230,8 +230,6 @@ def test_conversation_without_tools_does_not_change_model(hub):
 
 
 @pytest.mark.parametrize('proposal,reason', [
-    ([tool('web_search', {'query': 'trees'}), tool('zenodo_search', {'query': 'trees'}, 'two')],
-     'MOD_AGENT_TOOL_CALL_UNSUPPORTED'),
     (tool('web_fetch', {'url': 'https://127.0.0.1/'}), 'MOD_AGENT_FETCH_SCOPE_DENIED'),
     (tool('web_search', {'query': '/home/example/private.txt'}), 'MOD_AGENT_QUERY_SCOPE_DENIED'),
     (tool('web_download', {'url': PAGE}), 'MOD_AGENT_TOOL_DENIED'),
@@ -249,12 +247,14 @@ def test_pre_dispatch_denials_have_digests_and_no_effect(hub, proposal, reason):
 
 def test_repair_and_no_candidate_claim(hub):
     hub.responses = [tool('web_search', {'wrong': 'forest'}), tool('web_search', {'query': 'forest'}, 'retry'),
-                     'The search yielded a candidate which still needs verification.']
+                     'The search yielded a candidate which still needs verification.',
+                     'I need a more specific topic to select a relevant record. Which forest ecosystem?']
     code, response = hub.ask('Find an article about forest restoration.')
     assert code == 200 and response['state'] == 'SEARCH_OBSERVED' and not response['sources']
     bad, observed = response['execution']['attempts']
     assert bad['repair'] and bad['dispatch_state'] == 'NOT_SENT'
     assert observed['readback_status'] == 'SEARCH_OBSERVED' and len(hub.searches) == 1
+    assert response['execution']['evidence_followup'] == 'CANDIDATES_WITHOUT_VERIFIED_READ'
 
 
 def test_unknown_is_terminal_and_replay_survives_restart(hub, monkeypatch):
@@ -389,3 +389,27 @@ def test_http_request_body_limit_is_independent_of_model_limit(hub):
     code, reply = hub.ask('ą' * 4200)
     assert code == 413 and reply['error'] == 'request_size_out_of_bounds'
     assert not hub.posts
+
+
+def test_multiple_calls_are_replaced_without_any_batch_dispatch(hub):
+    hub.responses = [
+        [tool('web_search', {'query': 'tree'}), tool('zenodo_search', {'query': 'tree'}, 'two')],
+        tool('zenodo_search', {'query': 'forest'}, 'corrected'),
+        tool('web_fetch', {'url': RECORD}, 'read'),
+        'The verified source is ' + RECORD,
+    ]
+    code, response = hub.ask('Find an article about forest restoration.')
+    assert code == 200 and response['state'] == 'PAGE_READ_VERIFIED'
+    bad, search, read = response['execution']['attempts']
+    assert bad['reason'] == 'MOD_AGENT_MULTIPLE_TOOL_CALLS' and bad['repair']
+    assert bad['dispatch_state'] == 'NOT_SENT' and bad['proposal_sha256']
+    assert search['tool'] == 'zenodo_search' and read['state'] == 'OBSERVED'
+    assert len(hub.searches) == 2 and hub.claim()['agent_usage']['brave'] == 0
+    assert 'rejected the previous multiple-call proposal' in hub.posts[1]['messages'][0]['content']
+    assert len(hub.posts[1]['messages']) == 2
+
+
+def test_conversation_may_quote_an_example_without_making_a_read_claim(hub):
+    hub.responses = ['„Przeczytałem źródło” oznacza, że przeanalizowałem jego treść.']
+    code, reply = hub.ask('Wyjaśnij różnicę między wynikiem wyszukiwarki a odczytem źródła.')
+    assert code == 200 and reply['state'] == 'NO_EXTERNAL_TASK' and not hub.searches

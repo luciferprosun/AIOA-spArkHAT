@@ -232,6 +232,8 @@ class ModularOpenRouter:
         if key.encode() in body or contains_sensitive_material(body.decode()):
             raise ExactCallError('MOD_PROTECTED_VALUE')
         receipt = ModelEntrypoint.wire(request, body, observations=observations)
+        if budget is not None:
+            receipt['parallel_tool_calls'] = payload.get('parallel_tool_calls')
         options = {} if guard is None else {'before_send': guard}
         if budget is not None:
             output_bound = payload.get('max_completion_tokens', payload.get('max_tokens'))
@@ -260,6 +262,8 @@ class ModularOpenRouter:
             if finish != 'tool_calls':
                 return _text(reply, finish, request, key), finish, None
             calls = reply.get('tool_calls')
+            if budget is not None and type(calls) is list and len(calls) > 1:
+                raise ExactCallError('MOD_AGENT_MULTIPLE_TOOL_CALLS')
             if serial_tools:
                 if final:
                     raise ExactCallError('CODING_TOOL_CALL_AFTER_LIMIT')
