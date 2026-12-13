@@ -339,8 +339,15 @@ class WebAgentTurn:
             elif 'text' in data:
                 answer = data['path'] + (' · verified excerpt' if data.get('truncated') else '') + '\n' + data['text']
             elif operation in ('github_ci', 'github_codeql'):
-                answer = '\n'.join(f"{row.get('name', 'Actions')} · {row['state']} · {row['url']}"
-                                   for row in data['items']) or 'No matching check observed for this commit.'
+                lines = []
+                for item in data['items']:
+                    # Display the upstream conclusion without altering the Core
+                    # decision for a skipped check or inferring overall PR status.
+                    status = 'SKIPPED' if item.get('conclusion') == 'skipped' else item['state']
+                    lines.append(f"{item['name']} · {status} · {item['url']}")
+                if data.get('truncated'):
+                    lines.append(f"Showing {len(data['items'])} of {data['total_count']} workflow runs.")
+                answer = '\n'.join(lines) or 'No matching check observed for this commit.'
             elif operation == 'github_directory':
                 answer = '\n'.join(row['name'] + ('/' if row['kind'] == 'tree' else '')
                                    for row in data['items']) or 'No displayable entries.'

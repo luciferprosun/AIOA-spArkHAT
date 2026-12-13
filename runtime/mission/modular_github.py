@@ -29,7 +29,7 @@ OPERATIONS = {
     'github_pull_requests': 'Read the latest repository pull request.',
     'github_directory': 'List a bounded directory at the selected branch head.',
     'github_codeql': 'Read the GitHub Advanced Security CodeQL check at the selected head.',
-    'github_ci': 'Read the latest GitHub Actions status for the selected branch head.',
+    'github_ci': 'Read up to six GitHub Actions runs at the selected branch head.',
 }
 FILE_OPERATIONS = frozenset({'github_source', 'github_diff'})
 PATH = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*){0,3}')
@@ -201,6 +201,37 @@ class PublicGitHubWorkspace:
         return dict(path=self.path, directory_sha=tree, items=safe[:30], truncated=len(entries) > 30,
                     omitted=len(entries) - min(30, len(safe)))
 
+    def _actions(self, head):
+        """Project bounded run evidence independently of branch protection decisions."""
+        items, seen = [], set()
+        # A run includes two full repository objects. Keep each page under the
+        # transport's existing size limit and reject inconsistent pagination.
+        total = None
+        for page in range(1, 4):
+            runs = self._get(f'/actions/runs?head_sha={head}&per_page=2&page={page}')
+            rows, count = runs.get('workflow_runs'), runs.get('total_count')
+            require(type(count) is int and count >= 0 and type(rows) is list
+                    and (total is None or total == count) and len(rows) == min(count - len(items), 2))
+            total = count
+            for row in rows:
+                require(type(row) is dict and type(row.get('repository')) is dict)
+                number, name = row.get('id'), row.get('name')
+                require(type(number) is int and number > 0 and number not in seen
+                        and row.get('head_sha') == head and row['repository'].get('id') == self.repository_id
+                        and row.get('url') == f'https://api.github.com{self.prefix}/actions/runs/{number}')
+                seen.add(number)
+                if type(name) is not str or not re.fullmatch(r'[\w ._()#+-]{1,100}', name):
+                    name = f'Actions run {number}'
+                status, conclusion = row.get('status'), row.get('conclusion')
+                state = github_ci._state(row)
+                require(state != 'UNKNOWN')
+                items.append({'run_id': number, 'name': name, 'state': state,
+                              'status': status, 'conclusion': conclusion,
+                              'url': self.url + '/actions/runs/' + str(number)})
+            if len(items) == total:
+                break
+        return dict(items=items, total_count=total, truncated=len(items) < total, required_checks_verified=False)
+
     def _codeql(self, head):
         result = self._get(f'/commits/{head}/check-runs?check_name=CodeQL&filter=latest&per_page=5')
         rows, total = result.get('check_runs'), result.get('total_count')
@@ -276,19 +307,7 @@ class PublicGitHubWorkspace:
             if tool == 'github_codeql':
                 data.update(self._codeql(head))
             elif tool == 'github_ci':
-                runs = self._get('/actions/runs?head_sha=' + head + '&per_page=1')
-                rows = runs.get('workflow_runs')
-                require(type(rows) is list and type(runs.get('total_count')) is int
-                        and runs['total_count'] >= 0 and len(rows) == min(runs['total_count'], 1))
-                items = []
-                for row in rows:
-                    number = row.get('id')
-                    require(type(number) is int and number > 0 and row.get('head_sha') == head
-                            and row.get('repository', {}).get('id') == self.repository_id)
-                    items.append({'run_id': number, 'state': github_ci._state(row),
-                                  'status': row.get('status'), 'conclusion': row.get('conclusion'),
-                                  'url': self.url + '/actions/runs/' + str(number)})
-                data.update(items=items, total_count=runs['total_count'], required_checks_verified=False)
+                data.update(self._actions(head))
             elif tool == 'github_commits':
                 # The collaboration reader's commit binding pins the head and first-parent chain.
                 commits = []

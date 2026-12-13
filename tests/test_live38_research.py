@@ -196,3 +196,35 @@ def test_synthesis_metadata_bound_to_only_the_successfully_read_hit(monkeypatch)
         read_sources=True, read_guard=lambda: None, synthesize=synthesize)
     assert state == 'WEB_PARTIAL' and len(turn.page_reads) == 1
     assert 'completion_status' not in turn.execution
+
+
+def test_actions_retains_skipped_and_successful_workflows_at_exact_head(monkeypatch):
+    repository = next(iter(modular_github.REPOSITORIES))
+    workspace = modular_github.PublicGitHubWorkspace((repository, 'main', ''), CancellationToken(),
+                                                      time.monotonic() + 10)
+    head = 'a' * 40
+    rows = [{'id': i, 'repository': {'id': workspace.repository_id}, 'head_sha': head,
+             'name': 'Optional' if i == 1 else 'Core', 'status': 'completed',
+             'conclusion': 'skipped' if i == 1 else 'success',
+             'url': f'https://api.github.com{workspace.prefix}/actions/runs/{i}'} for i in range(1, 8)]
+    calls = []
+
+    def get(path):
+        assert path.startswith(f'/actions/runs?head_sha={head}&per_page=2&page=')
+        page = int(path[-1])
+        calls.append(page)
+        return {'total_count': len(rows), 'workflow_runs': rows[(page-1)*2:page*2]}
+
+    monkeypatch.setattr(workspace, '_get', get)
+    data = workspace._actions(head)
+    assert calls == [1, 2, 3] and data['truncated'] and not data['required_checks_verified']
+    assert data['items'][0]['conclusion'] == 'skipped' and data['items'][0]['state'] == 'BLOCKED'
+    assert data['items'][1]['name'] == 'Core' and data['items'][1]['state'] == 'PASS'
+    del rows[4:]
+    assert not workspace._actions(head)['truncated']
+    rows[2]['head_sha'] = 'b' * 40
+    with pytest.raises(ExactCallError):
+        workspace._actions(head)
+    rows[2] = rows[0]
+    with pytest.raises(ExactCallError):
+        workspace._actions(head)
