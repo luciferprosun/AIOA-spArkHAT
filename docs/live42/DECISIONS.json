@@ -1,0 +1,19 @@
+{
+  "D-9": {
+    "decision": "Additive requests, exact Guardian-governed extensions",
+    "status": "HELD",
+    "blocker": "No owner-approved unified Commander/HSCE composition and per-effect readback"
+  },
+  "D-10": {
+    "decision": "Catalog-declared auto tools on OpenRouter AionLabs",
+    "catalog": "https://openrouter.ai/api/v1/models/aion-labs/aion-2.0/endpoints",
+    "offline": "Common codec only",
+    "status": "HELD",
+    "blocker": "Model-specific compatibility and endpoint qualification absent, forced named choice unavailable in catalog"
+  },
+  "D-14": {
+    "decision": "HSEA plus ANB extends the current provider adapters, HSCE and guarded executor",
+    "status": "IMPLEMENTED_OFFLINE",
+    "reference": "HSEA-ANB-ADR.md"
+  }
+}

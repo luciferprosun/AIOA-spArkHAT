@@ -8,7 +8,7 @@ STATES = set('OPEN IN_PROGRESS IMPLEMENTED_OFFLINE LIVE_QUALIFIED BLOCKED HELD D
 FIELDS = set('description source status dependencies target_mission responsible_component acceptance_criteria requires_live evidence last_verified_checkpoint exact_blocker next_required_action owner_decision_reference'.split())
 
 
-def validate(current, previous=None):
+def validate(current, previous=None, *, verified_decisions=()):
     if current['version'] != 1:
         raise ValueError('unsupported version')
     rows = current['obligations']
@@ -28,9 +28,11 @@ def validate(current, previous=None):
             raise ValueError(f'invalid record {key}')
         if key in old and any(row[field] != old[key][field] for field in ('source', 'requires_live', 'acceptance_criteria')):
             raise ValueError(f'acceptance provenance changed for {key}')
+        if key in old and not set(old[key]['dependencies']) <= set(row['dependencies']):
+            raise ValueError(f'dependency removed for {key}')
         for dependency in row['dependencies']:
             visit(dependency)
-        if row['status'] == 'DEFERRED_AUTHORIZED' and not row['owner_decision_reference']:
+        if row['status'] == 'DEFERRED_AUTHORIZED' and row['owner_decision_reference'] not in verified_decisions:
             raise ValueError(f'missing owner deferral {key}')
         if row['status'] in {'LIVE_QUALIFIED', 'CLOSED'}:
             if any(rows[d]['status'] != 'CLOSED' for d in row['dependencies']):
@@ -41,7 +43,7 @@ def validate(current, previous=None):
                        and re.fullmatch('[a-f0-9]{64}', item.get('sha256', ''))
                        for item in row['evidence']):
                 raise ValueError(f'missing acceptance evidence for {key}')
-            if not row['owner_decision_reference']:
+            if row['owner_decision_reference'] not in verified_decisions:
                 raise ValueError(f'missing closure decision for {key}')
         checked.add(key)
         visiting.remove(key)
