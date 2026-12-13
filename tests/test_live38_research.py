@@ -20,8 +20,9 @@ def safe(*args, **kwargs):
 
 def test_key_missing_never_reaches_transport(monkeypatch):
     monkeypatch.delenv('BRAVE_SEARCH_API_KEY', raising=False)
+    monkeypatch.setenv('AIOA_SEARCH_PROVIDER', 'brave')
     monkeypatch.setattr(public_web, '_get', lambda *a, **k: pytest.fail('unexpected egress'))
-    with pytest.raises(ExactCallError, match='BRAVE_SEARCH_KEY_REQUIRED'):
+    with pytest.raises(ExactCallError, match='SEARCH_PROVIDER_UNAVAILABLE'):
         public_web.search_pages('trees', None, 100, protected=safe)
 
 

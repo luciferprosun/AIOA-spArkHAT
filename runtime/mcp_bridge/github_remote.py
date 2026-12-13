@@ -239,14 +239,18 @@ class GitHubAppCredentialSource:
         transport=self._transport if self.mode=='OFFLINE_FIXTURE' else None
         if fixture_transport is not None:
             transport=fixture_transport
-        if publication_plan is not None:
+        if self.mode == 'LIVE':
+            # Verify access on the exact repository for either write route.
+            # An account-level installation can exclude the test repository.
             status,raw=_bounded_send(request_budget,transport,'GET','/repos/'+repository+'/installation',
                                      None,jwt,cancel,15)
+            require(status != 404, 'GITHUB_APP_REPOSITORY_NOT_VISIBLE')
             require(status==200,'GITHUB_INSTALLATION_BINDING')
             installation=strict_json(raw,limit=RESPONSE_LIMIT)
+            require(type(installation) is dict,'GITHUB_INSTALLATION_BINDING')
             account=installation.get('account')
             granted=installation.get('permissions')
-            require(installation.get('id')==AIOA_GITHUB_INSTALLATION_ID
+            require(installation.get('id')==config['installation_id']
                     and installation.get('app_id')==AIOA_GITHUB_APP_ID
                     and type(account) is dict and account.get('login')==repository.split('/')[0]
                     and type(account.get('id')) is int and account['id']>0
@@ -261,6 +265,10 @@ class GitHubAppCredentialSource:
         try:
             status,raw=_bounded_send(request_budget,transport,'POST','/app/installations/'+str(config['installation_id'])+'/access_tokens',
                 {'repository_ids':[repository_id],'permissions':dict(requested_permissions)},jwt,cancel,15)
+        except Exception:
+            raise ValueError('GITHUB_CREDENTIAL_UNKNOWN_NO_RETRY') from None
+        require(status != 422, 'GITHUB_APP_SCOPED_TOKEN_REJECTED')
+        try:
             require(status==201,'GITHUB_CREDENTIAL_UNKNOWN_NO_RETRY')
             value=strict_json(raw,limit=RESPONSE_LIMIT)
         except Exception:
@@ -292,7 +300,7 @@ class GitHubAppCredentialSource:
         require(type(result.get('total_count')) is int and result['total_count']==1 and type(listed) is list
             and all(type(r) is dict and type(r.get('id')) is int for r in listed)
             and [(r.get('id'),r.get('full_name')) for r in listed]==expected,'GITHUB_CREDENTIAL_SCOPE_DENIED')
-        if publication_plan is not None:
+        if self.mode == 'LIVE':
             owner=listed[0].get('owner')
             require(listed[0].get('private') is False and type(owner) is dict
                     and owner.get('id')==account['id'] and owner.get('login')==account['login'],

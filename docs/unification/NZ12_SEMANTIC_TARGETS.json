@@ -11418,8 +11418,8 @@
     },
     "runtime/mcp_bridge/github_remote.py": {
       "path": "runtime/mcp_bridge/github_remote.py",
-      "git_blob": "8d42fa075df787e2987d9200f4ad3375e81a4b41",
-      "sha256": "8d1cb745ff78e6900a805f3901ee8614ccd29e7904e2eefb2d96c3b41ff21dde",
+      "git_blob": "9bf05df44153acfac1f935debe1372bdecd2b520",
+      "sha256": "7ab1344fb87dc118a573509efc798ded2694d89679ffa0cbe46a8743758a251a",
       "definitions": [
         {
           "name": "owner_github_app_root",
@@ -11455,19 +11455,19 @@
         },
         {
           "name": "_require_workflow_free_base",
-          "line": 310
+          "line": 318
         },
         {
           "name": "require_workflow_policy",
-          "line": 315
+          "line": 323
         },
         {
           "name": "GitHubCreateOnly",
-          "line": 325
+          "line": 333
         },
         {
           "name": "read_demo_base",
-          "line": 629
+          "line": 637
         },
         {
           "name": "__init__",
@@ -11499,63 +11499,63 @@
         },
         {
           "name": "github_entries",
-          "line": 319
+          "line": 327
         },
         {
           "name": "__init__",
-          "line": 332
+          "line": 340
         },
         {
           "name": "_call",
-          "line": 376
+          "line": 384
         },
         {
           "name": "_repo",
-          "line": 415
+          "line": 423
         },
         {
           "name": "_main",
-          "line": 421
+          "line": 429
         },
         {
           "name": "_head",
-          "line": 430
-        },
-        {
-          "name": "_require_head",
-          "line": 433
-        },
-        {
-          "name": "_read_base_tree",
           "line": 438
         },
         {
+          "name": "_require_head",
+          "line": 441
+        },
+        {
+          "name": "_read_base_tree",
+          "line": 446
+        },
+        {
           "name": "preflight",
-          "line": 447
+          "line": 455
         },
         {
           "name": "execute",
-          "line": 461
+          "line": 469
         },
         {
           "name": "_draft_identity",
-          "line": 512
+          "line": 520
         },
         {
           "name": "_commit",
-          "line": 518
+          "line": 526
         },
         {
           "name": "readback",
-          "line": 529
+          "line": 537
         },
         {
           "name": "get",
-          "line": 637
+          "line": 645
         },
         {
           "name": "post",
-          "line": 475
+          "line": 483
         }
       ],
       "symbolic_callees": [
@@ -11722,8 +11722,8 @@
         "value.get().get",
         "value[data].get"
       ],
-      "call_site_count": 579,
-      "call_sites_sha256": "fab911c7c77560024905064163d0aef3f864d03fe7f53de5cf3ebdf0e2a7fad1"
+      "call_site_count": 584,
+      "call_sites_sha256": "6c09120ee8c128fe2f1bc80ab36d4fda552512cfb7e4eec3f1aea9540e329a0b"
     },
     "runtime/mcp_bridge/contracts.py": {
       "path": "runtime/mcp_bridge/contracts.py",
@@ -17198,8 +17198,8 @@
     },
     "runtime/meta_hackathon/runtime_adapter.py": {
       "path": "runtime/meta_hackathon/runtime_adapter.py",
-      "git_blob": "5e8c57eff73c94c39ade74002af59ce0636032a0",
-      "sha256": "d4e22a68da23a4c7effe377fc1049c3fc1f55aa7b917274181eae35ba249eed9",
+      "git_blob": "f0121d52cfe8052608b42d7609b71bd5f58176cb",
+      "sha256": "ad01549cc76d19973cd5e19a05f754a47f700fbae790a75ee53fe12338093b25",
       "definitions": [
         {
           "name": "__getattr__",

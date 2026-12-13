@@ -92,7 +92,7 @@ _ADAPTER_MANIFESTS = _catalog((
         redaction=("PUBLIC_SOURCE_TEXT_ONLY",), audit=("SIGNED_SOURCE_INSPECTION",),
     ),
     _declare(
-        GITHUB_PUBLICATION_ADAPTER, "ef42ca0374488e4b3296678c59466b970bcb5be4803b86b8444a5b140eedca27",
+        GITHUB_PUBLICATION_ADAPTER, "1c4db6b34079aba969d7984518f32e94ccb303681007996de0be892abbbe3ce6",
         ("runtime/mcp_bridge/github_remote.py", "runtime/meta_hackathon/github_write.py",
          "runtime/mission/coding_mission.py", "runtime/mission/coding_publication.py", "runtime/mission/git_publish.py",
          "runtime/mission/git_objects.py", "runtime/mission/github_qualification.py",
@@ -115,7 +115,7 @@ _ADAPTER_MANIFESTS = _catalog((
         audit=("SIGNED_APPROVAL", "ONE_ARTIFACT_PLAN", "DURABLE_STEP_MARKERS", "SIGNED_EFFECT_RECEIPT"),
     ),
     _declare(
-        GITHUB_COLLABORATION_ADAPTER, "4de937e1ec61abab2d13ae69d3e079d83d01214b05f39263055ac2fc693a5d52",
+        GITHUB_COLLABORATION_ADAPTER, "106edb9a59fb54f5b3b9dc80c7c11a865cca07dfa42bd2fca184441e733b1b3a",
         ("runtime/mcp_bridge/github_collaboration.py", "runtime/mcp_bridge/github_remote.py",
          "runtime/mission/coding_collaboration.py", "runtime/mission/coding_mission.py",
          "runtime/mission/github_collaboration.py"),
@@ -141,7 +141,7 @@ _ADAPTER_MANIFESTS = _catalog((
         audit=("SIGNED_APPROVAL", "DURABLE_ATTEMPT_AND_ACK", "SIGNED_EFFECT_RECEIPT"),
     ),
     _declare(
-        GITHUB_CI_ADAPTER, "8d84ec370d571ee33758b069629764dc9cef18c21ea64be4c2beb8af5e082b1b",
+        GITHUB_CI_ADAPTER, "014405d0e61419d93410f75cd164ad1a55ef95de3fa907806bb17655ba9c6da2",
         ("runtime/mcp_bridge/github_ci.py", "runtime/mcp_bridge/github_remote.py",
          "runtime/mission/coding_ci.py", "runtime/mission/coding_mission.py"),
         version=2,

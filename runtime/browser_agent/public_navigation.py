@@ -210,12 +210,13 @@ def _chromium_receipt(request, doc, content_type, source, mode):
     receipt = {'operation': CHROMIUM_OPERATION, 'request_id': request.request_id,
                'request_sha256': request.digest, 'origin': request.origin,
                'transport': CHROMIUM_TRANSPORT, 'state': 'OBSERVED', 'transport_closed': True,
-               'chromium': LIVE_BLOCKER, 'render_mode': mode, 'source_sha': source[0],
+               'chromium': 'ISOLATED_DOM_VERIFIED' if mode == 'SPARK_BROKERED_DOM' else LIVE_BLOCKER,
+               'render_mode': mode, 'source_sha': source[0],
                'capsule_digest': source[1], 'document_sha256': doc.document_sha256,
                'binding_sha256': _render_binding(request, doc.final_url, content_type,
                                                  doc.document_sha256, source, mode),
                'data_sha256': canonical_sha256(asdict(doc)), 'worker_closed': True,
-               'chromium_launched': mode == 'NETWORKLESS_CHROMIUM',
+               'chromium_launched': mode in ('NETWORKLESS_CHROMIUM', 'SPARK_BROKERED_DOM'),
                'profile_cleanup': 'SIMULATED' if mode == 'OFFLINE_FIXTURE' else 'VERIFIED',
                'automatic_retry': False}
     return {**receipt, 'receipt_sha256': canonical_sha256(receipt)}
@@ -233,15 +234,34 @@ class PublicNavigationBroker:
             raise ValueError('BROWSER_OFFLINE_FIXTURE_DENIED')
         self._source = _source()
         self._chromium = chromium
+        self._spark = None
         self._offline_fixture = offline_fixture
         self._wire = offline_fixture.wire if offline_fixture else offline_wire
 
+    def activate_spark(self, qualification):
+        from runtime.mission.spark_p1_qualification import SparkP1Qualification
+
+        if (type(qualification) is not SparkP1Qualification or self._wire is not None
+                or qualification.chat.connect.browser_broker is not self
+                or qualification.verified_source != self._source or not qualification.private_site_sha256):
+            raise ExactCallError('P1_RECEIPT_UNVERIFIED')
+        self._check_source()
+        self._spark = qualification
+
+    @property
+    def spark_enabled(self):
+        from runtime.browser_agent.chrome_process_read import agent_preview_blocker
+        return bool(self._spark and not self._spark.chat.closed
+                    and self._spark.verified_source == self._source and not agent_preview_blocker())
+
     @property
     def chromium_enabled(self):
-        return self._chromium
+        return self._chromium or self.spark_enabled
 
     @property
     def _render_mode(self):
+        if self.spark_enabled:
+            return 'SPARK_BROKERED_DOM'
         return 'OFFLINE_FIXTURE' if self._offline_fixture else 'NETWORKLESS_CHROMIUM'
 
     def _check_source(self):
@@ -305,8 +325,22 @@ class PublicNavigationBroker:
         binding = _render_binding(request, final_url, content_type, body_sha256, self._source, mode)
         fixture = self._offline_fixture
         try:
-            ack = render_broker_document(body, content_type, binding, self._source, cancel=cancel,
-                                         deadline=deadline, fixture_runner=fixture.run if fixture else None)
+            if mode == 'SPARK_BROKERED_DOM':
+                from runtime.browser_agent.sparkhat_browser.document import render
+                from runtime.mission.modular_commander import _browser_slot
+
+                if not _browser_slot.acquire(blocking=False):
+                    raise ExactCallError('MOD_BROWSER_BUSY')
+                try:
+                    ack = render(body, content_type, final_url, binding, self._source,
+                                 self._spark.private_site_sha256, cancel=cancel, deadline=deadline)
+                finally:
+                    _browser_slot.release()
+            elif self._chromium:
+                ack = render_broker_document(body, content_type, binding, self._source, cancel=cancel,
+                                             deadline=deadline, fixture_runner=fixture.run if fixture else None)
+            else:
+                raise ExactCallError(LIVE_BLOCKER)
         except BrowserReadError as error:
             cancel.check(deadline)
             code = error.code

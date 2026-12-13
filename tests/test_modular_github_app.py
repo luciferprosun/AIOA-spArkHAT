@@ -98,7 +98,7 @@ class GitHubFixture:
             assert payload == {'repository_ids': [19], 'permissions': READ_PERMISSIONS}
         else:
             assert payload is None
-        if path.startswith(INSTALLATION):
+        if path.startswith(INSTALLATION) or path == ROOT + '/installation':
             self.jwt = bearer
             header, claims, signature = bearer.split('.')
             self.key.public_key().verify(base64.urlsafe_b64decode(signature + '=='), f'{header}.{claims}'.encode(),
@@ -106,7 +106,7 @@ class GitHubFixture:
             assert json.loads(base64.urlsafe_b64decode(claims + '==='))['iss'] == 'fixture-app-client'
         else:
             assert bearer == TOKEN
-        status, response = self.responses[path]
+        status, response = self.responses[INSTALLATION if path == ROOT + '/installation' else path]
         if self.mutate:
             status, response = self.mutate(path, status, response)
         return status, response if isinstance(response, bytes) else encoded(response)
@@ -167,7 +167,7 @@ def test_owner_enrollment_and_private_reads_with_receipts(runtime, tmp_path):
     assert not upstream.calls
     binding = enroll(question, owner)
     assert binding['receipt']['transport'] == 'OFFLINE_GITHUB_APP_FIXTURE'
-    assert binding['receipt']['upstream']['http_statuses'] == {'installation': [200], 'token': [201], 'token_scope': [200]}
+    assert binding['receipt']['upstream']['http_statuses'] == {'installation': [200], 'repository_installation': [200], 'token': [201], 'token_scope': [200]}
     assert connection(question, owner)['state'] == 'CONNECTED'
     assert connection(question, other)['enrollment'] is None
     assert 'connect_proposal' not in prepare(question, other, prompt(PATH))
@@ -181,7 +181,7 @@ def test_owner_enrollment_and_private_reads_with_receipts(runtime, tmp_path):
         assert result['data']['visibility'] == 'private'
         assert result['receipt']['upstream']['identity']['account_id'] == 23
         statuses = result['receipt']['upstream']['http_statuses']
-        assert statuses == {'installation': [200], 'token': [201], 'token_scope': [200],
+        assert statuses == {'installation': [200], 'repository_installation': [200], 'token': [201], 'token_scope': [200],
                             'repository_read': [200] * (7 if path else 4)}
         assert result['receipt']['provenance']['head_sha'] == HEAD
         if path:
@@ -275,6 +275,9 @@ def test_composer_accepts_exact_enrolled_file_names(runtime, path):
 @pytest.mark.parametrize(('stage', 'error', 'response'), [
     ('installation', 'GITHUB_APP_ACCESS_LOST', (404, {})),
     ('installation', 'GITHUB_INSTALLATION_BINDING', (200, {'id': 17, 'suspended_at': '2026-12-06'})),
+    ('repository_installation', 'GITHUB_APP_REPOSITORY_NOT_VISIBLE', (404, {})),
+    ('repository_installation', 'GITHUB_INSTALLATION_BINDING', (200, {'id': 42})),
+    ('token', 'GITHUB_APP_SCOPED_TOKEN_REJECTED', (422, {'message': 'untrusted'})),
     ('token', 'GITHUB_CREDENTIAL_SCOPE_DENIED', (201, {'permissions': {'contents': 'write'}})),
     ('token_scope', 'GITHUB_CREDENTIAL_SCOPE_DENIED', (200, {'total_count': 2, 'repositories': []})),
     ('repository_read', 'MOD_GITHUB_READ_UNVERIFIED', (200, b'{"id":19,"id":20}')),
@@ -284,7 +287,7 @@ def test_upstream_revocation_wrong_scope_and_malformed_response(runtime, tmp_pat
     question, upstream, owner, _ = runtime
     enroll(question, owner)
     proposal = prepare(question, owner, prompt(PATH))['connect_proposal']
-    path = {'installation': INSTALLATION, 'token': INSTALLATION + '/access_tokens',
+    path = {'installation': INSTALLATION, 'repository_installation': ROOT + '/installation', 'token': INSTALLATION + '/access_tokens',
             'token_scope': TOKEN_SCOPE, 'repository_read': ROOT, 'commit': ROOT + '/git/commits/' + HEAD}[stage]
     upstream.mutate = lambda seen, status, value: response if seen == path else (status, value)
     before = len(upstream.calls)

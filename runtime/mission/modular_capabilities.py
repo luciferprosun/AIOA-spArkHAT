@@ -30,7 +30,9 @@ def runtime_inventory(chat, *, managed=False, model='', model_tools=None, route=
     from runtime.mission.modular_connect import Service
     from runtime.mission.modular_github import OPERATIONS
 
-    from runtime.tools.public_web import search_configured
+    from runtime.tools.public_web import search_provider
+
+    backend = search_provider()
 
     web = chat.web_agent and not managed
     broker = web and chat.connect._available(Service.BROWSER_DOCUMENT)
@@ -48,14 +50,15 @@ def runtime_inventory(chat, *, managed=False, model='', model_tools=None, route=
     return (
         row('public_https', broker, 'BROWSER_DOCUMENT_BROKER_UNBOUND', ('web_fetch',),
             'PublicNavigationBroker.read', 'bounded_https', (('seconds', 10),)),
-        row('spark_browser_public', False, SYSTEM_EGRESS_UNVERIFIED, (),
-            'SparkhatBrowser', 'qualified_chromium', (('seconds', 60),)),
+        row('spark_browser_public', broker and chat.connect.browser_broker.spark_enabled,
+            SYSTEM_EGRESS_UNVERIFIED, ('web_fetch',) if broker and chat.connect.browser_broker.spark_enabled else (),
+            'SparkhatBrowser', 'spark_brokered_dom', (('seconds', 10),)),
         row('zenodo_search', web, 'MOD_SKILL_HELD', ('web_search',), 'public_web.search_zenodo', 'Zenodo',
             (('results', 3), ('query_bytes', 200)), evidence='OBSERVED_RESULT'),
-        row('web_search', web and search_configured() and model_tools is True,
-            'BRAVE_SEARCH_KEY_REQUIRED' if not search_configured() else 'MOD_TOOL_MODEL_REQUIRED',
-            ('web_search',), 'public_web.search_pages', 'Brave Search', (('results', 3), ('query_bytes', 200)),
-            degraded=web and search_configured() and model_tools is None),
+        row('web_search', web and backend is not None and model_tools is True,
+            'SEARCH_PROVIDER_UNAVAILABLE' if backend is None else 'MOD_TOOL_MODEL_REQUIRED',
+            ('web_search',), 'public_web.search_pages', backend.name if backend else 'unavailable', (('results', 3), ('query_bytes', 200)),
+            degraded=web and backend is not None and model_tools is None),
         row('public_download', web, 'MOD_SKILL_HELD', ('web_download',), 'DownloadWireBudget', 'bounded_https',
             DownloadWireBudget.OWNER_SESSION_LIMITS),
         row('github_read', github, 'MOD_GITHUB_SCOPE_DENIED', OPERATIONS, 'CommanderTurn', 'allowlisted_public_get'),
@@ -73,6 +76,7 @@ def runtime_inventory(chat, *, managed=False, model='', model_tools=None, route=
 
 def capability_answer(inventory, *, polish=False):
     states = {item.id: item.readiness for item in inventory}
+    provider = next((item.route for item in inventory if item.id == 'web_search'), '')
     if polish:
         opening = ('Mogę automatycznie odczytać publiczną stronę po podaniu dokładnego adresu HTTPS.'
                    if states['public_https'] == 'READY' else
@@ -81,7 +85,7 @@ def capability_answer(inventory, *, polish=False):
         github = ('Mogę odczytywać publiczne dane z dopuszczonych repozytoriów GitHub.'
                   if states['github_read'] == 'READY' else 'Publiczny odczyt GitHub jest wstrzymany w tym profilu.')
         return ' '.join(filter(None, ('Jestem agentem AIOA spArkHAT.', opening, zenodo, github,
-                      'Mogę wyszukiwać strony przez Brave Search.' if states['web_search'] == 'READY'
+                      f'Mogę wyszukiwać strony przez {provider}.' if states['web_search'] == 'READY'
                       else 'Wyszukiwarka WWW jest niedostępna.',
                       'Stan chronionych funkcji: Chromium ' + states['native_chrome'] +
                       ', zapis GitHub ' + states['github_write'] + '.')))
@@ -91,7 +95,7 @@ def capability_answer(inventory, *, polish=False):
     github = ('I can read public data from allowlisted GitHub repositories.' if states['github_read'] == 'READY'
               else 'Public GitHub reads are held for this profile.')
     return ' '.join(filter(None, ('I am the AIOA spArkHAT agent.', opening, zenodo, github,
-                  'I can search the web with Brave Search.' if states['web_search'] == 'READY'
+                  f'I can search the web with {provider}.' if states['web_search'] == 'READY'
                   else 'General web search is unavailable.',
                   'Protected capabilities: Chromium ' + states['native_chrome'] + ', GitHub write ' +
                   states['github_write'] + '.')))

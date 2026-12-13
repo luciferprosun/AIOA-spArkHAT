@@ -117,7 +117,7 @@ def test_zenodo_search_limits_target_and_uses_record_ids(monkeypatch):
 
     monkeypatch.setattr(public_web, '_get', get)
     assert public_web.search_zenodo('LSC theory', None, 100, protected=protected) == {
-        'index': 'Zenodo', 'results': [{'url': 'https://zenodo.org/records/42',
+        'index': 'Zenodo', 'returned': 1, 'status': 'SEARCH_OBSERVED', 'results': [{'url': 'https://zenodo.org/records/42',
                                        'title': 'Theory record', 'snippet': 'Observed abstract',
                                        'doi': '10.5281/zenodo.42'}]}
     for url, search in ((endpoint, False), ('https://zenodo.org/api/deposit/depositions?q=LSC', True),

@@ -246,7 +246,7 @@ SOURCE_FILES += ('runtime/providers/coding_contracts.py','runtime/meta_hackathon
 SOURCE_FILES += ('runtime/browser_agent/sparkhat_browser/__init__.py',
                  'runtime/browser_agent/sparkhat_browser/allowlist.py',
                  'runtime/browser_agent/sparkhat_browser/profile.py',
-                 'runtime/browser_agent/sparkhat_browser/browser.py',
+                 'runtime/browser_agent/sparkhat_browser/browser.py', 'runtime/browser_agent/sparkhat_browser/document.py',
                  'runtime/browser_agent/sparkhat_browser/handover.py',
                  'runtime/browser_agent/sparkhat_browser/cli.py',
                  'runtime/browser_agent/sparkhat_browser/__main__.py',

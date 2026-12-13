@@ -20,7 +20,7 @@ _EXACT_HTTP = "OPENAI_COMPATIBLE_EXACT_HTTP"
 PROVIDER_DECLARATIONS = (
     {
         "adapter_id": OPENROUTER_ADAPTER,
-        "implementation_sha256": "6052500bc6b48cbc81dab4377b1a4fe5854758d081ff5a75dacf1f6d37e174ac",
+        "implementation_sha256": "3aee5100af2a3ed82e16d0efb11bd5a28cc33016138a11aa431f4e34928415d3",
         "version": 2,
         "source_files": (
             "runtime/critical_loop/fixture.py",
@@ -57,7 +57,7 @@ PROVIDER_DECLARATIONS = (
     },
     {
         "adapter_id": NEBIUS_ADAPTER,
-        "implementation_sha256": "4d910f38066fc8c887307677e5ae93d11d0f9a883ef8692299c987cff44aaff2",
+        "implementation_sha256": "7fe5e666d8d0c9592da9ff94b660d350d1b29011ad7d38f3a9934c47b46da130",
         "version": 2,
         "source_files": (
             "runtime/providers/config.py",
@@ -91,7 +91,7 @@ PROVIDER_DECLARATIONS = (
     },
     {
         "adapter_id": NVIDIA_ADAPTER,
-        "implementation_sha256": "e75e102fdf95b228e0fa686a5f0e32610ac63418c0283ba615d078a203ceece0",
+        "implementation_sha256": "a1c3144b913c8fd4b048e8e0d1b1c084ece9f343827e4500b480a476639f0d2e",
         "source_files": (
             "runtime/mission/agent_identity.py",
             "runtime/mission/lite_cli.py",

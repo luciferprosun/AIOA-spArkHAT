@@ -39,6 +39,7 @@ class SparkP1Qualification:
         self.private_site_sha256 = private_site_sha256
         self.active = None
         self.receipt = None
+        self.verified_source = None
 
     def _expire_at(self, review, expires):
         if review.timer:
@@ -187,6 +188,16 @@ class SparkP1Qualification:
                     self._dispose(review)
                     receipt = {**approved, **receipt}
                     self.chat.connect._settle_lab_claim(path, receipt)
+                    # A stored JSON claim alone never enables a new process or a different release.
+                    if (receipt.get('state') == 'LIVE_PASS' and self.private_site_sha256
+                            and type(review.bridge) is P1QualificationBridge
+                            and review.plan.get('private_site_sha256') == self.private_site_sha256
+                            and self.chat.connect.browser_broker is not None and not self.chat.closed):
+                        self.verified_source = tuple(review.plan['source'])
+                        try:
+                            self.chat.connect.browser_broker.activate_spark(self)
+                        except ExactCallError:
+                            self.verified_source = None
                 finally:
                     self.chat.pending.pop(owner)
                     _browser_slot.release()

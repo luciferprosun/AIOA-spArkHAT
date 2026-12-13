@@ -17,7 +17,7 @@ from providers.exact import CancellationToken, ChatMessage, ExactCallError, Exac
 from providers.modular_nosana import MODEL as NOSANA_SELECTOR, PROMPT as NOSANA_PROMPT
 from providers.openai_compatible import LLAMA_MODEL, LLAMA_SELECTOR, OpenAICompatibleProvider
 from providers.tool_calling import strict_json
-from runtime.browser_agent.public_navigation import TRANSPORT as HTTPS_DOCUMENT
+from runtime.browser_agent.public_navigation import CHROMIUM_TRANSPORT, TRANSPORT as HTTPS_DOCUMENT
 from runtime.core_admission import AdmissionError
 from runtime.critical_loop.review import SUPPORTED_ROLES
 from runtime.memory_patch.contracts.serialization import canonical_sha256
@@ -225,11 +225,10 @@ class ModularChat:
         if self.web_agent and not managed:
             from runtime.mission.modular_commander import BROWSER, LICENSE, inventory
 
-            from runtime.tools.public_web import search_configured
+            from runtime.tools.public_web import search_backends
 
             status['tools'] = ['web_search', 'web_fetch']
-            status['search_backends'] = {'Zenodo': 'AVAILABLE',
-                                         'Brave Search': 'CONFIGURED' if search_configured() else 'BRAVE_SEARCH_KEY_REQUIRED'}
+            status['search_backends'] = search_backends()
             status['agent_workspace'] = {'documents': True, 'session_memory': True,
                                          'pdf': 'AVAILABLE' if shutil.which('pdftotext') else 'MOD_PDF_PARSER_UNAVAILABLE',
                                          'durable_memory': 'HELD', 'workspace_commit': 'HELD',
@@ -657,7 +656,14 @@ class ModularChat:
                 plain_read_context = body.get('hat') is None
                 body, intent, hat = self._route_unified(
                     session, body, protected, allowed_hats, bound_pdf=bound_pdf, verified_pdf=bool(pdf_followup))
-                if (self.web_agent and not managed and intent.skill in (Skill.WEB, Skill.PDF, Skill.CHAT)
+                spark_read = (self.web_agent and not managed and intent.skill == Skill.WEB
+                              and intent.exact_read and not intent.issue and not intent.plan_read
+                              and '?' not in intent.exact_read and not bound_pdf and document_guard
+                              and requests_spark_browser(body['prompt'])
+                              and self.connect.chromium_available and self.connect.browser_broker.spark_enabled)
+                if spark_read:
+                    document_transport = CHROMIUM_TRANSPORT
+                elif (self.web_agent and not managed and intent.skill in (Skill.WEB, Skill.PDF, Skill.CHAT)
                         and intent.issue in (None, 'ZENODO_QUERY_SELECTION_REQUIRED')
                         and requests_spark_browser(body['prompt'])):
                     execution = self.connect.public_spark_status(
@@ -743,10 +749,10 @@ class ModularChat:
                 from runtime.tools.public_web import search_configured
 
                 if not search_configured():
-                    return 200, {'state': 'HELD', 'skill': Skill.WEB, 'reason': 'BRAVE_SEARCH_KEY_REQUIRED',
+                    return 200, {'state': 'HELD', 'skill': Skill.WEB, 'reason': 'SEARCH_PROVIDER_UNAVAILABLE',
                                  'model': body['model'], 'task_execution_state': 'HELD', 'automatic_retry': False,
                                  'generation_state': 'NOT_REQUESTED', 'sources': [],
-                                 'reply': 'Brave Search requires a host key. Podaj adres HTTPS lub skonfiguruj Brave Search.'}
+                                 'reply': 'SEARCH_PROVIDER_UNAVAILABLE · Podaj publiczny adres HTTPS. You can still open a public HTTPS URL.'}
             python_execution = bool(intent and intent.python_execution
                                     or coding_mode and self.openrouter_handoff is not None)
             coding_draft = None
@@ -790,7 +796,8 @@ class ModularChat:
 
                 bound_document = self.connect.agent_document(
                     session, body['id'], {intent.exact_read} if bound_read else public_urls(body['prompt']),
-                    protected_url, document_guard, transport=document_transport, exact_query=bound_read)
+                    protected_url, document_guard, transport=document_transport,
+                    exact_query=bound_read and document_transport == HTTPS_DOCUMENT)
             nosana = model == NOSANA_SELECTOR and self.nosana is not None
             compatible = None
             model_tools = None
@@ -955,6 +962,7 @@ class ModularChat:
                 adapter = ('WebAgentTurn.run_zenodo_search' if zenodo_read or planned_search else
                            'public_web.search_zenodo' if zenodo_query else
                            'public_web.download_public' if download_auto else
+                           'PublicNavigationBroker.render' if bound_read and document_transport == CHROMIUM_TRANSPORT else
                            'PublicNavigationBroker.read' if bound_read else
                            'CoreCapabilityInventory' if capability_auto else
                            'AgentDocuments.verified_download' if pdf_followup else
@@ -966,6 +974,7 @@ class ModularChat:
                     ('web_search',) if zenodo_query else
                     agent_turn.operation_names() if agent_mode else (),
                     'session_workspace' if pdf_followup else 'core' if capability_auto else
+                    'spark_brokered_dom' if bound_read and document_transport == CHROMIUM_TRANSPORT else
                     'bounded_http' if deterministic else provider_route or 'local',
                     (ZENODO_INDEX,) if planned_search else scope,
                     'PUBLIC_READ' if planned_search or deterministic and not pdf_followup else 'SESSION_ADMISSION',
@@ -1404,7 +1413,10 @@ class ModularChat:
                         and agent_state in ('NO_TOOL_CALL', 'WEB_UNAVAILABLE', 'BROKER_DOWNLOAD_UNAVAILABLE')):
                     # A provider completion is not an observed external result.
                     outcome = agent_state
-                    reply = 'The requested external operation has not been verified. See Activity and receipts.'
+                    if agent_turn.execution and agent_turn.execution.get('reason'):
+                        reply = 'Odczyt niepotwierdzony / Read unverified · ' + agent_turn.execution['reason']
+                    else:
+                        reply = 'The requested external operation has not been verified. See Activity and receipts.'
                 if (deterministic or plan_read or planned_search and intent.skill == Skill.WEB
                         or agent_turn and agent_turn.execution and agent_turn.execution.get('adapter') == 'public_web.search_pages'):
                     outcome = agent_state

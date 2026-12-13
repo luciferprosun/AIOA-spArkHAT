@@ -532,7 +532,8 @@ class ConnectRegistry:
                 receipt.update(state='STOPPED' if cancel.cancelled else 'UNAVAILABLE',
                                reason=error.code if isinstance(error, ExactCallError) else 'CORE_ADMISSION_DENIED')
                 if account and receipt['reason'] in {
-                    'GITHUB_APP_ACCESS_LOST', 'GITHUB_INSTALLATION_BINDING', 'GITHUB_CREDENTIAL_SCOPE_DENIED',
+                    'GITHUB_APP_ACCESS_LOST', 'GITHUB_APP_REPOSITORY_NOT_VISIBLE',
+                    'GITHUB_APP_SCOPED_TOKEN_REJECTED', 'GITHUB_INSTALLATION_BINDING', 'GITHUB_CREDENTIAL_SCOPE_DENIED',
                     'GITHUB_PRIVATE_CREDENTIAL_REQUIRED', 'MOD_GITHUB_PRIVATE_REPOSITORY_REQUIRED',
                 }:
                     connection.disconnect(private=True)

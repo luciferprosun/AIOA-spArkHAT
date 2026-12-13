@@ -2,6 +2,7 @@
 import http.client
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import date
 import hashlib
 from html.parser import HTMLParser
@@ -22,9 +23,11 @@ from providers.exact import CancellationToken, ExactCallError, _SettlementHTTPRe
 from runtime.secret_redaction import contains_sensitive_material, redact_sensitive_text
 
 _SEARCH_HOST = 'api.search.brave.com'
+_WIBY_HOST = 'wiby.me'
 _ZENODO_HOST = 'zenodo.org'
 _SEARCH_ENDPOINTS = {
     _SEARCH_HOST: '/res/v1/web/search',
+    _WIBY_HOST: '/json/',
     _ZENODO_HOST: '/api/records',
 }
 _MAX_BYTES = 512 * 1024
@@ -539,12 +542,52 @@ def _brave_key():
     return value
 
 
+@dataclass(frozen=True)
+class SearchProvider:
+    name: str
+    host: str
+    attribution: str | None = None
+
+    def endpoint(self, query):
+        return f'https://{self.host}{_SEARCH_ENDPOINTS[self.host]}?' + urlencode(query)
+
+
+BRAVE = SearchProvider('Brave Search', _SEARCH_HOST)
+WIBY = SearchProvider('Wiby', _WIBY_HOST, 'https://wiby.me/')
+ZENODO = SearchProvider('Zenodo', _ZENODO_HOST)
+
+
+def search_provider():
+    """Only host configuration selects an endpoint. Never retry a failed query elsewhere."""
+    selection = os.environ.get('AIOA_SEARCH_PROVIDER', 'auto').strip().casefold()
+    if selection in ('auto', 'brave'):
+        try:
+            _brave_key()
+            return BRAVE
+        except ExactCallError:
+            if selection == 'brave':
+                return None
+    return WIBY if selection in ('auto', 'wiby') else None
+
+
 def search_configured():
-    try:
-        _brave_key()
-    except ExactCallError:
-        return False
-    return True
+    return search_provider() is not None
+
+
+def search_backends():
+    provider = search_provider()
+    return {'Zenodo': 'AVAILABLE',
+            'WWW': provider.name if provider else 'SEARCH_PROVIDER_UNAVAILABLE',
+            'Brave Search': 'CONFIGURED' if provider is BRAVE else 'OPTIONAL',
+            'Google': 'MANUAL_ONLY'}
+
+
+def _candidates(provider, rows, returned):
+    result = {'index': provider.name, 'results': rows, 'returned': returned,
+              'status': 'SEARCH_OBSERVED' if rows else 'NO_RELEVANT_RESULTS' if returned else 'NO_RESULTS'}
+    if provider.attribution:
+        result['attribution'] = provider.attribution
+    return result
 
 
 def relevant_results(query, rows):
@@ -564,21 +607,33 @@ def relevant_results(query, rows):
 
 
 def search_pages(query, cancel, deadline, *, protected):
-    key = _brave_key()
+    provider = search_provider()
+    if provider is None:
+        raise ExactCallError('SEARCH_PROVIDER_UNAVAILABLE')
+    key = os.environ.get('BRAVE_SEARCH_API_KEY', '')
     if (type(query) is not str or not query.strip() or not query.isprintable()
-            or len(query.encode()) > 200 or len(query.split()) > 75 or key in unquote(query)
+            or len(query.encode()) > 200 or len(query.split()) > 75 or (key and key in unquote(query))
             or protected(query) or protected(unquote(query))):
         raise ExactCallError('WEB_PROTECTED_VALUE')
-    endpoint = f'https://{_SEARCH_HOST}{_SEARCH_ENDPOINTS[_SEARCH_HOST]}?'
-    params = {'q': query, 'count': 5, 'result_filter': 'web', 'text_decorations': 'false'}
-    _, _, body, truncated = _get(endpoint + urlencode(params), cancel, deadline, search=True, protected=protected)
+    params = {'q': query}
+    if provider is BRAVE:
+        params.update(count=5, result_filter='web', text_decorations='false')
+    _, _, body, truncated = _get(provider.endpoint(params), cancel, deadline, search=True, protected=protected)
     try:
         payload = json.loads(body)
-        if truncated or type(payload) is not dict or 'web' not in payload or 'error' in payload:
+        if truncated:
             raise ValueError
-        pages = [] if payload['web'] is None else payload['web']['results']
-        if type(pages) is not list or len(pages) > 5:
-            raise ValueError
+        if provider is WIBY:
+            if type(payload) is not list or len(payload) > 20:
+                raise ValueError
+            pages = [{'url': hit['URL'], 'title': hit['Title'],
+                      'description': hit.get('Snippet') or hit.get('Description')} for hit in payload]
+        else:
+            if type(payload) is not dict or 'web' not in payload or 'error' in payload:
+                raise ValueError
+            pages = [] if payload['web'] is None else payload['web']['results']
+            if type(pages) is not list or len(pages) > 5:
+                raise ValueError
         rows = []
         seen = set()
         for page in pages:
@@ -590,15 +645,14 @@ def search_pages(query, cancel, deadline, *, protected):
             except ExactCallError:
                 continue
             title, snippet = _visible(title), _visible(description or '')
-            if (not title or url in seen or any(key in value or protected(value, detect_common=False)
+            if (not title or url in seen or any((key and key in value) or protected(value, detect_common=False)
                                                for value in (unquote(url), title, snippet))):
                 continue
             seen.add(url)
             rows.append({'url': url, 'title': redact_sensitive_text(title)[:180],
                          'snippet': redact_sensitive_text(snippet)[:350]})
         results = relevant_results(query, rows)[:3]
-        return {'index': 'Brave Search', 'results': results, 'returned': len(pages),
-                'status': 'SEARCH_OBSERVED' if results else 'NO_RELEVANT_RESULTS' if pages else 'NO_RESULTS'}
+        return _candidates(provider, results, len(pages))
     except (ValueError, KeyError, TypeError, RecursionError, AttributeError):
         raise ExactCallError('WEB_SEARCH_RESPONSE_INVALID') from None
 
@@ -608,8 +662,7 @@ def search_zenodo(query, cancel, deadline, *, protected):
     if (type(query) is not str or not query.strip() or not query.isprintable()
             or len(query.encode('utf-8')) > 200 or protected(query) or protected(unquote(query))):
         raise ExactCallError('WEB_PROTECTED_VALUE')
-    endpoint = f'https://{_ZENODO_HOST}{_SEARCH_ENDPOINTS[_ZENODO_HOST]}?'
-    _, _, body, truncated = _get(endpoint + urlencode({'q': query, 'size': 3}), cancel, deadline,
+    _, _, body, truncated = _get(ZENODO.endpoint({'q': query, 'size': 3}), cancel, deadline,
                                  search=True, protected=protected)
     try:
         records = json.loads(body)['hits']['hits']
@@ -655,7 +708,7 @@ def search_zenodo(query, cancel, deadline, *, protected):
                 if authors:
                     observed.update(authors=authors, author_list_partial=len(authors) != len(creators))
             results.append(observed)
-        return {'index': 'Zenodo', 'results': results}
+        return _candidates(ZENODO, results, len(records))
     except (ValueError, KeyError, TypeError, RecursionError):
         raise ExactCallError('WEB_SEARCH_RESPONSE_INVALID') from None
 

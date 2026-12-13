@@ -86,6 +86,10 @@ class GitHubAppReadProvider:
             evidence['http_statuses'].setdefault(stage, []).append(code)
             cancel.check(deadline)
             if code != status:
+                if stage == 'repository_installation' and code == 404:
+                    raise ExactCallError('GITHUB_APP_REPOSITORY_NOT_VISIBLE')
+                if stage == 'token' and code == 422:
+                    raise ExactCallError('GITHUB_APP_SCOPED_TOKEN_REJECTED')
                 reason = 'GITHUB_APP_ACCESS_LOST' if code in (401, 403, 404, 422) else 'GITHUB_APP_UPSTREAM_UNAVAILABLE'
                 raise ExactCallError(reason)
             return raw
@@ -115,6 +119,18 @@ class GitHubAppReadProvider:
         require(expected_identity is None or all(expected_identity.get(key) == value
                                                  for key, value in identity.items()),
                 'GITHUB_INSTALLATION_BINDING')
+        # An installation on an account does not imply access to this repository.
+        # Check membership before requesting a repository-scoped token.
+        selected = get('repository_installation', f'/repos/{repository}/installation', jwt)
+        require(type(selected) is dict and all(
+                    selected.get(k) == installation[k]
+                    for k in ('id', 'app_id', 'target_id', 'target_type', 'repository_selection'))
+                and selected.get('suspended_at', True) is None
+                and type(selected.get('account')) is dict
+                and selected['account'].get('id') == identity['account_id']
+                and selected['account'].get('login') == owner
+                and selected.get('permissions') == granted, 'GITHUB_INSTALLATION_BINDING')
+        evidence['repository_installation_verified'] = True
         value = strict_json(call('token', 'POST', installation_path + '/access_tokens',
                                  {'repository_ids': [repository_id], 'permissions': READ_PERMISSIONS}, jwt, 201),
                             limit=RESPONSE_LIMIT)

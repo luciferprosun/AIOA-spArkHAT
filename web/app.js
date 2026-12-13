@@ -3038,7 +3038,7 @@ async function mountModularChat() {
   modelControls.append(labeled('Model', models));
   if (view.search_backends) {
     const backends = Object.entries(view.search_backends).map(([name, state]) =>
-      name + ' · ' + (state === 'BRAVE_SEARCH_KEY_REQUIRED' ? 'HELD (key required)' : state));
+      name + ' · ' + state);
     modelControls.append(node('span', backends.join(' | ')));
   }
   if (/^[a-f0-9]{40}$/.test(activeRelease || '')) {
@@ -3666,6 +3666,8 @@ async function mountModularChat() {
       CONNECT_SCOPE_DENIED: 'Use the exact repository, branch and optional file enrolled in this session.',
       CONNECT_EXPIRED: 'This approval expired. Check the enrollment in Settings → Connections and prepare the read again.',
       CONNECT_NO_REPLAY: 'This request was already claimed. Check its receipt before preparing a new read.',
+      GITHUB_APP_REPOSITORY_NOT_VISIBLE: 'GitHub App cannot see this repository. Check the selected repositories in the installation. Sprawdź listę repozytoriów instalacji GitHub App.',
+      GITHUB_APP_SCOPED_TOKEN_REJECTED: 'GitHub rejected the token scope (422). Sprawdź ID repozytorium i uprawnienia aplikacji. No automatic retry.',
       GITHUB_APP_ACCESS_LOST: 'GitHub rejected access. Check the installation and repository selection on GitHub, then enroll again.',
       GITHUB_INSTALLATION_BINDING: 'Check the protected installation ID, GitHub account and selected repository access.',
       GITHUB_CREDENTIAL_SCOPE_DENIED: 'GitHub did not confirm the requested read-only scope. Check the installation on GitHub.',
@@ -3897,6 +3899,13 @@ async function mountModularChat() {
       restoreRecovery();
       const skill = result.skill || (managedCodingModel ? 'coding_draft' : 'conversation');
       const answer = answerMessage(labels[skill] + ' · ' + (result.model || 'AIOA Core'), result.reply);
+      if (result.execution?.attribution === 'https://wiby.me/') {
+        const credit = node('a', 'Wiby · ograniczony indeks WWW / limited web index');
+        credit.href = 'https://wiby.me/';
+        credit.target = '_blank';
+        credit.rel = 'noopener noreferrer';
+        answer.append(credit);
+      }
       appendSources(answer, result.sources);
       workspace?.showResult(answer, result);
       commander?.showResult(result);
