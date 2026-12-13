@@ -456,7 +456,8 @@ class ModularChat:
                            and mission['destination'] is None)
         # Only the existing protected entry points stay in the legacy router.
         # Its public search/URL/continuation predictions cannot select the public tool inventory.
-        if (native_allowed and (mission is None or default_mission) and name is None and context is None
+        if (native_allowed and (mission is None or default_mission) and (name is None or name == 'research')
+                and context is None
                 and not (intent.capability_question or intent.github or requests_spark_browser(prompt))
                 and (intent.skill in (Skill.CHAT, Skill.WEB) or intent.skill == Skill.MISSION
                      and not EXPLICIT_MISSION.match(ACTION.sub('', prompt.strip(), count=1)))
@@ -709,7 +710,8 @@ class ModularChat:
                 native_allowed = (
                     native_context and document_guard is not None and session_expires is not None
                     and body.get('model') not in ('', None, TEST_MODEL, LLAMA_SELECTOR, NOSANA_SELECTOR)
-                    and not {'workspace', 'commander', 'github', 'hat'}.intersection(body)
+                    and not {'workspace', 'commander', 'github'}.intersection(body)
+                    and body.get('hat') in (None, 'research')
                     and not (bound_pdf or download_scope or pdf_followup or search_reference)
                 )
                 body, intent, hat = self._route_unified(

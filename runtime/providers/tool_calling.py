@@ -103,10 +103,11 @@ class ToolObservation:
 
     def message(self, call):
         call.validate()
-        checked(self.namespace in ('untrusted_web_data', 'task_binding', 'capability_discovery'),
+        checked(self.namespace in ('untrusted_web_data', 'untrusted_workspace_data', 'untrusted_commander_data',
+                                   'task_binding', 'capability_discovery'),
                 'TOOL_OBSERVATION_NAMESPACE')
         encoded = json.dumps({self.namespace: self.data}, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-        checked(len(encoded.encode()) <= 16384, 'TOOL_OBSERVATION_BOUNDS')
+        checked(len(encoded.encode()) <= 32768, 'TOOL_OBSERVATION_BOUNDS')
         return ToolMessage('tool', encoded, tool_call_id=call.call_id)
 
 

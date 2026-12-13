@@ -885,6 +885,11 @@ class WebAgentTurn:
                     continue
                 if can_fix and error.code in {'HSCE_SEGMENT_LANGUAGE_MISMATCH', 'HSCE_ANSWER_FORMAT_INVALID'}:
                     correction = True
+                    self.execution['correction'] = {
+                        'state': 'REQUESTED', 'reason': error.code, 'external_effect': False,
+                        'task_id': self.task.task_id, 'receipt_references': sorted(self._task_pages()),
+                    }
+                    persist()
                     guidance = ('Rewrite once with no actions using only already observed evidence. '
                                 f'Reason {error.code}. Current response languages: '
                                 + json.dumps({'main': self.task.language if self.task.status != 'UNBOUND'
