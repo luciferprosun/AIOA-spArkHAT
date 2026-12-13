@@ -14,7 +14,7 @@ from runtime.browser_agent.public_navigation import ChromiumReadback
 from runtime.core_admission import AdmissionError
 from runtime.mission.model_entrypoint import ModelEntrypoint
 from runtime.mission.modular_agent_policy import (
-    MAX_MODEL_ROUNDS, MAX_REPAIRS, MAX_TOOL_ATTEMPTS, TURN_SECONDS, answer_language, source_dois,
+    MAX_MODEL_ROUNDS, MAX_TOOL_ATTEMPTS, TURN_SECONDS, answer_language, source_dois,
 )
 from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.mission.modular_capabilities import DISCOVER, discover_public_tools, discovery_schema
@@ -760,6 +760,7 @@ class WebAgentTurn:
         guidance = None
         next_tool = None
         schema_repair = None
+        proposal_repair_used = False
         progressive = os.getenv('AIOA_AGENT_PROGRESSIVE_DISCOVERY') == '1'
         visible = set() if progressive else set(self.native_tools)
         discovery_rounds = 0
@@ -811,7 +812,9 @@ class WebAgentTurn:
             if call is not None:
                 fields = strict_json(call.arguments_json)
                 effect = {k: v for k, v in fields.items() if k != 'task'} if call.name != BIND else {}
-                if schema_repair is not None and (call.name, effect) != schema_repair:
+                repair_scope = (call.name, effect.get('outcome'))
+                if schema_repair is not None and (repair_scope != schema_repair[0]
+                        or schema_repair[1] is not None and effect != schema_repair[1]):
                     return self._native_status('HELD', 'HSCE_REPAIR_SCOPE_CHANGED', finish, persist)
                 if call.name == DISCOVER:
                     try:
@@ -832,15 +835,17 @@ class WebAgentTurn:
                                                        budget, persist)
                 if terminal:
                     diagnostic = result.get('diagnostic')
-                    if (diagnostic and diagnostic['repair_allowed'] and not final and schema_repair is None
+                    if (diagnostic and diagnostic['repair_allowed'] and not final and not proposal_repair_used
                             and not self.execution['tool_dispatches'] and len(self.execution['attempts']) == 1
                             and index < MAX_MODEL_ROUNDS - 1):
-                        schema_repair = (call.name, effect)
+                        proposal_repair_used = True
+                        schema_repair = (repair_scope, effect if diagnostic['stage'] == 'TASK_BINDING' else None)
                         diagnostic['remaining_repairs'] = 0
+                        self.execution['attempts'][-1]['repair'] = True
                         self.execution['schema_repair'] = {'state': 'REQUESTED', 'tool': call.name}
                         persist()
-                        guidance = ('Core rejected the proposal before dispatch. Correct only its task schema '
-                                    'and keep the same tool and operation arguments. '
+                        guidance = ('Core rejected the proposal before dispatch. Correct only the indicated schema field '
+                                    'and keep the same tool and task outcome. '
                                     + json.dumps(diagnostic, ensure_ascii=False))
                         continue
                     if diagnostic:
@@ -1042,12 +1047,18 @@ class WebAgentTurn:
             cancel.check(deadline)
         except (ExactCallError, AdmissionError) as error:
             reason = error.code if isinstance(error, ExactCallError) else 'CORE_ADMISSION_DENIED'
-            repair = reason == 'MOD_AGENT_ARGUMENTS_DENIED' and self._repairs_used() < MAX_REPAIRS
-            attempt.update(state='REJECTED_BEFORE_DISPATCH', reason=reason, repair=repair)
+            schema_invalid = reason == 'MOD_AGENT_ARGUMENTS_DENIED'
+            diagnostic = {
+                'stage': 'TOOL_ARGUMENTS', 'reason_code': reason, 'field_path': '',
+                'expected_constraint': 'exact ToolSpec arguments' if schema_invalid else 'current mission admission',
+                'repair_hint': 'Use the declared argument and its type.' if schema_invalid else 'Respect the current scope.',
+                'proposal_digest': attempt['proposal_sha256'], 'dispatch_started': False,
+                'repair_allowed': schema_invalid, 'remaining_repairs': int(schema_invalid),
+            }
+            attempt.update(state='REJECTED_BEFORE_DISPATCH', reason=reason, repair=False, diagnostic=diagnostic)
             persist()
             progress('TOOL_UNAVAILABLE', attempt['tool'], reason)
-            return {'state': attempt['state'], 'reason': reason}, None if repair else (
-                'STOPPED' if cancel.cancelled else 'HELD')
+            return {'reason': reason, 'diagnostic': diagnostic}, 'STOPPED' if cancel.cancelled else 'HELD'
         if spec.name == 'web_search' and self.native.backend is public_web.BRAVE:
             try:
                 budget.reserve_brave()
@@ -1161,9 +1172,6 @@ class WebAgentTurn:
         self.execution.update(status=state, reason=reason)
         persist()
         return (f'Stan operacji / Operation status · {state} · {reason}.', finish, state)
-
-    def _repairs_used(self):
-        return sum(row.get('repair') is True for row in self.execution['attempts'])
 
     def _native_model_ack(self, index):
         ids = [row['generation_sha256'] for row in self.generations]

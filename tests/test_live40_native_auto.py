@@ -365,7 +365,7 @@ def test_search_limit_covers_both_indexes_before_transport(hub):
 
 
 @pytest.mark.parametrize('bad_final', (False, True))
-def test_six_dispatches_and_eight_attempts_end_in_a_tool_free_round(hub, monkeypatch, bad_final):
+def test_six_dispatches_and_one_repair_end_in_a_tool_free_round(hub, monkeypatch, bad_final):
     urls = [ORIGIN + f'/programme-{i}' for i in range(3)]
     get_index = hub.get_index
 
@@ -379,8 +379,7 @@ def test_six_dispatches_and_eight_attempts_end_in_a_tool_free_round(hub, monkeyp
     hub.wire.answers *= len(urls)
     hub.wire.responses = [hub.wire.ok(b'<title>Forest programme</title><p>Trees were measured.</p>') for _ in urls]
     prompt = 'Find three forestry programmes and read their websites.'
-    hub.responses = [bound('web_search', {'wrong': 'forest'}, prompt, ident='bad1'),
-                     tool('web_search', {'wrong': 'woodland'}, 'bad2')]
+    hub.responses = [bound('web_search', {'wrong': 'forest'}, prompt, ident='bad1')]
     for i, url in enumerate(urls):
         hub.responses.extend((tool('web_search', {'query': f'forest projects {i}'}, f'query{i}'),
                               tool('web_fetch', {'url': url}, f'read{i}')))
@@ -391,9 +390,9 @@ def test_six_dispatches_and_eight_attempts_end_in_a_tool_free_round(hub, monkeyp
                                                for page in hub.claim()['page_reads'])))
     code, reply = hub.ask(prompt)
     assert code == 200 and reply['state'] == ('MODEL_ERROR' if bad_final else 'PAGE_READ_VERIFIED')
-    assert reply['execution']['tool_dispatches'] == 6 and len(reply['execution']['attempts']) == 8
+    assert reply['execution']['tool_dispatches'] == 6 and len(reply['execution']['attempts']) == 7
     assert len(hub.searches) == len(hub.wire.requests) == 3
-    assert len(hub.posts) == 9 and 'tools' not in hub.posts[-1]
+    assert len(hub.posts) == 8 and 'tools' not in hub.posts[-1]
     if bad_final:
         assert reply['execution']['final_rejection']['dispatch_state'] == 'NOT_SENT'
 
@@ -431,12 +430,12 @@ def test_discarded_call_id_cannot_be_replayed_in_a_later_response(hub):
     assert len(hub.posts) == 2 and len(hub.searches) == 1 and not hub.wire.requests
 
 
-def test_only_two_pre_dispatch_repairs(hub):
+def test_only_one_pre_dispatch_repair(hub):
     hub.responses = [bound('web_search', {'wrong': 'one'}, 'Find an interesting article about forests.')]
     hub.responses.extend(tool('web_search', {'wrong': x}, x) for x in ('two', 'three'))
     code, reply = hub.ask('Find an interesting article about forests.')
     assert code == 200 and reply['state'] == 'HELD'
-    assert [row['repair'] for row in reply['execution']['attempts']] == [True, True, False]
+    assert [row['repair'] for row in reply['execution']['attempts']] == [True, False]
     assert not hub.searches
 
 
