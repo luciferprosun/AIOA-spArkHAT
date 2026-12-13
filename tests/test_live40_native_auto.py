@@ -7,6 +7,7 @@ import pytest
 from providers.exact import ExactCallError
 from providers import modular_openrouter
 from runtime.browser_agent.public_navigation import PublicNavigationBroker
+from runtime.mission.model_entrypoint import ToolGrant
 from runtime.mission.modular_chat import CHAT
 from runtime.mission.question import QuestionMission
 from runtime.tools import public_web
@@ -409,7 +410,45 @@ def test_multiple_calls_are_replaced_without_any_batch_dispatch(hub):
     assert 'rejected the previous multiple-call proposal' in hub.posts[1]['messages'][0]['content']
     assert len(hub.posts[1]['messages']) == 2
     assert [row['function']['name'] for row in hub.posts[1]['tools']] == ['zenodo_search']
+    assert hub.posts[1]['tool_choice'] == {'type': 'function', 'function': {'name': 'zenodo_search'}}
     assert {row['function']['name'] for row in hub.posts[2]['tools']} == {'zenodo_search', 'web_search', 'web_fetch'}
+
+
+def test_repeated_batch_in_named_correction_stops_without_another_send(hub):
+    hub.question.modular.live._catalog[MODEL]['supported_parameters'].remove('parallel_tool_calls')
+    hub.responses = [
+        [tool('web_search', {'query': 'protected wetlands'}), tool('zenodo_search', {'query': 'marshes'}, 'two')],
+        [tool('web_search', {'query': 'salt marsh fieldwork'}), tool('web_search', {'query': 'tidal marsh'}, 'two')],
+    ]
+    code, response = hub.ask('Find and compare reports about salt marshes and protected wetlands.')
+    assert code == 200 and response['state'] == 'MODEL_ERROR'
+    assert len(hub.posts) == 2 and hub.searches == []
+    assert hub.posts[1]['tool_choice'] == {'type': 'function', 'function': {'name': 'web_search'}}
+    first, second = response['execution']['attempts']
+    assert first['repair'] and 'repair' not in second
+    assert first['dispatch_state'] == second['dispatch_state'] == 'NOT_SENT'
+
+
+def test_unverified_read_claim_after_search_requests_a_named_page_read(hub):
+    hub.wire.responses = [hub.wire.ok(b'<title>Research programme</title><p>Survey plots and water depths.</p>')]
+    hub.responses = [tool('web_search', {'query': 'coastal monitoring programme'}),
+                     'I opened the project page and verified the methods.',
+                     tool('web_fetch', {'url': PAGE}, 'read'),
+                     'The programme measures water depths. ' + PAGE]
+    code, response = hub.ask('Find the monitoring programme, open its page and summarize the fieldwork.')
+    assert code == 200 and response['state'] == 'PAGE_READ_VERIFIED'
+    assert response['sources'] == [PAGE] and response['page_reads'][0]['receipt_sha256']
+    assert hub.posts[2]['tool_choice'] == {'type': 'function', 'function': {'name': 'web_fetch'}}
+    assert [row['function']['name'] for row in hub.posts[2]['tools']] == ['web_fetch']
+    assert response['execution']['evidence_followup'] == 'READ_REQUIRED_AFTER_UNVERIFIED_ANSWER'
+
+
+def test_named_tool_choice_cannot_extend_the_single_tool_grant():
+    schemas = [{'type': 'function', 'function': {'name': 'web_fetch'}}]
+    denied = {'type': 'function', 'function': {'name': 'web_search'}}
+    with pytest.raises(ExactCallError) as error:
+        ToolGrant.admit(schemas, denied)
+    assert error.value.code == 'MODEL_TOOL_GRANT_MISMATCH'
 
 
 def test_conversation_may_quote_an_example_without_making_a_read_claim(hub):

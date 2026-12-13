@@ -565,7 +565,7 @@ class WebAgentTurn:
 
         rounds = MAX_MODEL_ROUNDS if self.native is not None and definitions else limit + 1
         guidance = None
-        repair_tool = None
+        next_tool = None
         evidence_prompted = False
         for index in range(rounds):
             final = index == rounds - 1 or self.native is not None and len(self.execution['attempts']) >= limit
@@ -583,9 +583,10 @@ class WebAgentTurn:
                 active = [row for row in definitions if row['function']['name'] == 'web_search']
             elif self.native is None and self.require_read and not self.download and index == 0 and allowed_urls:
                 active = [row for row in definitions if row['function']['name'] == 'web_fetch']
-            if repair_tool is not None and not final:
-                active = [row for row in active if row['function']['name'] == repair_tool]
-            repair_tool = None
+            forced_tool = None if final else next_tool
+            next_tool = None
+            if forced_tool is not None:
+                active = [row for row in active if row['function']['name'] == forced_tool]
             try:
                 reply, finish, call = provider.generate_agent(
                     current_request, turns, active, cancel, deadline, final=final, observe=self._observe,
@@ -595,6 +596,7 @@ class WebAgentTurn:
                     **({'route_sha256': route_sha256} if route_sha256 is not None else {}),
                     **({'guard': generation_guard} if generation_guard is not None else {}),
                     **({'budget': budget} if self.native is not None else {}),
+                    **({'forced_tool': forced_tool} if forced_tool is not None else {}),
                 )
             except ExactCallError as error:
                 if self.native is None:
@@ -606,14 +608,15 @@ class WebAgentTurn:
                         self.execution['attempts'].append(rejected)
                     else:
                         self.execution['final_rejection'] = rejected
-                    if (not final and error.code == 'MOD_AGENT_MULTIPLE_TOOL_CALLS'
+                    if (not final and forced_tool is None and budget.repair_tool is not None
+                            and error.code == 'MOD_AGENT_MULTIPLE_TOOL_CALLS'
                             and self._repairs_used() < MAX_REPAIRS and not cancel.cancelled
                             and self._native_model_ack(index)):
                         rejected['repair'] = True
-                        repair_tool = budget.repair_tool
+                        next_tool = budget.repair_tool
                         guidance = ('Core rejected the previous multiple-call proposal before dispatch. '
-                                    'In this response propose one client tool call with one argument, '
-                                    'or answer without a tool. Continue later with the remaining steps.')
+                                    'Propose one call to the admitted function. Continue with the remaining '
+                                    'steps after receiving the observation.')
                         persist()
                         continue
                 state = ('UNKNOWN' if budget.model_state() in ('UNKNOWN', 'POST_INTENT') else
@@ -625,17 +628,30 @@ class WebAgentTurn:
                 if not self._native_model_ack(index):
                     return self._native_status('UNKNOWN', 'MOD_AGENT_MODEL_ACK_UNKNOWN', finish, persist)
                 if call is None:
-                    if (not final and not evidence_prompted and self.native.require_read and self.observed_results
-                            and not self.page_reads):
-                        evidence_prompted = True
-                        self.execution['evidence_followup'] = 'CANDIDATES_WITHOUT_VERIFIED_READ'
-                        guidance = ('Core has search candidates and no verified read for this request. '
-                                    'If a candidate may match the intended entity, use web_fetch to check '
-                                    'it before answering. If the candidates are off topic, refine the query '
-                                    'using the user’s distinctive terms. Ask for clarification if needed. '
-                                    'Make one tool call at a time.')
-                        persist()
-                        continue
+                    if not final and self.native.require_read and self.observed_results and not self.page_reads:
+                        prior_urls = {page['url'] for page in self.native.prior_sources
+                                      if self.native.allows_url(page['url'])}
+                        blocker = self.native.reply_blocker(reply, has_read=bool(public_urls(reply or '') & prior_urls),
+                                                            citeable=prior_urls)
+                        if (blocker in ('READ_CLAIM_WITHOUT_RECEIPT', 'UNVERIFIED_URL') and 'web_fetch' in self.native_tools
+                                and self.execution.get('evidence_followup') != 'READ_REQUIRED_AFTER_UNVERIFIED_ANSWER'):
+                            evidence_prompted = True
+                            next_tool = 'web_fetch'
+                            self.execution['evidence_followup'] = 'READ_REQUIRED_AFTER_UNVERIFIED_ANSWER'
+                            guidance = ('Core has search candidates and no verified page read. '
+                                        'Use the admitted read tool to check one relevant candidate before answering.')
+                            persist()
+                            continue
+                        if not evidence_prompted:
+                            evidence_prompted = True
+                            self.execution['evidence_followup'] = 'CANDIDATES_WITHOUT_VERIFIED_READ'
+                            guidance = ('Core has search candidates and no verified read for this request. '
+                                        'If a candidate may match the intended entity, use web_fetch to check '
+                                        'it before answering. If the candidates are off topic, refine the query '
+                                        'using the user’s distinctive terms. Ask for clarification if needed. '
+                                        'Make one tool call at a time.')
+                            persist()
+                            continue
                     return self._finish_native(reply, finish, persist)
                 if final:
                     return self._native_status('TOOL_ERROR', 'MOD_AGENT_TOOL_LIMIT', finish, persist)

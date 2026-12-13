@@ -78,8 +78,13 @@ class ToolGrant:
             _deny('MODEL_TOOL_GRANT_MISMATCH')
         names = tuple(row['function']['name'] for row in schemas)
         if (len(names) != len(set(names)) or len(names) > 32
-                or any(not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', name) for name in names)
-                or choice not in (('auto', 'required', 'none') if names else (None,))):
+                or any(not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', name) for name in names)):
+            _deny('MODEL_TOOL_GRANT_MISMATCH')
+        if type(choice) is dict:
+            if len(names) != 1 or choice != {'type': 'function', 'function': {'name': names[0]}}:
+                _deny('MODEL_TOOL_GRANT_MISMATCH')
+            choice = 'function'
+        elif choice not in (('auto', 'required', 'none') if names else (None,)):
             _deny('MODEL_TOOL_GRANT_MISMATCH')
         return cls(names, _hash(_bytes(schemas)), choice)
 

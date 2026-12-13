@@ -194,7 +194,7 @@ class ModularOpenRouter:
         return {'tools', 'tool_choice'}.issubset(model['supported_parameters'])
 
     def generate_agent(self, request, turns, tools, cancel, deadline, *, final, observe, required=False, guard=None,
-                       serial_tools=False, route_sha256=None, budget=None):
+                       serial_tools=False, route_sha256=None, budget=None, forced_tool=None):
         from runtime.mission.model_entrypoint import InvocationPhase, ModelEntrypoint
 
         model = (self.coding_route(request.requested_model, route_sha256) if route_sha256 is not None
@@ -210,6 +210,10 @@ class ModularOpenRouter:
             budget.repair_tool = None
         phase = InvocationPhase.FINAL if final else InvocationPhase.AFTER_TOOL if turns else InvocationPhase.INITIAL
         choice = ('none' if final else 'required' if required else 'auto') if tools else None
+        if forced_tool is not None:
+            if budget is None or final:
+                raise ExactCallError('MODEL_TOOL_GRANT_MISMATCH')
+            choice = {'type': 'function', 'function': {'name': forced_tool}}
         request = ModelEntrypoint.round(request, tools, choice, phase)
         key = read_openrouter_api_key()
         payload = self._body(request, model)
@@ -262,6 +266,8 @@ class ModularOpenRouter:
             ModelEntrypoint.observe(request, receipt, usage=metadata.get('usage'), cost=cost)
             observe(metadata.get('request_id'), cost, metadata.get('usage'))
             if finish != 'tool_calls':
+                if forced_tool is not None:
+                    raise ExactCallError('MOD_AGENT_FORCED_TOOL_NOT_RETURNED')
                 return _text(reply, finish, request, key), finish, None
             calls = reply.get('tool_calls')
             if budget is not None and type(calls) is list and len(calls) > 1:
