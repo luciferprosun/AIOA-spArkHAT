@@ -50,6 +50,34 @@ class ToolCall:
                 'function': {'name': self.name, 'arguments': self.arguments_json}}
 
 
+class ExecutionReceipt:
+    """Canonical digest over the existing dispatch journal fields."""
+    @staticmethod
+    def seal(attempt):
+        from runtime.memory_patch.contracts.serialization import canonical_sha256
+
+        checked(attempt.get('state') == 'OBSERVED' and attempt.get('dispatch_state') == 'OBSERVED'
+                and all(attempt.get(key) for key in ('tool', 'task_id', 'session_id',
+                                                     'evidence_scope_id', 'effect_sha256', 'result_sha256')),
+                'TOOL_RECEIPT_UNVERIFIED')
+        return canonical_sha256({key: value for key, value in attempt.items() if key != 'receipt_sha256'})
+
+
+@dataclass(frozen=True, slots=True)
+class ToolObservation:
+    """Single correlated result for a model turn, with data isolated from instructions."""
+    namespace: str
+    data: dict
+
+    def message(self, call):
+        call.validate()
+        checked(self.namespace in ('untrusted_web_data', 'task_binding', 'capability_discovery'),
+                'TOOL_OBSERVATION_NAMESPACE')
+        encoded = json.dumps({self.namespace: self.data}, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+        checked(len(encoded.encode()) <= 16384, 'TOOL_OBSERVATION_BOUNDS')
+        return ToolMessage('tool', encoded, tool_call_id=call.call_id)
+
+
 @dataclass(frozen=True)
 class ToolMessage:
     role: str
