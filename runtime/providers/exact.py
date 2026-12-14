@@ -173,7 +173,11 @@ class ExactRequest:
                                                      self.direct_chat)):
             raise ExactCallError('INVALID_REQUEST_LIMIT')
         if self.provider_connection_id not in {'openrouter', 'nebius', 'nosana', 'openai-compat'}:
-            raise ExactCallError('UNSUPPORTED_STRICT_CPL')
+            from .tool_calling import NATIVE_FIXTURE_FAMILIES
+            if (self.transport_scope != 'TEST' or self.provider_connection_id not in
+                    {'fixture-' + family for family in NATIVE_FIXTURE_FAMILIES}
+                    or self.response_schema_json is not None or self.bound_reasoning_tokens):
+                raise ExactCallError('UNSUPPORTED_STRICT_CPL')
         if (not isinstance(self.requested_model, str)
                 or len(self.requested_model) > 180
                 or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._:-]*', self.requested_model)
@@ -500,6 +504,8 @@ def _exchange_paid_direct(manager, execution, call, provider, cancel, deadline):
 def generate_http_exact(adapter, request: ExactRequest, cancel: CancellationToken,
                         deadline: float, *, fixture: bool = False, before_send=None,
                         begin_post=None) -> ProviderResult:
+    if request.provider_connection_id.startswith('fixture-'):
+        raise ExactCallError('TRANSPORT_SCOPE_MISMATCH')
     request.validate()
     if request.direct_chat:
         if not fixture:

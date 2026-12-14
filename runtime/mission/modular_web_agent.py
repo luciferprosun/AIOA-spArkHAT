@@ -524,7 +524,13 @@ class WebAgentTurn:
     def run(self, provider, request, cancel, protected_values, progress, *, step=None, generation_guard=None,
             serial_tools=False, route_sha256=None, budget=None, persist=None):
         if self.native is not None:
-            return self._run_native(provider, request, cancel, protected_values, progress, generation_guard, budget, persist)
+            from providers.config import ProviderManager
+            try:
+                return self._run_native(provider, request, cancel, protected_values, progress,
+                                        generation_guard, budget, persist)
+            finally:
+                if type(provider) is ProviderManager:
+                    provider.finish_tool_fixture(self)
         deadline = min(time.monotonic() + 55, step.deadline) if step else time.monotonic() + 55
         turns = []
         call_ids = set()
@@ -777,6 +783,8 @@ class WebAgentTurn:
     def _run_native(self, provider, request, cancel, protected_values, progress, guard, budget, persist):
         require(budget is not None and persist is not None, 'MOD_AGENT_BUDGET_UNAVAILABLE')
         deadline = min(time.monotonic() + TURN_SECONDS, self.native.session_expires)
+        from providers.config import ProviderManager
+        managed = {'agent_turn': self} if type(provider) is ProviderManager else {}
         turns, dispatched = [], set()
         self.execution = {
             'adapter': 'WebAgentTurn.run', 'scope_sha256': canonical_sha256(self.task.journal()), 'status': 'NOT_STARTED',
@@ -824,7 +832,7 @@ class WebAgentTurn:
             try:
                 reply, finish, call = provider.generate_agent(
                     current, turns, active, cancel, deadline, final=final, observe=self._observe,
-                    guard=guard, budget=budget, native_public_read=True, forced_tool=forced,
+                    guard=guard, budget=budget, native_public_read=True, forced_tool=forced, **managed,
                 )
             except ExactCallError as error:
                 if budget.proposal_sha256:
@@ -1192,7 +1200,12 @@ class WebAgentTurn:
             }
             if discovery:
                 attempt['source_binding']['search_tool'], attempt['source_binding']['search_receipt_sha256'] = discovery
+        if self.read_turn.managed:
+            attempt['conversation_sha256'] = canonical_sha256(self.read_turn.managed)
+            attempt['native_call_sha256'] = canonical_sha256(call.to_wire())
         attempt['receipt_sha256'] = ExecutionReceipt.seal(attempt)
+        if self.read_turn.managed:
+            self.read_turn.sealed_receipt = attempt['receipt_sha256']
         if spec.name == 'web_fetch':
             page = self.page_reads[-1]
             page.update(receipt_sha256=attempt['receipt_sha256'], **attempt['source_binding'],

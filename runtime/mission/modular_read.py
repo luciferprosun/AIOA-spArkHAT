@@ -94,7 +94,8 @@ class ReadHost:
         check(expected == review.warrant.approval_digest and operation['payload']['review'] == digest(view)
               and view['base'] == (review.base.digest() if review.base else None)
               and view['source'] == self.source and view['model'] == review.reservation.model_id
-              and view['route'] == 'openrouter' and view['provider'] == review.reservation.provider_id
+              and view['route'] == operation['payload'].get('model_route', 'openrouter')
+              and view['provider'] == review.reservation.provider_id
               and view['task'] == review.warrant.task_id and view['revision'] == review.warrant.expected_target_revision
               and operation['payload']['principal_session_id'] == tx.context.principal.actor_session_id
               and operation['payload']['assignment'] == tx.context.principal.assignment_revision
@@ -197,8 +198,41 @@ class ReadTurn:
         self.session, self.turn, self.goal, self.model = session, turn, goal, model
         self.base = None
         self.ordinal = 0
+        self.managed = self.route_guard = self.sealed_receipt = self.verified_result = None
         self._terminal = False
         self._active = None
+
+    def _guard(self):
+        self.guard()
+        if self.route_guard is not None:
+            self.route_guard()
+        else:
+            check(self.managed is None)
+
+    def verify_continuation(self, agent, observation, call):
+        from providers.tool_calling import ExecutionReceipt
+        from runtime.mission.modular_hsce import binding_observation
+
+        self._guard()
+        check(self.managed and self.base and not self._terminal and len(agent.execution['attempts']) == 1,
+              'READ_SETTLEMENT_REQUIRED')
+        attempt, = agent.execution['attempts']
+        result = dict(observation.data)
+        check(result.pop('receipt_sha256', None) == self.sealed_receipt == attempt.get('receipt_sha256')
+              == ExecutionReceipt.seal(attempt) and self.sealed_receipt is not None
+              and attempt['conversation_sha256'] == digest(self.managed)
+              and attempt['native_call_sha256'] == digest(call.to_wire()) and attempt['tool'] == call.name
+              and attempt['operation_sha256'] == self.base.operation_hash
+              and attempt['warrant_sha256'] == self.base.digest()
+              and attempt['session_id'] == agent.task.session_id and attempt['task_id'] == agent.task.task_id
+              and attempt['evidence_scope_id'] == agent.task.evidence_scope_id
+              and result.pop('outcome', None) == attempt['outcome']
+              and result.pop('task_binding', None) == binding_observation(agent.task)
+              and digest(result) == attempt['result_sha256'] == self.verified_result, 'READ_OBSERVATION_MISMATCH')
+        reader = self.host.core.local_operator(Capability.READ)
+        status = self.host.journal.inspect(reader, self.base)
+        check(status['outcome']['contract_type'] == 'Applied' and status['grants_replay'] is False,
+              'READ_SETTLEMENT_REQUIRED')
 
     def begin_io(self, name, args):
         check(self._active is not None, 'READ_START_REQUIRED')
@@ -208,7 +242,7 @@ class ReadTurn:
               and args == view['arguments'], 'READ_START_REQUIRED')
         check(self.host._releasing == (review.key, thread)
               and self.host.ledger.clock() < review.warrant.expires_at, 'READ_START_REQUIRED')
-        self.guard()
+        self._guard()
         state['started'] = True
 
     def observe(self, result, proof):
@@ -224,6 +258,7 @@ class ReadTurn:
         receipt = digest([review.binding(), state['result']])
         self.host.settle(review, receipt, state['proof'])
         state['settled'] = True
+        self.verified_result = state['result']
         return dict(operation_sha256=review.warrant.operation_hash, readback_sha256=state['proof'],
                     warrant_sha256=review.warrant.digest(), target_revision=review.warrant.expected_target_revision)
 
@@ -231,7 +266,7 @@ class ReadTurn:
     def _prepare(self, frame, tool, args, outcome, backend, deadline, budget):
         host = self.host
         host.current()
-        self.guard()
+        self._guard()
         check(frame.session_id == hashlib.sha256(self.session.encode()).hexdigest()
               and frame.turn_id == self.turn and (frame.original_input or frame.goal) == self.goal)
         commander = tool == 'mcp_public_license'
@@ -272,11 +307,18 @@ class ReadTurn:
                     base=self.base.digest() if self.base else None, expires=expiry.isoformat(),
                     month=budget.month if brave else None, brave_requests=int(brave), brave_limit=budget.brave_cap if brave else None,
                     nominal_usd='0.005' if brave else '0', risk_units=1)
+        if self.managed:
+            from providers.tool_calling import NATIVE_FIXTURE_FAMILIES
+            endpoint, capability_revision, proposal = self.managed
+            check(not commander and endpoint in {'fixture://' + family for family in NATIVE_FIXTURE_FAMILIES})
+            view.update(route=endpoint, capability_revision=capability_revision, native_proposal_sha256=proposal)
         fingerprint = 'sha256:' + digest([tool, target, adapter])
         payload = dict(schema='aioa.local-operation.v2', producer=SCHEMA, policy_epoch=epoch,
                        principal_session_id=reader.actor_session_id, assignment=reader.assignment_revision,
                        brave_month=view['month'], brave_limit=view['brave_limit'],
                        review=digest(view), arguments=digest(args), nonce=nonce, task=frame.task_id)
+        if self.managed:
+            payload['model_route'] = endpoint
         operation = dict(operation_class='READ', target_fingerprint=fingerprint,
                          expected_target_revision=revision, payload=payload)
         ddr = DecisionDependencyRoot((EvidenceRef('owner-read','task','sha256:'+digest(view),'v1'),
@@ -307,7 +349,7 @@ class ReadTurn:
             with host.gate.hold():
                 host.current()
                 check(host._releasing is None, 'READ_BUSY')
-                self.guard()
+                self._guard()
                 cancel.check(deadline)
                 check(view['arguments'] == args and view['binding'] == digest(frame.journal())
                       and view['session'] == frame.session_id == hashlib.sha256(self.session.encode()).hexdigest() and view['turn'] == self.turn
@@ -325,7 +367,7 @@ class ReadTurn:
                     if brave:
                         budget.brave += 1
                         budget.persist()
-                self.guard()
+                self._guard()
                 cancel.check(deadline)
                 state = {}
                 check(host._releasing is None, 'READ_BUSY')

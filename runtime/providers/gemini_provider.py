@@ -21,6 +21,19 @@ class GeminiProvider(ModelProvider):
         super().__init__(provider="gemini", model=model)
         self.client = genai.Client(api_key=api_key)
 
+    @staticmethod
+    def native_tool_payload(canonical, continuation, specs):
+        system, prompt = (m['content'] for m in canonical['messages'])
+        payload = {'systemInstruction': {'parts': [{'text': system}]},
+                   'contents': [{'role': 'user', 'parts': [{'text': prompt}]}, *continuation],
+                   'generationConfig': {'maxOutputTokens': canonical['max_tokens']}}
+        if specs:
+            payload['tools'] = [{'functionDeclarations': [
+                dict(name=s['name'], description=s['description'], parametersJsonSchema=s['parameters'])
+                for s in specs]}]
+            payload['toolConfig'] = {'functionCallingConfig': {'mode': 'AUTO'}}
+        return payload
+
     def generate(self, prompt: str) -> str:
         from .exact import ExactCallError
         from runtime.mission.agent_identity import InvocationRole

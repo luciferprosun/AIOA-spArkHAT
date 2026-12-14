@@ -166,3 +166,96 @@ class ToolMessage:
         if self.tool_calls:
             value['tool_calls'] = [c.to_wire() for c in self.tool_calls]
         return value
+
+
+# Only one native proposal and one data-only continuation are qualified by
+# this profile. The existing OpenRouter batch protocol is independent.
+NATIVE_FIXTURE_FAMILIES = frozenset({'gemini', 'anthropic', 'deepseek', 'local', 'openai-compat'})
+
+
+def native_payload(family, canonical, continuation):
+    """Project the already admitted compiler payload, with no tool-choice fallback."""
+    checked(family in NATIVE_FIXTURE_FAMILIES, 'MODEL_TOOL_FORMAT_UNSUPPORTED')
+    messages = canonical['messages']
+    checked(len(messages) == 2 and [m['role'] for m in messages] == ['system', 'user'],
+            'MODEL_TOOL_MESSAGE_PAIR')
+    tools = canonical.get('tools', [])
+    checked((not continuation and tools and canonical['tool_choice'] == 'auto')
+            or (continuation and not tools), 'MODEL_TOOL_CHOICE_UNSUPPORTED')
+    specs = [item['function'] for item in tools]
+    checked(all(set(item) == {'type', 'function'} and set(spec) == {'name', 'parameters', 'description'}
+                and type(spec['description']) is str and type(spec['parameters']) is dict
+                and spec['parameters'].get('type') == 'object' for item, spec in zip(tools, specs)),
+            'MODEL_TOOL_GRANT_MISMATCH')
+    system, prompt = (m['content'] for m in messages)
+    if family == 'gemini':
+        from .gemini_provider import GeminiProvider
+        return GeminiProvider.native_tool_payload(canonical, continuation, specs)
+    if family == 'anthropic':
+        payload = dict(model=canonical['model'], max_tokens=canonical['max_tokens'],
+                       system=system, messages=[messages[1], *continuation])
+        if tools:
+            payload.update(tool_choice={'type': 'auto'}, tools=[
+                dict(name=s['name'], description=s['description'], input_schema=s['parameters']) for s in specs])
+        return payload
+    from .openai_compatible import OpenAICompatibleProvider
+    return OpenAICompatibleProvider.native_tool_payload(canonical, continuation)
+
+
+def native_response(family, model, raw, *, final):
+    try:
+        return _native_response(family, model, raw, final=final)
+    except (TypeError, KeyError, ValueError, RecursionError):
+        raise ExactCallError('INVALID_PROVIDER_RESPONSE') from None
+
+
+def _native_response(family, model, raw, *, final):
+    """Closed fixture subset. Unknown state never becomes a reconstructed assistant."""
+    invalid = 'MODEL_TOOL_PROVIDER_STATE_UNSUPPORTED'
+    checked(family in NATIVE_FIXTURE_FAMILIES and type(raw) is bytes and len(raw) <= 32768, invalid)
+    data = strict_json(raw.decode('utf-8'))
+    checked(type(data) is dict, invalid)
+    if family == 'gemini':
+        checked(set(data) == {'modelVersion', 'responseId', 'candidates'} and data['modelVersion'] == model,
+                'MODEL_ROUTE_BINDING_MISMATCH')
+        ack = data['responseId']
+        candidate, = data['candidates']
+        checked(set(candidate) == {'content', 'finishReason'} and candidate['finishReason'] == 'STOP', invalid)
+        assistant = candidate['content']
+        checked(set(assistant) == {'role', 'parts'} and assistant['role'] == 'model', invalid)
+        parts = assistant['parts']
+        checked(type(parts) is list and 1 <= len(parts) <= 8 and all(
+            type(p) is dict and (set(p) == {'text'} and type(p['text']) is str or
+            set(p) == {'functionCall'} and set(p['functionCall']) == {'name', 'args', 'id'}) for p in parts), invalid)
+        calls = [p for p in parts if 'functionCall' in p]
+        text = ''.join(p.get('text', '') for p in parts)
+    elif family == 'anthropic':
+        checked(set(data) == {'type', 'id', 'model', 'role', 'content', 'stop_reason'}
+                and data['type'] == 'message' and data['model'] == model and data['role'] == 'assistant'
+                and data['stop_reason'] == ('end_turn' if final else 'tool_use'), invalid)
+        ack = data['id']
+        parts = data['content']
+        checked(type(parts) is list and 1 <= len(parts) <= 8 and all(
+            type(p) is dict and (p.get('type') == 'text' and set(p) == {'type', 'text'} and type(p['text']) is str
+            or p.get('type') == 'tool_use' and set(p) == {'type', 'id', 'name', 'input'}) for p in parts), invalid)
+        assistant = {'role': data['role'], 'content': parts}
+        calls = [p for p in parts if p['type'] == 'tool_use']
+        text = ''.join(p.get('text', '') for p in parts)
+    else:
+        checked(set(data) == {'id', 'model', 'choices'} and data['model'] == model, 'MODEL_ROUTE_BINDING_MISMATCH')
+        ack = data['id']
+        choice, = data['choices']
+        checked(set(choice) == {'message', 'finish_reason'}
+                and choice['finish_reason'] == ('stop' if final else 'tool_calls'), invalid)
+        assistant = choice['message']
+        checked(set(assistant) == ({'role', 'content'} if final else {'role', 'content', 'tool_calls'})
+                and assistant['role'] == 'assistant', invalid)
+        calls = assistant.get('tool_calls', [])
+        checked(type(calls) is list and all(type(c) is dict and set(c) == {'id', 'type', 'function'}
+                and set(c['function']) == {'name', 'arguments'} for c in calls), invalid)
+        text = assistant['content']
+        checked(text is None or type(text) is str, invalid)
+    checked(type(ack) is str and re.fullmatch('[a-zA-Z0-9_-]{1,128}', ack), 'MOD_AGENT_MODEL_ACK_UNKNOWN')
+    checked(len(calls) == (0 if final else 1), 'MODEL_TOOL_CORRELATION_REQUIRED')
+    checked(not final or type(text) is str and text.strip(), invalid)
+    return ack, ToolCall._structured_arguments(assistant), None if final else calls[0], text

@@ -57,6 +57,10 @@ class OpenAICompatibleProvider(ModelProvider):
             pass
         return None
 
+    @staticmethod
+    def native_tool_payload(canonical, continuation):
+        return {**canonical, 'messages': [*canonical['messages'], *continuation]}
+
     def generate(self, prompt: str) -> str:
         from runtime.mission.agent_identity import InvocationRole
         from runtime.mission.model_entrypoint import ModelEntrypoint

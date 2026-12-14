@@ -72,7 +72,7 @@ EXECUTION_DECLARATIONS = (
     },
     {
         "adapter_id": CHROMIUM_READ_ADAPTER,
-        "implementation_sha256": "5477de9cf0c81e450159442baffd5852d38397bafe29a7b426fa2a9e163f3412",
+        "implementation_sha256": "1347f73654f71917944553c5a3875a213872ee765a9ac1dfe06887117722b011",
         "version": 2,
         "source_files": (
             "runtime/core_admission.py",

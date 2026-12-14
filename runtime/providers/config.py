@@ -470,8 +470,175 @@ class ProviderManager:
             raise ExactCallError('MODEL_TOOL_OBSERVATION_REQUIRED')
         return observation.continuation(provider_family, call, assistant)
 
+    def bind_tool_fixture(self, capabilities, evidence, transport):
+        """One in-memory TEST exchange on an already selected fixture connection."""
+        from .model_capabilities import ModelCapabilities
+        from .tool_calling import NATIVE_FIXTURE_FAMILIES, checked
+
+        checked(not self._direct_proposals_only and getattr(self, '_strict_coding', None) is None
+                and type(capabilities) is ModelCapabilities and capabilities.provider in NATIVE_FIXTURE_FAMILIES
+                and self.fixture_base_url == 'fixture://' + capabilities.provider
+                and not hasattr(self, '_tool_fixture') and callable(transport), 'MODEL_ROUTE_BINDING_MISMATCH')
+        self._tool_fixture = (capabilities, evidence, transport)
+        self._tool_phase = 'initial'
+        self._tool_lock = Lock()
+
+    def finish_tool_fixture(self, agent):
+        if hasattr(self, '_tool_fixture'):
+            with self._tool_lock:
+                if self._tool_phase == 'initial' or (
+                        self._tool_phase == 'continuation' and self._tool_pending[1] is agent):
+                    self._tool_phase, self._tool_pending = 'terminal', None
+
+    def _fixture_binding(self, request, agent):
+        import hashlib
+        import time
+        from .model_capabilities import Verification
+        from .tool_calling import checked
+        from runtime.mission.agent_identity import InvocationRole
+        from runtime.mission.model_entrypoint import ModelEntrypoint
+        from runtime.mission.modular_read import ReadTurn
+
+        context = ModelEntrypoint._check(request)
+        cap = self.model_capabilities(request.requested_model)
+        evidence = self._tool_fixture[1]
+        read = agent.read_turn
+        frame = agent.task
+        checked(type(read) is ReadTurn and context.role is InvocationRole.PRIMARY_AGENT
+                and context.transport_scope == 'TEST' and not request.direct_chat
+                and context.provider == 'fixture-' + cap.provider
+                and context.model == cap.model == read.model
+                and self.current_model == cap.provider + '/' + cap.model
+                and sum(p.full_name == self.current_model and p.enabled is True for p in self.provider_chain) == 1
+                and cap.endpoint == self.fixture_base_url == 'fixture://' + cap.provider
+                and context.turn_id_sha256 == hashlib.sha256(frame.turn_id.encode()).hexdigest()
+                and context.session_sha256 == frame.session_id == hashlib.sha256(read.session.encode()).hexdigest()
+                and frame.turn_id == read.turn and request.messages[-1].content == frame.original_input == read.goal,
+                'MODEL_ROUTE_BINDING_MISMATCH')
+        checked(cap.status('native_tool_calling', evidence=evidence, now=time.time()) is Verification.FIXTURE_VERIFIED
+                and cap.tool_choices is not None and cap.supports_choice('auto'), 'MODEL_TOOL_CHOICE_UNSUPPORTED')
+        return (cap.identity, evidence.receipt_sha256, context.turn_id_sha256, context.session_sha256,
+                frame.task_id, frame.evidence_scope_id, context.identity_sha256, context.limits)
+
+    def generate_agent(self, request, turns, tools, cancel, deadline, *, final, observe, guard, budget,
+                       native_public_read, forced_tool, agent_turn):
+        """Native AUTO calls this manager directly. No HTTP, credentials or fallback here."""
+        import hashlib
+        import time
+        from decimal import Decimal
+        from .tool_calling import (checked, native_payload, native_response, strict_json, ToolObservation)
+        from runtime.memory_patch.contracts.serialization import canonical_sha256 as digest
+        from runtime.mission.model_entrypoint import InvocationPhase, ModelEntrypoint
+        from runtime.mission.modular_hsce import READ_TOOLS, definitions
+        from runtime.secret_redaction import contains_sensitive_material
+
+        denied = 'MODEL_ROUTE_BINDING_MISMATCH'
+        checked(hasattr(self, '_tool_fixture') and self._tool_lock.acquire(False), denied)
+        phase, self._tool_phase = self._tool_phase, 'terminal'
+        reserved = False
+        try:
+            checked(native_public_read and budget is not None and guard is not None and not final
+                    and phase in ('initial', 'continuation'), 'MODEL_TOOL_MESSAGE_PAIR')
+            checked(forced_tool is None, 'MODEL_TOOL_CHOICE_UNSUPPORTED')
+            cap, evidence, transport = self._tool_fixture
+            binding = self._fixture_binding(request, agent_turn)
+            after = phase == 'continuation'
+            replay = ()
+            budget.proposal_sha256 = budget.selected_call_sha256 = None
+            if after:
+                previous, owner, original_budget, assistant, call, ack, route = self._tool_pending
+                checked(owner is agent_turn and original_budget is budget and binding == previous
+                        and agent_turn.read_turn.managed == route
+                        and route == (cap.endpoint, cap.revision, digest([assistant, call.to_wire(), ack])), denied)
+                checked(len(turns) == 2 and turns[0].tool_calls == (call,)
+                        and turns[1].tool_call_id == call.call_id, 'MODEL_TOOL_CORRELATION_REQUIRED')
+                checked(type(turns[1].content) is str and len(turns[1].content.encode()) <= 32768,
+                        'TOOL_OBSERVATION_BOUNDS')
+                data = strict_json(turns[1].content)
+                checked(type(data) is dict and set(data) == {'untrusted_web_data'}, 'MODEL_TOOL_MESSAGE_PAIR')
+                observation = ToolObservation('untrusted_web_data', data['untrusted_web_data'])
+                agent_turn.read_turn.verify_continuation(agent_turn, observation, call)
+                replay = self.tool_continuation(cap.provider, strict_json(assistant), call, observation)
+                tools = []
+            else:
+                checked(not turns and not budget.model and tools == definitions(agent_turn.native_tools, True)
+                        and agent_turn.read_turn.managed is None, 'MODEL_TOOL_GRANT_MISMATCH')
+            request = ModelEntrypoint.round(request, tools, None if after else 'auto',
+                InvocationPhase.FINAL if after else InvocationPhase.INITIAL)
+            payload = dict(model=cap.model, stream=False, n=1, max_tokens=request.max_output_tokens,
+                           messages=[dict(role=m.role, content=m.content) for m in request.messages])
+            if tools:
+                payload.update(tools=tools, tool_choice='auto')
+            rows = [turn.to_wire() for turn in turns]
+            canonical = json.dumps({**payload, 'messages': payload['messages'] + rows},
+                                   allow_nan=False, ensure_ascii=False).encode()
+            receipt = ModelEntrypoint.wire(request, canonical, observations=rows)
+            body = json.dumps(native_payload(cap.provider, payload, replay), ensure_ascii=False, allow_nan=False).encode()
+            checked(len(body) <= min(32768, request.max_input_tokens)
+                    and cap.context_limit and len(body) + request.max_output_tokens <= cap.context_limit,
+                    'INPUT_LIMIT_EXCEEDED')
+            checked(not contains_sensitive_material(body.decode()), 'MOD_PROTECTED_VALUE')
+            receipt.update(request_sha256=hashlib.sha256(body).hexdigest(), capability_revision=cap.revision)
+            deadline = min(deadline, time.monotonic() + request.timeout_seconds)
+            guard()
+            cancel.check(deadline)
+            checked(self._tool_fixture[2] is transport
+                    and self._fixture_binding(request, agent_turn) == binding, denied)
+            budget.reserve_model(Decimal(0), receipt)
+            reserved = True
+            guard()
+            cancel.check(deadline)
+            checked(self._tool_fixture[2] is transport
+                    and self._fixture_binding(request, agent_turn) == binding, denied)
+            raw = transport(cap.identity, body, cancel, deadline)
+            cancel.check(deadline)
+            checked(type(raw) is bytes and len(raw) <= request.max_response_bytes, 'HTTP_BODY_LIMIT_EXCEEDED')
+            generation, state, proposal, text = native_response(cap.provider, cap.model, raw, final=after)
+            checked(not contains_sensitive_material(state), 'MOD_PROTECTED_VALUE')
+            checked(self._tool_fixture[2] is transport
+                    and self._fixture_binding(request, agent_turn) == binding, denied)
+            if after:
+                checked(generation != ack, 'MOD_AGENT_MODEL_ACK_UNKNOWN')
+                checked(len(text.encode()) <= request.max_output_tokens * 4, 'MODEL_INVOCATION_LIMIT')
+                result = text, 'stop', None
+            else:
+                call = self.normalize_tool_call(cap.provider, proposal)
+                checked(call.name in READ_TOOLS and call.name in request.invocation.grant.names,
+                        'MODEL_TOOL_GRANT_MISMATCH')
+                budget.proposal_sha256 = digest(proposal)
+                route = (cap.endpoint, cap.revision, digest([state, call.to_wire(), generation]))
+                def check_route():
+                    checked(self._tool_fixture[2] is transport and self._fixture_binding(request, agent_turn) == binding
+                            and agent_turn.read_turn.managed == route, denied)
+                agent_turn.read_turn.managed = route
+                agent_turn.read_turn.route_guard = check_route
+                self._tool_pending = binding, agent_turn, budget, state, call, generation, route
+                result = None, 'tool_calls', call
+            budget.settle_model(receipt, 'OBSERVED', cost='0')
+            reserved = False
+            ModelEntrypoint.observe(request, receipt, cost='0')
+            observe(generation, '0', None)
+            if not after:
+                self._tool_phase = 'continuation'
+            return result
+        except Exception as error:
+            if reserved:
+                budget.settle_model(receipt, 'UNKNOWN', reason='PROVIDER_ACK_UNVERIFIED')
+            if isinstance(error, ExactCallError):
+                raise
+            raise ExactCallError('INVALID_PROVIDER_RESPONSE') from None
+        finally:
+            if self._tool_phase == 'terminal':
+                self._tool_pending = None
+            self._tool_lock.release()
+
     def model_capabilities(self, model_id):
-        """Project the current cached OpenRouter descriptor without network access."""
+        """Project a cached descriptor without credentials or network access."""
+        if hasattr(self, '_tool_fixture'):
+            capabilities = self._tool_fixture[0]
+            if model_id != capabilities.model:
+                raise ExactCallError('MODEL_CAPABILITIES_UNKNOWN')
+            return capabilities
         from .model_capabilities import ModelCapabilities
 
         row = next((row for row in self.openrouter_catalog().get('models', ())
@@ -541,6 +708,8 @@ class ProviderManager:
             return adapter.generate_exact(request, cancel, deadline)
         request.validate()
         provider = request.provider_connection_id
+        if provider.startswith('fixture-'):
+            raise ExactCallError('TRANSPORT_SCOPE_MISMATCH')
         if provider != self._fixture_provider and 'nosana' in (provider, self._fixture_provider):
             raise ExactCallError("FIXTURE_PROVIDER_NOT_ADMITTED")
         if not any(p.name == request.provider_connection_id and p.enabled for p in self.provider_chain):
