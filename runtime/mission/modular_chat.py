@@ -933,6 +933,8 @@ class ModularChat:
             if 'commander' in body:
                 from runtime.mission.modular_commander import CommanderTurn
 
+                if document_guard is not None:
+                    document_guard()
                 commander = CommanderTurn(body['commander'], prompt, body['id'], session_expires,
                                           github=body.get('github'))
             conversations = self.compat_history if compatible else self.history
@@ -1199,7 +1201,7 @@ class ModularChat:
             cancel = (NativeCancellationToken() if managed else
                       GuardedCancellation(search_guard if planned_search else document_guard) if document_guard and (
                           bound_read or bound_pdf or compatible or download_scope or deterministic or planned_search
-                          or native_auto or unified and agent_mode and intent.skill == Skill.WEB)
+                          or native_auto or commander is not None or unified and agent_mode and intent.skill == Skill.WEB)
                       else CancellationToken())
             # Owner-wide durable fence. Never read or dispatch a previous claim.
             if self.live is None and sum(1 for _ in self.state.glob('turn-*.json')) >= 128:
@@ -1478,7 +1480,7 @@ class ModularChat:
                     self.live, transport, cancel, protected, progress,
                     serial_tools=coding_quote is not None,
                     route_sha256=coding_quote.get('provider_route_sha256') if coding_quote else None,
-                    generation_guard=document_guard if bound_pdf or download_scope else
+                    generation_guard=document_guard if bound_pdf or download_scope or commander is not None else
                     generation_guard if coding_quote is not None else None)
                 if coding_quote is not None:
                     generation_guard()

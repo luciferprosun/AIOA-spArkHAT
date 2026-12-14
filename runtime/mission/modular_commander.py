@@ -153,10 +153,31 @@ class CommanderTurn:
             result, screenshot = self._github(name, protected, cancel, deadline), None
         else:
             result, screenshot = self._mcp(name, protected, cancel, deadline), None
-        cancel.check(deadline)
+        try:
+            cancel.check(deadline)
+            if name != BROWSER:
+                self._verify_readback(name, result)
+        except ExactCallError as error:
+            self.receipts.append({'tool': name, 'request_id': self.request_id, 'state': 'UNKNOWN',
+                                  'reason': error.code, 'automatic_retry': False})
+            raise
         self.receipts.append(result['receipt'])
         self.results.append({**result, **({'screenshot': screenshot} if screenshot else {})})
         return result
+
+    def _verify_readback(self, name, result):
+        receipt = result['receipt']
+        metadata = result['observation']['metadata']
+        data = metadata.get('data')
+        if (receipt.get('state') != 'OBSERVED' or receipt.get('request_id') != self.request_id
+                or receipt.get('tool') != name or receipt.get('automatic_retry') is not False
+                or metadata.get('receipt') != receipt or type(data) is not dict
+                or receipt.get('data_sha256') != _digest(data)):
+            raise ExactCallError('MOD_COMMANDER_READBACK_MISMATCH')
+
+    def outcome_unknown(self, name):
+        return bool(self.receipts and self.receipts[-1].get('tool') == name
+                    and self.receipts[-1].get('state') == 'UNKNOWN')
 
     def _github(self, name, protected, cancel, deadline):
         receipt = {'tool': name, 'request_id': self.request_id, 'operation': name,

@@ -115,3 +115,69 @@ def test_cpl_has_no_repair_after_dispatch_or_policy_denial(state):
     diagnostic = {'dispatch_started': state == 'UNKNOWN', 'repair_allowed': False}
     assert not review.allow_repair(diagnostic, {'state': state, 'dispatch_state': 'POSSIBLY_SENT'},
                                    dispatches=int(state == 'UNKNOWN'), rounds_available=True)
+
+
+def test_task_binding_repairs_nonverbatim_instruction_once(hub):
+    from test_live40_native_auto import task
+
+    prompt = 'Find public records about harbour surveys.'
+    accepted = task(prompt, [('harbour surveys', 'zenodo_search', 'SEARCH')])
+    paraphrase = {**accepted, 'instruction': 'Look up harbour surveys in the public index.'}
+    hub.responses = [
+        tool('zenodo_search', {'task': paraphrase, 'query': 'harbour surveys'}, 'bad-span'),
+        tool('zenodo_search', {'task': accepted, 'query': 'harbour surveys'}, 'fixed-span'),
+        hub.search_result,
+    ]
+    reply = hub.ask(prompt)[1]
+    diagnostic = reply['execution']['attempts'][0]['diagnostic']
+    assert diagnostic['field_path'] == '/instruction' and diagnostic['dispatch_started'] is False
+    assert reply['state'] == 'SEARCH_OBSERVED' and len(hub.searches) == 1
+
+
+def test_binding_repair_cannot_change_search_arguments(hub):
+    from test_live40_native_auto import task
+
+    prompt = 'Find public records about harbour surveys.'
+    accepted = task(prompt, [('harbour surveys', 'zenodo_search', 'SEARCH')])
+    hub.responses = [
+        tool('zenodo_search', {'task': {**accepted, 'instruction': ''}, 'query': 'harbour surveys'}, 'empty-span'),
+        tool('zenodo_search', {'task': accepted, 'query': 'flood prevention'}, 'changed-query'),
+    ]
+    reply = hub.ask(prompt)[1]
+    assert reply['execution']['reason'] == 'HSCE_REPAIR_SCOPE_CHANGED'
+    assert not hub.searches
+
+
+def test_capability_chat_repair_empties_outcomes_without_adding_effect(hub):
+    from test_live40_native_auto import task
+
+    safe = {**task(relation='CHAT', language='en'), 'capability_explanation': True}
+    hub.responses = [
+        tool('task_bind', {**safe, 'outcomes': [{'scope': 'tool', 'via': 'none', 'evidence': 'SEARCH'}]}, 'bad-chat'),
+        tool('task_bind', safe, 'fixed-chat'),
+    ]
+    reply = hub.ask('Can an available search tool prove it has read an article?')[1]
+    assert reply['execution']['attempts'][0]['diagnostic']['field_path'] == '/outcomes'
+    assert reply['state'] == 'CAPABILITY_STATUS' and not hub.searches
+
+
+def test_commander_holds_mismatched_readback_and_refuses_replay(monkeypatch):
+    import time
+    from providers.exact import CancellationToken
+    from runtime.mission import modular_commander as commander
+
+    turn = commander.CommanderTurn([commander.LICENSE], 'Read LICENSE', '0' * 32)
+    execute = turn._mcp
+
+    def change_readback(*args):
+        result = execute(*args)
+        result['observation']['metadata']['data']['text'] += 'changed after the receipt'
+        return result
+
+    monkeypatch.setattr(turn, '_mcp', change_readback)
+    cancel, deadline = CancellationToken(), time.monotonic() + 5
+    with pytest.raises(ExactCallError, match='MOD_COMMANDER_READBACK_MISMATCH'):
+        turn.dispatch(commander.LICENSE, {}, lambda _: False, cancel, deadline)
+    assert turn.outcome_unknown(commander.LICENSE) and not turn.results
+    with pytest.raises(ExactCallError, match='MOD_COMMANDER_SCOPE_DENIED'):
+        turn.dispatch(commander.LICENSE, {}, lambda _: False, cancel, deadline)

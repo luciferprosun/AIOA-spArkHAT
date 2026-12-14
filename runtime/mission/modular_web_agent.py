@@ -34,6 +34,27 @@ MAX_PUBLIC_SEARCH_DISPATCHES = 3
 _PUBLIC_SEARCH_TOOLS = frozenset(('zenodo_search', 'web_search'))
 ZENODO_READ_LIMIT = 2
 ZENODO_PLAN_SECONDS = 35
+
+
+def _repair_fingerprint(fields, path):
+    """Freeze everything except the one field named by the Core."""
+    if not path:
+        return canonical_sha256(fields)
+    root = json.loads(json.dumps(fields))
+    *parents, field = path.lstrip('/').split('/')
+    cursor = root
+    try:
+        for parent in parents:
+            cursor = cursor[int(parent)] if type(cursor) is list else cursor[parent]
+        if type(cursor) is dict:
+            cursor.pop(field, None)
+        elif type(cursor) is list:
+            cursor[int(field)] = None
+    except (KeyError, IndexError, TypeError, ValueError):
+        pass
+    return canonical_sha256(root)
+
+
 DOWNLOAD_TOOL = 'web_download'
 DOWNLOAD_SYSTEM = (
     'Use web_download for the exact public HTTPS file and workspace filename fixed by the owner. '
@@ -347,6 +368,9 @@ class WebAgentTurn:
             except ExactCallError as error:
                 cancel.check(deadline)
                 progress('TOOL_UNAVAILABLE', operation, error.code)
+                if self.commander.outcome_unknown(operation):
+                    self.execution.update(status='UNKNOWN', reason=error.code, readback=self.commander.receipts)
+                    return 'The Commander read could not be verified.', None, 'UNKNOWN'
                 continue
             data = result['observation']['metadata']['data']
             url = data.get('file_url') or data.get('commit_url') or data['url']
@@ -727,6 +751,9 @@ class WebAgentTurn:
                     return 'Public web operation failed (' + error.code + ').', None, 'TOOL_ERROR'
                 if self.bound_document:
                     raise
+                if name in commander_specs and self.commander.outcome_unknown(name):
+                    self.execution.update(status='UNKNOWN', reason=error.code, readback=self.commander.receipts)
+                    return 'The Commander read could not be verified.', None, 'UNKNOWN'
             if name not in commander_specs and self.documents is None:
                 web_index += 1
             cancel.check(deadline)
@@ -815,7 +842,8 @@ class WebAgentTurn:
                 effect = {k: v for k, v in fields.items() if k != 'task'} if call.name != BIND else {}
                 repair_scope = (call.name, effect.get('outcome'))
                 if schema_repair is not None and (repair_scope != schema_repair[0]
-                        or schema_repair[1] is not None and effect != schema_repair[1]):
+                        or schema_repair[1] is not None
+                        and _repair_fingerprint(fields, schema_repair[1]) != schema_repair[2]):
                     return self._native_status('HELD', 'HSCE_REPAIR_SCOPE_CHANGED', finish, persist)
                 if call.name == DISCOVER:
                     try:
@@ -844,7 +872,10 @@ class WebAgentTurn:
                             and review.allow_repair(diagnostic, self.execution['attempts'][-1],
                                 dispatches=self.execution['tool_dispatches'],
                                 rounds_available=not final and index < MAX_MODEL_ROUNDS - 1)):
-                        schema_repair = (repair_scope, effect if diagnostic['stage'] == 'TASK_BINDING' else None)
+                        path = diagnostic['field_path'] if diagnostic['stage'] == 'TASK_BINDING' else None
+                        if path and call.name != BIND:
+                            path = '/task' + path
+                        schema_repair = (repair_scope, path, _repair_fingerprint(fields, path))
                         diagnostic['remaining_repairs'] = 0
                         self.execution['attempts'][-1]['repair'] = True
                         self.execution['schema_repair'] = {'state': 'REQUESTED', 'tool': call.name}

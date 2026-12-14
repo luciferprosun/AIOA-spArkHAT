@@ -65,7 +65,8 @@ _PLAN_PROPERTIES = {
                        'description': 'Referenced outcome for continuation or reopening of a multi-outcome task.'},
     'reference': {'type': 'string', 'maxLength': 400, 'x-maxUtf8Bytes': 400,
                   'description': 'Verbatim explicit owner reference for a return to an older task, or empty.'},
-    'outcomes': {'type': 'array', 'maxItems': 3, 'items': _OUTCOME_SCHEMA},
+    'outcomes': {'type': 'array', 'maxItems': 3, 'items': _OUTCOME_SCHEMA,
+                 'description': 'Use [] for CHAT, CONTINUE_TASK and REOPEN_TASK.'},
     'language': {'type': 'string', 'enum': list(_LANGUAGES)},
     'sections': {'type': 'object', 'properties': {key: {'enum': list(_LANGUAGES)} for key in _ROLES[1:]},
                  'additionalProperties': False},
@@ -185,6 +186,9 @@ class TaskProposal:
 
     @classmethod
     def decode(cls, value):
+        if (type(value) is dict and value.get('relation') == Relation.CHAT and value.get('authority') == 'NONE'
+                and type(value.get('outcomes')) is list and value['outcomes']):
+            raise ProposalInvalid('/outcomes', 'empty array for CHAT without external authority')
         validate_proposal(value, BIND_SCHEMA)
         value = {**_OPTIONAL_DEFAULTS, **value}
         outcomes = []
@@ -249,9 +253,14 @@ class TaskFrame:
         relation = proposal.relation
         access = proposal.authority
         require(relation != Relation.AMBIGUOUS and access != 'AMBIGUOUS', 'HSCE_TASK_SCOPE_AMBIGUOUS')
-        require(access == 'NONE' or (allowed and owner_span(self.goal, proposal.instruction)),
-                'HSCE_PUBLIC_AUTHORITY_REQUIRED')
-        require(access != 'NONE' or not proposal.instruction, 'HSCE_TASK_PROPOSAL_INVALID')
+        instruction = proposal.instruction
+        if access == 'PUBLIC_READ':
+            require(allowed and not _NEGATION.match(linguistic(instruction)), 'HSCE_PUBLIC_AUTHORITY_REQUIRED')
+            if not instruction or instruction not in self.goal or instruction != instruction.strip():
+                raise ProposalInvalid('/instruction', 'copy an exact affirmative clause from the current owner message')
+            require(owner_span(self.goal, instruction), 'HSCE_PUBLIC_AUTHORITY_REQUIRED')
+        elif instruction:
+            raise ProposalInvalid('/instruction', 'empty string when authority is NONE')
         language = proposal.language if proposal.language != 'auto' else default_language or 'auto'
         require(not default_language or language == default_language, 'HSCE_TASK_LANGUAGE_CONFLICT')
         require(not proposal.capability_explanation or relation == Relation.CHAT,
@@ -313,6 +322,7 @@ def task_menu(tasks):
 
 TASK_GUIDANCE = (
     'Start without earlier receipts. For ordinary conversation reply directly without tools. '
+    'When binding CHAT, use authority NONE, instruction "", and outcomes []. '
     'For a question about capability versus evidence of execution, use task_bind with CHAT, '
     'authority NONE and capability_explanation true. The Core supplies the distinction. '
     'A declaration, implementation or qualification never establishes authorization, dispatch, '
