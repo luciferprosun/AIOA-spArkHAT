@@ -30,11 +30,17 @@
           "reference": "LIVE43-10R2.run/RECOVERY-REGRESSION.log",
           "sha256": "37a0a1a01b69121627ba9194b920adc3b50e34a2caceb0194c56e3c4f4be8360",
           "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
         }
       ],
-      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
-      "exact_blocker": "LIVE isolated a failed instruction-binding predicate. Exact-field repair implemented and qualified offline.",
-      "next_required_action": "Run next exact public requalification with a fresh grant.",
+      "last_verified_checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47",
+      "exact_blocker": "R2 stopped at owner instruction admission. Original arguments unknown. R3 current-turn references and deterministic selected via tested offline only.",
+      "next_required_action": "Obtain separate R3 CANARY approval. Require CANARY PASS before full and supplementary qualification. Retain independent acceptance.",
       "owner_decision_reference": null
     },
     "HSCE-02": {
@@ -68,11 +74,17 @@
           "reference": "LIVE43-10R2.run/RECOVERY-REGRESSION.log",
           "sha256": "37a0a1a01b69121627ba9194b920adc3b50e34a2caceb0194c56e3c4f4be8360",
           "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
         }
       ],
-      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "last_verified_checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47",
       "exact_blocker": "LIVE Task Binding diagnostics identified /outcomes/0/via and the authority gate. Recovery now identifies a repairable nonverbatim instruction separately from policy veto.",
-      "next_required_action": "Review new evidence with Muse before closure.",
+      "next_required_action": "Obtain separate R3 CANARY approval. Require CANARY PASS before full and supplementary qualification. Retain independent acceptance.",
       "owner_decision_reference": null
     },
     "HSCE-03": {
@@ -106,11 +118,17 @@
           "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
           "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
           "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
         }
       ],
-      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "last_verified_checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47",
       "exact_blocker": "Live FOLLOWUP was honest about the evidence gap and did not bind the preceding task. Both language directions remain fixture-only.",
-      "next_required_action": "Qualify with distinct receipts after successful research.",
+      "next_required_action": "Obtain separate R3 CANARY approval. Require CANARY PASS before full and supplementary qualification. Retain independent acceptance.",
       "owner_decision_reference": null
     },
     "HSCE-04": {
@@ -142,11 +160,17 @@
           "reference": "LIVE43-10R2.run/RECOVERY-REGRESSION.log",
           "sha256": "37a0a1a01b69121627ba9194b920adc3b50e34a2caceb0194c56e3c4f4be8360",
           "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
         }
       ],
-      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "last_verified_checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47",
       "exact_blocker": "LIVE GEN-CAP failed in schema validation. CHAT/NONE outcome correction is fixture-verified.",
-      "next_required_action": "Requalify GEN-CAP on the repaired source.",
+      "next_required_action": "Obtain separate R3 CANARY approval. Require CANARY PASS before full and supplementary qualification. Retain independent acceptance.",
       "owner_decision_reference": null
     },
     "HSCE-05": {
@@ -180,9 +204,15 @@
           "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
           "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
           "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
         }
       ],
-      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "last_verified_checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47",
       "exact_blocker": "Redacted LIVE diagnostic and model receipts retained. No actual tool receipt exists from this qualification.",
       "next_required_action": "Verify the next execution receipt and obtain independent acceptance.",
       "owner_decision_reference": null
@@ -228,11 +258,17 @@
           "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
           "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
           "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
         }
       ],
-      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "last_verified_checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47",
       "exact_blocker": "Brave and OpenRouter bindings present. Qualification FAIL with seven research binding rejections and zero tool dispatch. Grant consumed.",
-      "next_required_action": "Review the revised plan. Requalify once under fresh exact approval.",
+      "next_required_action": "Obtain separate R3 CANARY approval. Require CANARY PASS before full and supplementary qualification. Retain independent acceptance.",
       "owner_decision_reference": null
     },
     "HSCE-07": {
@@ -821,11 +857,17 @@
           "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
           "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
           "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
         }
       ],
-      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "last_verified_checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47",
       "exact_blocker": "Qualification FAIL with zero research dispatch on the previous checkpoint. Bounded exact-field TaskProposal repair verified offline.",
-      "next_required_action": "Requalify public research and separately qualify the supplementary semantic cases.",
+      "next_required_action": "Obtain separate R3 CANARY approval. Require CANARY PASS before full and supplementary qualification. Retain independent acceptance.",
       "owner_decision_reference": null
     },
     "ANB-LATENT": {
@@ -1233,8 +1275,15 @@
         "Verified mission acceptance and retained evidence"
       ],
       "requires_live": false,
-      "evidence": [],
-      "last_verified_checkpoint": "9069c2273df64799d44dc8618b466e8337b8ac7d",
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
+        }
+      ],
+      "last_verified_checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47",
       "exact_blocker": "Independent acceptance pending",
       "next_required_action": "Carry forward into the next authorized gate",
       "owner_decision_reference": null,
@@ -1254,8 +1303,15 @@
         "Verified mission acceptance and retained evidence"
       ],
       "requires_live": false,
-      "evidence": [],
-      "last_verified_checkpoint": "51d80d90ccce1b29c6251b997e7998f110f1b6df",
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
+        }
+      ],
+      "last_verified_checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47",
       "exact_blocker": "Independent acceptance pending",
       "next_required_action": "Carry forward into the next authorized gate",
       "owner_decision_reference": null,
@@ -1418,11 +1474,17 @@
           "reference": "LIVE43-STAGE-II.run/REGRESSION.log",
           "sha256": "3226e7cb2c7f53969925fbc1a55367c0cc5f2d6b938648a63f1ab3339f57cbdc",
           "checkpoint": "14705d42f5ce232d042f152ab88a65df187fdfff"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
         }
       ],
-      "last_verified_checkpoint": "14705d42f5ce232d042f152ab88a65df187fdfff",
+      "last_verified_checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47",
       "exact_blocker": "Actual LLM binding and the single repair are unqualified LIVE.",
-      "next_required_action": "Use the exact new HSCE research qualification with a fresh grant.",
+      "next_required_action": "Obtain separate R3 CANARY approval. Require CANARY PASS before full and supplementary qualification. Retain independent acceptance.",
       "owner_decision_reference": null,
       "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-05"
     },
@@ -1486,9 +1548,15 @@
           "reference": "LIVE43-STAGE-II.run/REGRESSION.log",
           "sha256": "3226e7cb2c7f53969925fbc1a55367c0cc5f2d6b938648a63f1ab3339f57cbdc",
           "checkpoint": "4ad150e5216b606d3c38a10eb1e762854d330e35"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
         }
       ],
-      "last_verified_checkpoint": "4ad150e5216b606d3c38a10eb1e762854d330e35",
+      "last_verified_checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47",
       "exact_blocker": "Unified observation/receipt path available for existing public executors. Actual research dispatch is unqualified.",
       "next_required_action": "Verify live observation, receipts and STOP on the defined research cases.",
       "owner_decision_reference": null,
@@ -1529,9 +1597,15 @@
           "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
           "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
           "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
         }
       ],
-      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "last_verified_checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47",
       "exact_blocker": "In-loop CPL receipt feedback has fixture evidence. Live run had no tool observation to review.",
       "next_required_action": "Obtain live observation and CPL feedback under the supplemental grants.",
       "owner_decision_reference": null,
@@ -1578,11 +1652,17 @@
           "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
           "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
           "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
         }
       ],
-      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "last_verified_checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47",
       "exact_blocker": "11/11 turns executed. 1 PASS, 1 PARTIAL, 9 FAIL; base grant consumed and no automatic rerun. Repair is offline verified only.",
-      "next_required_action": "Requalify the new source with separately approved exact frozen plans.",
+      "next_required_action": "Obtain separate R3 CANARY approval. Require CANARY PASS before full and supplementary qualification. Retain independent acceptance.",
       "owner_decision_reference": null,
       "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-09"
     },
