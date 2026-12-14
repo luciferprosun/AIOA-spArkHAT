@@ -219,7 +219,8 @@ class ModularChat:
 
     def _settle_public_task(self, session, frame):
         context = self.public_context.get(session)
-        if frame is None or context is None or frame.relation == Relation.CHAT and frame.status == 'NO_EXTERNAL_TASK':
+        if frame is None or context is None or (
+                frame.relation == Relation.CHAT and frame.status in ('NO_EXTERNAL_TASK', 'CAPABILITY_STATUS')):
             return
         denies, tasks = context
         retained = tuple(task for task in tasks if task.task_id != frame.task_id)

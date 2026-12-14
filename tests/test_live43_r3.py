@@ -156,3 +156,14 @@ def test_bad_reference_is_terminal_and_redacted(hub):
     assert diagnostic['field_path'] == '/instruction_ref' and not diagnostic['repair_allowed']
     assert 'foreign-input' not in json.dumps(diagnostic)
     assert len(hub.posts) == 1 and not hub.searches
+
+
+def test_capability_does_not_displace_research_without_reads(hub):
+    hub.responses = [lambda: tool('web_search', dict(query='city trees', task=from_wire(hub))), hub.search_result]
+    prior = hub.ask(GOAL)[1]['task_frame']
+    hub.responses = [tool('task_bind', dict(relation='CHAT', authority='NONE', capability_explanation=True))]
+    assert hub.ask('Does tool availability prove execution?', ident='2')[1]['state'] == 'CAPABILITY_STATUS'
+    hub.responses = [tool('task_bind', dict(relation='CONTINUE_TASK', authority='NONE', target=prior['task_id']))]
+    reply = hub.ask('Która strona została przeczytana? Odpowiedz po polsku.', ident='3')[1]
+    assert reply['state'] == 'NO_VERIFIED_SOURCE'
+    assert reply['task_frame']['task_id'] == prior['task_id'] and len(hub.searches) == 1

@@ -109,11 +109,14 @@ class PublicReadScope:
             return False
         for clause in prose.splitlines():
             shell = IntentFrame.parse(clause).shell
-            # A second restriction must not be hidden behind a named exclusion.
-            for word in re.finditer(r'\S+', shell):
-                offset = word.start()
-                if _NEGATION.match(shell[offset:]) and not owner_constraints(shell[offset:]):
-                    return False
+            # Keep the original clause-level veto. A named exclusion cannot
+            # absorb another denial in the same restriction.
+            if _NEGATION.match(shell):
+                restrictions = [m.start() for m in re.finditer(r'\S+', shell)
+                                if _NEGATION.match(shell[m.start():])]
+                for start, end in zip(restrictions, [*restrictions[1:], len(shell)]):
+                    if not owner_constraints(shell[start:end]):
+                        return False
         return True
 
     def registry(self):
