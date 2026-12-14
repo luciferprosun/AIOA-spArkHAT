@@ -1,19 +1,22 @@
 {
   "D-9": {
     "decision": "Additive requests, exact Guardian-governed extensions",
-    "status": "HELD",
-    "blocker": "No owner-approved unified Commander/HSCE composition and per-effect readback"
+    "status": "IMPLEMENTED_OFFLINE",
+    "offline": "Native AUTO and Commander PUBLIC LICENSE in the READ fixture. A delta requires a separate decision and an active base. Each applied effect has its own readback.",
+    "blocker": "Production host, operator and UI qualification remain held. No general Commander grant."
   },
   "D-10": {
-    "decision": "Catalog-declared auto tools on OpenRouter AionLabs",
+    "decision": "Constrain OpenRouter Aion 2.0 tool selection to auto",
     "catalog": "https://openrouter.ai/api/v1/models/aion-labs/aion-2.0/endpoints",
-    "offline": "Common codec only",
-    "status": "HELD",
-    "blocker": "Model-specific compatibility and endpoint qualification absent, forced named choice unavailable in catalog"
+    "provider_catalog": "https://api.aionlabs.ai/v1/models",
+    "offline": "Two simulated AionLabs rounds through the OpenRouter adapter with task_bind, correlated result, no fallback and no external effect. Named, required and none rejected before credential access.",
+    "status": "IMPLEMENTED_OFFLINE",
+    "blocker": "No live Aion response, provider identity receipt or endpoint acceptance. Named recovery is unavailable."
   },
   "D-14": {
     "decision": "HSEA plus ANB extends the current provider adapters, HSCE and guarded executor",
     "status": "IMPLEMENTED_OFFLINE",
-    "reference": "HSEA-ANB-ADR.md"
+    "reference": "HSEA-ANB-ADR.md",
+    "offline": "Managed provider continuation in TEST. Existing protected and LIVE gates remain separate."
   }
 }
