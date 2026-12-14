@@ -4,6 +4,7 @@ from io import BytesIO
 import hashlib
 import json
 import socket
+import ssl
 from threading import Event, Thread
 
 import pytest
@@ -26,6 +27,8 @@ BODY = (b'<html><head><title>Fixture &amp; title</title><link href="https://othe
 
 class WireFixture:
     def __init__(self):
+        self.verify_mode = ssl.CERT_REQUIRED
+        self.check_hostname = True
         self.answers = [(PUBLIC_IP,)]
         self.responses = [self.ok()]
         self.resolved = []
