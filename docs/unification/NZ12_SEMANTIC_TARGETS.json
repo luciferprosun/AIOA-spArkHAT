@@ -9936,8 +9936,8 @@
     },
     "runtime/providers/config.py": {
       "path": "runtime/providers/config.py",
-      "git_blob": "cd1f3fe07ec888e3d1a9078e13489ca3360af0bc",
-      "sha256": "c7f8dcd34640a0b3ff7567c6c363cbaf001bc41769cd0b387fece04e1314c8d9",
+      "git_blob": "87b7ecda9272cd35efde2a60f7cccf0a763111c4",
+      "sha256": "79cf61c82362b2ad8086a2087159427777369e7e80bfa70c3c75b39e1b4d0154",
       "definitions": [
         {
           "name": "ProviderConfig",
@@ -9964,12 +9964,16 @@
           "line": 185
         },
         {
-          "name": "read_nebius_api_key",
+          "name": "read_brave_search_api_key",
           "line": 209
         },
         {
+          "name": "read_nebius_api_key",
+          "line": 227
+        },
+        {
           "name": "ProviderManager",
-          "line": 223
+          "line": 241
         },
         {
           "name": "full_name",
@@ -9977,143 +9981,175 @@
         },
         {
           "name": "__init__",
-          "line": 230
+          "line": 248
         },
         {
           "name": "free_openrouter",
-          "line": 340
+          "line": 358
         },
         {
           "name": "coding_status",
-          "line": 344
+          "line": 362
         },
         {
           "name": "generate_coding",
-          "line": 356
+          "line": 374
         },
         {
           "name": "_reject_legacy_coding",
-          "line": 360
+          "line": 378
         },
         {
           "name": "_coding_full_name",
-          "line": 371
+          "line": 389
         },
         {
           "name": "generate",
-          "line": 375
+          "line": 393
         },
         {
           "name": "configure_meta",
-          "line": 383
+          "line": 401
         },
         {
           "name": "generate_meta_plan",
-          "line": 390
+          "line": 408
         },
         {
           "name": "generate_meta_chat",
-          "line": 397
+          "line": 415
         },
         {
           "name": "strict_status",
-          "line": 404
-        },
-        {
-          "name": "openrouter_catalog",
           "line": 422
         },
         {
-          "name": "direct_fixture_catalog",
+          "name": "openrouter_catalog",
           "line": 440
         },
         {
+          "name": "normalize_tool_call",
+          "line": 458
+        },
+        {
+          "name": "tool_continuation",
+          "line": 465
+        },
+        {
+          "name": "bind_tool_fixture",
+          "line": 473
+        },
+        {
+          "name": "finish_tool_fixture",
+          "line": 486
+        },
+        {
+          "name": "_fixture_binding",
+          "line": 493
+        },
+        {
+          "name": "generate_agent",
+          "line": 523
+        },
+        {
+          "name": "model_capabilities",
+          "line": 635
+        },
+        {
+          "name": "direct_fixture_catalog",
+          "line": 651
+        },
+        {
           "name": "modular_free_chat",
-          "line": 451
-        },
-        {
-          "name": "generate_exact",
-          "line": 472
-        },
-        {
-          "name": "_paid_direct_key",
-          "line": 552
-        },
-        {
-          "name": "_paid_direct_provider",
-          "line": 565
-        },
-        {
-          "name": "_paid_direct_exchange",
-          "line": 571
-        },
-        {
-          "name": "strict_known_secrets",
-          "line": 576
-        },
-        {
-          "name": "generate_with_fallback",
-          "line": 593
-        },
-        {
-          "name": "switch_model",
-          "line": 632
-        },
-        {
-          "name": "describe",
-          "line": 657
-        },
-        {
-          "name": "active_fallback_chain",
           "line": 662
         },
         {
-          "name": "available_models",
-          "line": 667
+          "name": "generate_exact",
+          "line": 683
         },
         {
-          "name": "provider_status",
-          "line": 681
+          "name": "_paid_direct_key",
+          "line": 765
         },
         {
-          "name": "unified_catalog",
-          "line": 705
+          "name": "_paid_direct_provider",
+          "line": 778
         },
         {
-          "name": "model_notice",
-          "line": 736
-        },
-        {
-          "name": "normalize_model_name",
-          "line": 760
-        },
-        {
-          "name": "_fallback_candidates",
+          "name": "_paid_direct_exchange",
           "line": 784
         },
         {
+          "name": "strict_known_secrets",
+          "line": 789
+        },
+        {
+          "name": "generate_with_fallback",
+          "line": 806
+        },
+        {
+          "name": "switch_model",
+          "line": 845
+        },
+        {
+          "name": "describe",
+          "line": 870
+        },
+        {
+          "name": "active_fallback_chain",
+          "line": 875
+        },
+        {
+          "name": "available_models",
+          "line": 880
+        },
+        {
+          "name": "provider_status",
+          "line": 894
+        },
+        {
+          "name": "unified_catalog",
+          "line": 918
+        },
+        {
+          "name": "model_notice",
+          "line": 949
+        },
+        {
+          "name": "normalize_model_name",
+          "line": 973
+        },
+        {
+          "name": "_fallback_candidates",
+          "line": 997
+        },
+        {
           "name": "_load_provider_chain",
-          "line": 795
+          "line": 1008
         },
         {
           "name": "_load_model_name",
-          "line": 836
+          "line": 1049
         },
         {
           "name": "_build_provider",
-          "line": 849
+          "line": 1062
         },
         {
           "name": "_load_env_key",
-          "line": 896
+          "line": 1109
         },
         {
           "name": "_load_xai_key",
-          "line": 903
+          "line": 1116
         },
         {
           "name": "_provider_is_available",
-          "line": 909
+          "line": 1122
+        },
+        {
+          "name": "check_route",
+          "line": 610
         }
       ],
       "symbolic_callees": [
@@ -10122,6 +10158,7 @@
         "AureonProvider",
         "CodingContractError",
         "DEFAULT_MODEL_PRESETS.items",
+        "Decimal",
         "ExactCallError",
         "Exception",
         "FileNotFoundError",
@@ -10129,6 +10166,11 @@
         "Lock",
         "MetaAPIError",
         "MetaModelProvider",
+        "ModelCapabilities.from_catalog",
+        "ModelEntrypoint._check",
+        "ModelEntrypoint.observe",
+        "ModelEntrypoint.round",
+        "ModelEntrypoint.wire",
         "NebiusProvider",
         "OpenAICompatibleProvider",
         "OpenAICompatibleProvider.from_environment",
@@ -10137,6 +10179,8 @@
         "ProviderConfig",
         "RuntimeError",
         "SelectedCodingProfileV2.from_dict",
+        "ToolCall.from_provider",
+        "ToolObservation",
         "ValueError",
         "_PaidDirectProvider",
         "_api_file_provider",
@@ -10146,29 +10190,46 @@
         "_read_provider_store",
         "_read_provider_store().strip",
         "adapter.generate_exact",
+        "agent_turn.read_turn.verify_continuation",
         "any",
         "asdict",
+        "body.decode",
         "bool",
+        "budget.reserve_model",
+        "budget.settle_model",
+        "call.to_wire",
+        "callable",
         "cancel.check",
         "candidates.extend",
+        "cap.status",
+        "cap.supports_choice",
         "catalog_view",
+        "checked",
         "configuration.splitlines",
+        "contains_sensitive_material",
         "data.decode",
         "data.decode().splitlines",
         "deepcopy",
+        "definitions",
         "diagnostic.get",
+        "dict",
+        "digest",
         "discover",
         "errors.append",
         "execution._read_credential",
+        "frame.turn_id.encode",
         "frozenset",
         "generate_http_exact",
         "getattr",
+        "guard",
+        "hasattr",
         "hashlib.sha256",
         "hashlib.sha256().hexdigest",
         "hmac.compare_digest",
         "isinstance",
         "item.get",
         "json.dumps",
+        "json.dumps().encode",
         "json.loads",
         "len",
         "line.strip",
@@ -10177,16 +10238,23 @@
         "load_api_environment",
         "logger.exception",
         "logging.getLogger",
+        "min",
         "model.lower",
         "model.split",
         "model.strip",
         "model_name.split",
         "model_name.strip",
         "name.strip",
+        "native_payload",
+        "native_response",
+        "next",
         "normalized.lower",
         "normalized.lower().startswith",
         "normalized.split",
+        "observation.continuation",
+        "observe",
         "os.close",
+        "os.environ.get",
         "os.fdopen",
         "os.fstat",
         "os.getenv",
@@ -10194,18 +10262,23 @@
         "os.getuid",
         "os.open",
         "payload.get",
+        "payload.update",
         "provider.diagnostics",
         "provider.generate",
+        "provider.startswith",
         "provider.strip",
         "provider.strip().lower",
         "providers.append",
         "raw.decode",
         "raw.strip",
+        "raw.strip().partition",
         "raw.strip().removeprefix",
         "raw.strip().removeprefix().partition",
         "re.fullmatch",
+        "read.session.encode",
         "read_nebius_api_key",
         "read_openrouter_api_key",
+        "receipt.update",
         "replace",
         "request.requested_model.lower",
         "request.validate",
@@ -10219,6 +10292,7 @@
         "self._catalog_lock.release",
         "self._coding_full_name",
         "self._fallback_candidates",
+        "self._fixture_binding",
         "self._load_env_key",
         "self._load_model_name",
         "self._load_provider_chain",
@@ -10230,6 +10304,8 @@
         "self._provider_is_available",
         "self._reject_legacy_coding",
         "self._strict_coding.to_dict",
+        "self._tool_lock.acquire",
+        "self._tool_lock.release",
         "self.coding_status",
         "self.config_path.exists",
         "self.config_path.parent.mkdir",
@@ -10240,11 +10316,15 @@
         "self.current_model.startswith",
         "self.generate_exact",
         "self.generate_with_fallback",
+        "self.model_capabilities",
         "self.normalize_model_name",
+        "self.normalize_tool_call",
         "self.openrouter_catalog",
+        "self.openrouter_catalog().get",
         "self.providers_path.exists",
         "self.providers_path.read_text",
         "self.providers_path.write_text",
+        "self.tool_continuation",
         "set",
         "stat.S_IMODE",
         "stat.S_ISREG",
@@ -10253,8 +10333,15 @@
         "stream.fileno",
         "stream.read",
         "strict_coding.to_dict",
+        "strict_json",
+        "sum",
+        "text.encode",
         "time.monotonic",
+        "time.time",
+        "transport",
         "tried.add",
+        "turn.to_wire",
+        "turns[data].content.encode",
         "type",
         "value.lower",
         "value.split",
@@ -10265,8 +10352,8 @@
         "values.get",
         "values.get().strip"
       ],
-      "call_site_count": 354,
-      "call_sites_sha256": "0e0f21a65785face11d581eca9dc62a44ea186ad3d59a7acc7e73d17af86173e"
+      "call_site_count": 484,
+      "call_sites_sha256": "fb73197032ece60198e4429ea995121724c491ce81b09e70e7a76f9280eb5988"
     },
     "runtime/webapp.py": {
       "path": "runtime/webapp.py",
@@ -11243,8 +11330,8 @@
     },
     "runtime/mission/intent.py": {
       "path": "runtime/mission/intent.py",
-      "git_blob": "d0228fd382697d15e8c22b0b925631a910d88fa5",
-      "sha256": "2ff7b1afe66ee51c58c68809e8a94e75c84122d4b44eb16a8e70c3c929623c0f",
+      "git_blob": "a5e25d4a7d30399a8d24cf54f2edae3c20020a2b",
+      "sha256": "e71f5fd91e8ff9fc762d4ea7efa8a8c08bffd9afb859dcee9745638279c5b5ee",
       "definitions": [
         {
           "name": "_worker_no_post",
@@ -11304,39 +11391,39 @@
         },
         {
           "name": "inspect",
-          "line": 364
+          "line": 383
         },
         {
           "name": "reconcile",
-          "line": 371
+          "line": 390
         },
         {
           "name": "apply_resolution_in_transaction",
-          "line": 392
+          "line": 411
         },
         {
           "name": "delivery",
-          "line": 432
+          "line": 451
         },
         {
           "name": "acknowledge_delivery",
-          "line": 442
+          "line": 461
         },
         {
           "name": "read",
-          "line": 365
+          "line": 384
         },
         {
           "name": "read",
-          "line": 380
+          "line": 399
         },
         {
           "name": "read",
-          "line": 434
+          "line": 453
         },
         {
           "name": "change",
-          "line": 443
+          "line": 462
         }
       ],
       "symbolic_callees": [
@@ -11354,6 +11441,7 @@
         "callable",
         "canonical_json_bytes",
         "canonical_sha256",
+        "getattr",
         "gov._clock",
         "gov._dispatch_state",
         "gov._epoch",
@@ -11369,11 +11457,14 @@
         "json.loads",
         "len",
         "native_cpl.require_start",
+        "operation[data].get",
+        "p.get",
         "payload.get",
         "payload[data].endswith",
         "plan.get",
         "r.payload.get",
         "re.fullmatch",
+        "read_producer._verify",
         "require",
         "require_review_operation",
         "resolution.outcome.to_dict",
@@ -11394,6 +11485,7 @@
         "self.ledger._load_unrevoked",
         "self.ledger._receipt",
         "self.ledger._save",
+        "self.ledger.consume_in_transaction",
         "self.ledger.core.require",
         "self.ledger.require_active_in_transaction",
         "self.ledger.runner.run",
@@ -11402,6 +11494,7 @@
         "set",
         "settlement_facts",
         "state[data].get",
+        "sum",
         "tx.get",
         "tx.insert",
         "tx.replace",
@@ -11413,8 +11506,8 @@
         "warrant.digest",
         "write_job"
       ],
-      "call_site_count": 260,
-      "call_sites_sha256": "97b96422cabdf3b17bf44e48533a233ce90420d98d491c379fd11cf5ef7d719f"
+      "call_site_count": 275,
+      "call_sites_sha256": "d206496b20dac7191a3d273b3df4b5e871b534beefafdd29a9346da6d5536542"
     },
     "runtime/mcp_bridge/github_remote.py": {
       "path": "runtime/mcp_bridge/github_remote.py",
@@ -17198,8 +17291,8 @@
     },
     "runtime/meta_hackathon/runtime_adapter.py": {
       "path": "runtime/meta_hackathon/runtime_adapter.py",
-      "git_blob": "f0121d52cfe8052608b42d7609b71bd5f58176cb",
-      "sha256": "ad01549cc76d19973cd5e19a05f754a47f700fbae790a75ee53fe12338093b25",
+      "git_blob": "6fc87855d6b18efcf5c721400b2b84ab2018e3c5",
+      "sha256": "38c12d38fcdcf9e792556876c6c72d23e15477e0f3f31f1a8bf32d954b027dfb",
       "definitions": [
         {
           "name": "__getattr__",
@@ -17207,131 +17300,131 @@
         },
         {
           "name": "sealed_source_path",
-          "line": 267
+          "line": 269
         },
         {
           "name": "current_source",
-          "line": 281
+          "line": 283
         },
         {
           "name": "OfflineMetaComposition",
-          "line": 299
+          "line": 301
         },
         {
           "name": "_desktop_operator_uid",
-          "line": 386
+          "line": 388
         },
         {
           "name": "NativeMobileComposition",
-          "line": 416
+          "line": 418
         },
         {
           "name": "__init__",
-          "line": 300
+          "line": 302
         },
         {
           "name": "enable_unified",
-          "line": 341
+          "line": 343
         },
         {
           "name": "close",
-          "line": 377
+          "line": 379
         },
         {
           "name": "__init__",
-          "line": 423
+          "line": 425
         },
         {
           "name": "_initialize",
-          "line": 536
+          "line": 538
         },
         {
           "name": "_record_initial_admission",
-          "line": 664
+          "line": 666
         },
         {
           "name": "readiness",
-          "line": 675
+          "line": 677
         },
         {
           "name": "operator_principal",
-          "line": 679
+          "line": 681
         },
         {
           "name": "_chat_authority",
-          "line": 694
+          "line": 696
         },
         {
           "name": "_chat_credit_authority",
-          "line": 714
+          "line": 716
         },
         {
           "name": "qualify_tls",
-          "line": 736
+          "line": 738
         },
         {
           "name": "_require_qualified_operator",
-          "line": 783
+          "line": 785
         },
         {
           "name": "public_settings",
-          "line": 789
+          "line": 791
         },
         {
           "name": "model_calls",
-          "line": 795
+          "line": 797
         },
         {
           "name": "operator_auth_status",
-          "line": 801
+          "line": 803
         },
         {
           "name": "renew_operator",
-          "line": 816
+          "line": 818
         },
         {
           "name": "_renew_foundation",
-          "line": 889
+          "line": 891
         },
         {
           "name": "operator_request",
-          "line": 965
+          "line": 967
         },
         {
           "name": "_operator_request",
-          "line": 974
+          "line": 976
         },
         {
           "name": "_close_native",
-          "line": 1050
+          "line": 1052
         },
         {
           "name": "close",
-          "line": 1108
+          "line": 1110
         },
         {
           "name": "fixture",
-          "line": 322
+          "line": 324
         },
         {
           "name": "record",
-          "line": 667
+          "line": 669
         },
         {
           "name": "inspect",
-          "line": 1037
+          "line": 1039
         },
         {
           "name": "record",
-          "line": 939
+          "line": 941
         },
         {
           "name": "revoke",
-          "line": 1029
+          "line": 1031
         },
         {
           "name": "record",
-          "line": 863
+          "line": 865
         }
       ],
       "symbolic_callees": [
@@ -17570,7 +17663,7 @@
         "x509.load_der_x509_certificate"
       ],
       "call_site_count": 568,
-      "call_sites_sha256": "5c7a53d8fae33e0eaa136a394f27a12c8163246163599fbc525037332cfc76a9"
+      "call_sites_sha256": "9fe191d51d3befa194629d4349fe2ef2067ef051d6ac63afc41d7938859adb60"
     },
     "runtime/mission/dependency_lock.py": {
       "path": "runtime/mission/dependency_lock.py",
