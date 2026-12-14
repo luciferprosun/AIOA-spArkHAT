@@ -144,10 +144,23 @@
         "Exact scoped LIVE acceptance"
       ],
       "requires_live": true,
-      "evidence": [],
-      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
-      "exact_blocker": "Fresh exact LIVE authorization and qualification required",
-      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10A.run/TURN-RESULTS.json",
+          "sha256": "88d6abc2d8fb8648456997624726cbd518c36532eb5f77283eeddaac2a536c93",
+          "checkpoint": "bf4e4feb13d989ad1efe4f9a1161b349800f98bf"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/REGRESSION.log",
+          "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        }
+      ],
+      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
+      "exact_blocker": "Brave secret absent. Private provider-store binding implemented; new exact public plan awaits credential and owner grant.",
+      "next_required_action": "Provision key through approved host file; validate the route and run one exact requalification.",
       "owner_decision_reference": null
     },
     "HSCE-07": {
@@ -164,10 +177,17 @@
         "Exact scoped LIVE acceptance"
       ],
       "requires_live": true,
-      "evidence": [],
-      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
-      "exact_blocker": "Fresh exact LIVE authorization and qualification required",
-      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10A.run/TURN-RESULTS.json",
+          "sha256": "88d6abc2d8fb8648456997624726cbd518c36532eb5f77283eeddaac2a536c93",
+          "checkpoint": "bf4e4feb13d989ad1efe4f9a1161b349800f98bf"
+        }
+      ],
+      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
+      "exact_blocker": "Public research qualification and separately authorized preview health/grant are pending.",
+      "next_required_action": "Close HSCE-06 before requesting exact 40921 activation.",
       "owner_decision_reference": null
     },
     "CODING-FAIL": {
@@ -205,10 +225,17 @@
         "Verified implementation and regression evidence"
       ],
       "requires_live": false,
-      "evidence": [],
-      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
-      "exact_blocker": "Unified additive Commander and HSCE composition has no owner-approved integration and per-effect readback",
-      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/REGRESSION.log",
+          "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        }
+      ],
+      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
+      "exact_blocker": "Owner-selected Commander schemas now compose additively without shadowing a base grant. Unified Native AUTO authority binding and independent per-effect qualification remain pending.",
+      "next_required_action": "Retain existing owner grants; qualify additive effects after unified Guardian composition.",
       "owner_decision_reference": null
     },
     "D-10": {
@@ -222,10 +249,17 @@
         "Verified implementation and regression evidence"
       ],
       "requires_live": false,
-      "evidence": [],
-      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
-      "exact_blocker": "AionLabs catalog declares auto choice only. Endpoint qualification and route-specific fixtures are absent.",
-      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/FINAL-FOCUSED.log",
+          "sha256": "a8d4861dc7f311ccb9764a34c80da91313f7cfc401364bc91420bb203fe30b4b",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        }
+      ],
+      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
+      "exact_blocker": "Public catalog declares aion-labs/aion-2.0 with auto tool choice. Actual route receipt and continuation are pending.",
+      "next_required_action": "Freeze negotiated route and bounded native continuation probe with separate decision.",
       "owner_decision_reference": null
     },
     "D-14": {
@@ -251,11 +285,17 @@
           "reference": "LIVE43-STAGE-II.run/REGRESSION.log",
           "sha256": "3226e7cb2c7f53969925fbc1a55367c0cc5f2d6b938648a63f1ab3339f57cbdc",
           "checkpoint": "37fcff61d9ced266e4a9513cb66bbb820945ca3b"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/REGRESSION.log",
+          "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
         }
       ],
-      "last_verified_checkpoint": "37fcff61d9ced266e4a9513cb66bbb820945ca3b",
-      "exact_blocker": "Stage II uses the adopted ADR with public AUTO. Cross-provider native transport and full CPL composition remain pending.",
-      "next_required_action": "Review the Stage II canonical mapping and carry forward the incomplete integration.",
+      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
+      "exact_blocker": "Public Native AUTO now uses receipt-bound CPL in the same execution loop. Legacy Commander and provider transport paths remain separately governed.",
+      "next_required_action": "Accept canonical convergence only after production-path composition and independent review.",
       "owner_decision_reference": null
     },
     "C1": {
@@ -618,10 +658,17 @@
         "Exact scoped LIVE acceptance"
       ],
       "requires_live": true,
-      "evidence": [],
-      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
-      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
-      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/FINAL-FOCUSED.log",
+          "sha256": "a8d4861dc7f311ccb9764a34c80da91313f7cfc401364bc91420bb203fe30b4b",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        }
+      ],
+      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
+      "exact_blocker": "Correlated response encoding is fixture-verified for Gemini, Anthropic, local and DeepSeek envelopes. Managed native transport and endpoint qualification remain pending.",
+      "next_required_action": "Bind admitted routes to ProviderManager with per-route limits and verify real endpoint continuations.",
       "owner_decision_reference": null
     },
     "ANB-SEMANTIC": {
@@ -636,10 +683,17 @@
         "Exact scoped LIVE acceptance"
       ],
       "requires_live": true,
-      "evidence": [],
-      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
-      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
-      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/REGRESSION.log",
+          "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        }
+      ],
+      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
+      "exact_blocker": "Native AUTO integrates task binding, exact progressive schemas and receipt-linked CPL offline. Public LIVE evidence and supplemental checks remain pending.",
+      "next_required_action": "Execute re-bound main and supplemental qualifications under fresh approvals.",
       "owner_decision_reference": null
     },
     "ANB-LATENT": {
@@ -772,11 +826,17 @@
           "reference": "LIVE43-STAGE-II.run/REGRESSION.log",
           "sha256": "3226e7cb2c7f53969925fbc1a55367c0cc5f2d6b938648a63f1ab3339f57cbdc",
           "checkpoint": "37fcff61d9ced266e4a9513cb66bbb820945ca3b"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/REGRESSION.log",
+          "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
         }
       ],
-      "last_verified_checkpoint": "37fcff61d9ced266e4a9513cb66bbb820945ca3b",
-      "exact_blocker": "Cross-provider native round trips, complete CPL composition and fresh LIVE qualification remain pending.",
-      "next_required_action": "Carry forward the complete open ledger.",
+      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
+      "exact_blocker": "Combined closure still depends on public LIVE, unqualified provider routes, Commander and independent Muse acceptance.",
+      "next_required_action": "Use current gate register and preserve all outstanding Stage I and II requirements.",
       "owner_decision_reference": null,
       "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43"
     },
@@ -1239,11 +1299,17 @@
           "reference": "LIVE43-STAGE-II.run/REGRESSION.log",
           "sha256": "3226e7cb2c7f53969925fbc1a55367c0cc5f2d6b938648a63f1ab3339f57cbdc",
           "checkpoint": "c21040bf17fb8e5ea68f7f76f45e8455b95c441f"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/FINAL-FOCUSED.log",
+          "sha256": "a8d4861dc7f311ccb9764a34c80da91313f7cfc401364bc91420bb203fe30b4b",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
         }
       ],
-      "last_verified_checkpoint": "c21040bf17fb8e5ea68f7f76f45e8455b95c441f",
-      "exact_blocker": "OpenRouter native path and six codec envelopes covered offline. Governed native send, result encoding and required conversation state for Gemini, Anthropic and local routes remain incomplete.",
-      "next_required_action": "Compose and verify each configured transport and correlate provider-native observations before endpoint qualification.",
+      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
+      "exact_blocker": "Native continuation wire fixtures and correlation rejection implemented. Gemini, Anthropic and local managed transport and actual endpoint receipts remain pending.",
+      "next_required_action": "Complete admitted sends, cost settlement and endpoint qualification via the existing manager.",
       "owner_decision_reference": null,
       "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-06"
     },
@@ -1289,11 +1355,17 @@
           "reference": "LIVE43-STAGE-II.run/REGRESSION.log",
           "sha256": "3226e7cb2c7f53969925fbc1a55367c0cc5f2d6b938648a63f1ab3339f57cbdc",
           "checkpoint": "37fcff61d9ced266e4a9513cb66bbb820945ca3b"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/REGRESSION.log",
+          "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
         }
       ],
-      "last_verified_checkpoint": "37fcff61d9ced266e4a9513cb66bbb820945ca3b",
-      "exact_blocker": "Memory HAT, scoped evidence and bounded correction are connected in public AUTO. Full formal CPL service composition is pending.",
-      "next_required_action": "Complete formal CPL integration and independent evidence checks without granting authority or replay.",
+      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
+      "exact_blocker": "In-loop public CPL verifies observation and receipt digests and fences a single repair. Real evidence and independent acceptance remain pending.",
+      "next_required_action": "Qualify actual tool-observation continuation and review shared mission budgets.",
       "owner_decision_reference": null,
       "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-08"
     },
@@ -1314,11 +1386,23 @@
           "reference": "LIVE43-STAGE-II.run/REGRESSION.log",
           "sha256": "3226e7cb2c7f53969925fbc1a55367c0cc5f2d6b938648a63f1ab3339f57cbdc",
           "checkpoint": "37fcff61d9ced266e4a9513cb66bbb820945ca3b"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10A.run/TURN-RESULTS.json",
+          "sha256": "88d6abc2d8fb8648456997624726cbd518c36532eb5f77283eeddaac2a536c93",
+          "checkpoint": "bf4e4feb13d989ad1efe4f9a1161b349800f98bf"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/REGRESSION.log",
+          "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
         }
       ],
-      "last_verified_checkpoint": "37fcff61d9ced266e4a9513cb66bbb820945ca3b",
-      "exact_blocker": "Offline regressed. Actual LIVE research needs a new exact owner grant and independent scoring.",
-      "next_required_action": "Verify the frozen Stage II proposal and authorize one run, then obtain independent scoring.",
+      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
+      "exact_blocker": "Original launch stopped before dispatch. Current exact candidate requires a re-bound plan, fresh grant and supplementary qualification.",
+      "next_required_action": "Verify approved provider credential and limits before issuing any new LIVE call.",
       "owner_decision_reference": null,
       "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-09"
     },
@@ -1935,11 +2019,17 @@
           "reference": "LIVE40-HSCE.run/QUALIFICATION/CLOSURE/Q1-ASSESSMENT.md",
           "sha256": "49652fbf7b405592a82f8c242d7e2743c0a53bb339642cdb185d489924881ee6",
           "checkpoint": "c98a479266cb41d65b6856d4a9a3bb9ce383cda0"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/STORAGE-HISTORY.md",
+          "sha256": "d9dbd692aac2ac438fb7ba7b3b400b30e68807fab8b35e79a789d84e9bdc5644",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
         }
       ],
-      "last_verified_checkpoint": "c98a479266cb41d65b6856d4a9a3bb9ce383cda0",
-      "exact_blocker": "Only proposal hashes were retained. Exact rejected fields remain UNKNOWN.",
-      "next_required_action": "Preserve UNKNOWN. Interpret new diagnostics only for newly observed proposals.",
+      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
+      "exact_blocker": "Historical FAIL remains; seven exact proposal preimages unavailable in retained records.",
+      "next_required_action": "Record the irreversible evidence limit for owner and Muse while grading new diagnostics separately.",
       "owner_decision_reference": null
     },
     "LSC_DATA3-READ_ONLY": {
@@ -1959,11 +2049,17 @@
           "reference": "LIVE43-STAGE-II.run/HOST-PREFLIGHT.txt",
           "sha256": "46b2fdb3b6707bd1de5cae235a77769ffe0d3b33689a35c5c2e31cf3646b0bf7",
           "checkpoint": "c98a479266cb41d65b6856d4a9a3bb9ce383cda0"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/STORAGE-HISTORY.md",
+          "sha256": "d9dbd692aac2ac438fb7ba7b3b400b30e68807fab8b35e79a789d84e9bdc5644",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
         }
       ],
-      "last_verified_checkpoint": "c98a479266cb41d65b6856d4a9a3bb9ce383cda0",
-      "exact_blocker": "Verified ext4 mount is read-only.",
-      "next_required_action": "Obtain separate storage authorization before diagnostic changes or repairs.",
+      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
+      "exact_blocker": "VFS ro, superblock rw, historic ext4_lookup. Hardware health and backup availability unverified.",
+      "next_required_action": "Separate backup and storage authorization before further diagnostics, any repair, and writable artifact qualification.",
       "owner_decision_reference": null
     }
   }
