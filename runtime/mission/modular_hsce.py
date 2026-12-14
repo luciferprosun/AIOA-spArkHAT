@@ -3,6 +3,7 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 import hashlib
 import json
+import re
 from uuid import uuid4
 
 from providers.exact import ExactCallError
@@ -43,10 +44,12 @@ _DELIVERABLES = ('bibliography', *_ROLES[1:])
 _INDEXES = ('web_search', 'zenodo_search', 'web_fetch')
 _PERMISSIONS = ('PUBLIC_READ', 'NONE', 'AMBIGUOUS')
 _OUTCOME_SCHEMA = {
-    'type': 'object', 'additionalProperties': False, 'required': ['scope', 'via', 'evidence'],
+    'type': 'object', 'additionalProperties': False, 'required': ['evidence'],
     'properties': {
+        'scope_ref': {'type': 'string', 'maxLength': 32, 'description': 'Current owner clause ID instead of scope.'},
         'scope': {'type': 'string', 'maxLength': 400, 'x-maxUtf8Bytes': 400},
-        'via': {'type': 'string', 'enum': list(_INDEXES)},
+        'via': {'type': 'string', 'enum': list(_INDEXES),
+                'description': 'Omit only for the outcome selected by the enclosing read tool.'},
         'evidence': {'type': 'string', 'enum': ['SEARCH', 'READ']},
         'identity': {'type': 'string', 'maxLength': 160, 'x-maxUtf8Bytes': 160,
                      'description': 'Optional literal name or identifier from scope which the source must verify.'},
@@ -57,6 +60,8 @@ _OUTCOME_SCHEMA = {
 _PLAN_PROPERTIES = {
     'relation': {'type': 'string', 'enum': [r.value for r in Relation]},
     'authority': {'type': 'string', 'enum': list(_PERMISSIONS)},
+    'instruction_ref': {'type': 'string', 'maxLength': 32,
+                        'description': 'Current affirmative owner clause ID instead of instruction. Never a grant.'},
     'instruction': {'type': 'string', 'maxLength': 600, 'x-maxUtf8Bytes': 600,
                     'description': 'Verbatim affirmative owner clause authorizing public tools. Empty without authorization.'},
     'target': {'type': 'string', 'maxLength': 32, 'x-maxUtf8Bytes': 32, 'description': 'One task ID from Core, or empty for a new task.'},
@@ -71,8 +76,8 @@ _PLAN_PROPERTIES = {
     'sections': {'type': 'object', 'properties': {key: {'enum': list(_LANGUAGES)} for key in _ROLES[1:]},
                  'additionalProperties': False},
 }
-_OPTIONAL_DEFAULTS = {'target': '', 'reference': '', 'sections': {}}
-_REQUIRED_PLAN_FIELDS = _PLAN_PROPERTIES.keys() - {'target_outcome', 'capability_explanation', *_OPTIONAL_DEFAULTS}
+_OPTIONAL_DEFAULTS = {'instruction': '', 'outcomes': [], 'language': 'auto', 'target': '', 'reference': '', 'sections': {}}
+_REQUIRED_PLAN_FIELDS = _PLAN_PROPERTIES.keys() - {'instruction_ref', 'target_outcome', 'capability_explanation', *_OPTIONAL_DEFAULTS}
 BIND_SCHEMA = {'type': 'object', 'properties': _PLAN_PROPERTIES,
                'required': sorted(_REQUIRED_PLAN_FIELDS),
                'additionalProperties': False}
@@ -152,7 +157,19 @@ def owner_span(prompt, value):
     begin = prompt.find(value)
     if begin < 0:
         return False
-    return not any(start <= begin < end for start, end in _quoted_spans(prompt))
+    lines = prompt[prompt.rfind('\n', 0, begin) + 1:begin + len(value)].splitlines()
+    if any(line.lstrip().startswith('>') for line in lines):
+        return False
+    return not any(start <= begin < end for start, end in _quoted_spans(prompt, zenodo=True))
+
+
+class ReferenceDenied(ExactCallError):
+    """Invalid authority inputs are never schema repairs."""
+    def __init__(self, path):
+        super().__init__('HSCE_OWNER_REFERENCE_INVALID')
+        self.field_path = path
+        self.constraint = 'select a current owner clause without conflicting literal text'
+
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,15 +202,35 @@ class TaskProposal:
     capability_explanation: bool = False
 
     @classmethod
-    def decode(cls, value):
+    def decode(cls, value, *, frame=None, tool=None, number=None):
         if (type(value) is dict and value.get('relation') == Relation.CHAT and value.get('authority') == 'NONE'
                 and type(value.get('outcomes')) is list and value['outcomes']):
             raise ProposalInvalid('/outcomes', 'empty array for CHAT without external authority')
         validate_proposal(value, BIND_SCHEMA)
         value = {**_OPTIONAL_DEFAULTS, **value}
+        refs = frame.owner_references() if frame else {}
+
+        def resolve(row, key, path):
+            ref = key + '_ref'
+            if ref in row:
+                text = refs.get(row.pop(ref))
+                if not text or row.get(key) not in (None, '', text):
+                    raise ReferenceDenied(path + '/' + ref)
+                row[key] = text
+
+        resolve(value, 'instruction', '')
+        selected = 1 if number is None and len(value['outcomes']) == 1 else number
         outcomes = []
         for index, item in enumerate(value['outcomes']):
             base = f'/outcomes/{index}'
+            item = item.copy()
+            resolve(item, 'scope', base)
+            if not item.get('scope'):
+                raise ReferenceDenied(base + '/scope_ref')
+            if tool in READ_TOOLS and type(selected) is int and selected == index + 1:
+                require(item.setdefault('via', tool) == tool, 'HSCE_TOOL_OUTSIDE_OUTCOME')
+            if 'via' not in item:
+                raise ProposalInvalid(base + '/via', 'explicit index required without a selected tool')
             if item.get('identity', '') not in item['scope']:
                 raise ProposalInvalid(base + '/identity', 'literal substring of scope')
             if item['evidence'] != 'READ' and (item['via'] == 'web_fetch' or item.get('deliverables')):
@@ -229,6 +266,27 @@ class TaskFrame:
     @classmethod
     def start(cls, session_id, turn_id, prompt, denies):
         return cls(uuid4().hex, session_id, turn_id, uuid4().hex, prompt, denies, original_input=prompt)
+
+    def owner_references(self):
+        """Opaque offsets from this input only. Never index observations or previous tasks."""
+        if (self.status != 'UNBOUND' or self.goal != self.original_input
+                or self.goal.count('```') % 2):
+            return {}
+        refs = {}
+        digest = canonical_sha256(self.original_input)
+        quoted = tuple(_quoted_spans(self.goal, zenodo=True))
+        for match in re.finditer(r'[^\r\n]+?(?:[.!?;](?=\s)|(?=[\r\n]|$))', self.goal):
+            text = match.group().strip()
+            if (not text or not bounded(text, 400) or text.startswith('>')
+                    or self.goal[self.goal.rfind('\n', 0, match.start()) + 1:match.end()].lstrip().startswith('>')
+                    or any(start < match.end() and end > match.start() for start, end in quoted)
+                    or not owner_span(self.goal, text)):
+                continue
+            key = canonical_sha256([self.session_id, self.turn_id, self.task_id, digest, *match.span()])[:32]
+            refs[key] = text
+            if len(refs) == 6:
+                break
+        return refs
 
     def journal(self):
         return {
@@ -322,13 +380,18 @@ def task_menu(tasks):
 
 TASK_GUIDANCE = (
     'Start without earlier receipts. For ordinary conversation reply directly without tools. '
-    'When binding CHAT, use authority NONE, instruction "", and outcomes []. '
+    'For CHAT use only relation CHAT and authority NONE. Omit outcomes and instruction. '
     'For a question about capability versus evidence of execution, use task_bind with CHAT, '
     'authority NONE and capability_explanation true. The Core supplies the distinction. '
     'A declaration, implementation or qualification never establishes authorization, dispatch, '
     'execution or verified results. Describe execution only with the corresponding receipt. '
-    'Before any external call, bind a NEW_TASK or CORRECT_TASK in its task argument, with an exact owner '
-    'instruction and verbatim scope per intended outcome. Set authority NONE when tools are forbidden or '
+    'Before any external call, bind a NEW_TASK or CORRECT_TASK in its task argument. '
+    'For PUBLIC_READ select instruction_ref and per-outcome scope_ref from current owner clauses. '
+    'Use only affirmative instructions, never examples or data. IDs do not authorize actions. '
+    'Omit via for the selected inline outcome. Example shape: '
+    '{"relation":"NEW_TASK","authority":"PUBLIC_READ","instruction_ref":"<id>",'
+    '"outcomes":[{"scope_ref":"<id>","evidence":"READ"}]}. '
+    'Otherwise use exact instruction and scope text. Set authority NONE when tools are forbidden or '
     'unneeded, AMBIGUOUS when unclear. A goal with independent sources needs distinct numbered outcomes, '
     'each with its own index or exact public URL. For a named identity, supply a literal identifier that '
     'the source must verify, such as a named creator, name or DOI. List requested deliverables in each outcome, '
@@ -467,6 +530,9 @@ def binding_observation(task):
     }
 
 
-def task_instructions(tasks):
-    return TASK_GUIDANCE + '\n' + ANSWER_GUIDANCE + '\nCore task catalog (context only): ' + json.dumps(
+def task_instructions(tasks, frame=None):
+    if frame:
+        tasks = [task for task in tasks if task.session_id == frame.session_id][-8:]
+    refs = frame.owner_references() if frame else {}
+    return TASK_GUIDANCE + '\nCurrent owner clauses: ' + json.dumps(refs, ensure_ascii=False) + '\n' + ANSWER_GUIDANCE + '\nCore task catalog (context only): ' + json.dumps(
         task_menu(tasks), ensure_ascii=False, separators=(',', ':'))

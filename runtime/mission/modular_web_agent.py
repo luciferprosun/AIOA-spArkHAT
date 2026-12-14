@@ -841,6 +841,13 @@ class WebAgentTurn:
                 fields = strict_json(call.arguments_json)
                 effect = {k: v for k, v in fields.items() if k != 'task'} if call.name != BIND else {}
                 repair_scope = (call.name, effect.get('outcome'))
+                if schema_repair is not None and schema_repair[1] is None:
+                    # Argument repair follows an already bound frame. A missing key
+                    # may be supplied, but an existing canonical argument is frozen.
+                    arg = self.native_tools[schema_repair[0][0]].argument
+                    if ('task' in fields or (schema_repair[2] is not None
+                            and canonical_sha256(fields.get(arg)) != schema_repair[2])):
+                        return self._native_status('HELD', 'HSCE_REPAIR_SCOPE_CHANGED', finish, persist)
                 if schema_repair is not None and (repair_scope != schema_repair[0]
                         or schema_repair[1] is not None
                         and _repair_fingerprint(fields, schema_repair[1]) != schema_repair[2]):
@@ -875,11 +882,22 @@ class WebAgentTurn:
                         path = diagnostic['field_path'] if diagnostic['stage'] == 'TASK_BINDING' else None
                         if path and call.name != BIND:
                             path = '/task' + path
-                        schema_repair = (repair_scope, path, _repair_fingerprint(fields, path))
+                        if path is None:
+                            arg = self.native_tools[call.name].argument
+                            frozen = canonical_sha256(fields[arg]) if arg in fields else None
+                        else:
+                            frozen = _repair_fingerprint(fields, path)
+                        schema_repair = (repair_scope, path, frozen)
                         diagnostic['remaining_repairs'] = 0
                         self.execution['attempts'][-1]['repair'] = True
                         self.execution['schema_repair'] = {'state': 'REQUESTED', 'tool': call.name}
                         persist()
+                        if path and not self.native.private_text(call.arguments_json):
+                            # Supply the exact rejected call in its original role. The
+                            # diagnostic is a negative acknowledgement, never evidence.
+                            self._append_observation(turns, call, 'task_binding', {
+                                'state': 'NOT_SENT', 'diagnostic': diagnostic,
+                            })
                         guidance = ('Core rejected the proposal before dispatch. Correct only the indicated schema field '
                                     'and keep the same tool and task outcome. '
                                     + json.dumps(diagnostic, ensure_ascii=False))
@@ -953,16 +971,21 @@ class WebAgentTurn:
             fields = strict_json(call.arguments_json)
             binding = fields if call.name == BIND else fields.pop('task', None)
             if binding is not None:
-                self._bind_native(binding, persist, allowed=self.native.permits_effect)
+                self._bind_native(binding, persist, allowed=self.native.permits_effect,
+                                  tool=call.name, number=fields.get('outcome'))
             require(self.task.status == 'BOUND', 'HSCE_TASK_BINDING_REQUIRED')
             if call.name == BIND:
                 return binding_observation(self.task), None
         except ExactCallError as error:
-            repairable = isinstance(error, ProposalInvalid)
+            repairable = isinstance(error, ProposalInvalid) and (
+                error.field_path in ('/instruction', '/language')
+                or error.field_path == '/outcomes' and binding.get('relation') == 'CHAT'
+                or error.field_path.endswith('/evidence')
+                or error.field_path.endswith('/via') and call.name != BIND)
             diagnostic = {
                 'stage': 'TASK_BINDING', 'reason_code': error.code,
-                'field_path': error.field_path if repairable else '',
-                'expected_constraint': error.constraint if repairable else 'existing Core admission policy',
+                'field_path': getattr(error, 'field_path', ''),
+                'expected_constraint': getattr(error, 'constraint', 'existing Core admission policy'),
                 'repair_hint': 'Correct the indicated schema field.' if repairable else 'Resolve the scope with the owner.',
                 'proposal_digest': budget.proposal_sha256, 'dispatch_started': False,
                 'repair_allowed': repairable, 'remaining_repairs': int(repairable),
@@ -979,8 +1002,10 @@ class WebAgentTurn:
             result['task_binding'] = binding_observation(self.task)
         return result, terminal
 
-    def _bind_native(self, binding, persist, *, allowed):
-        proposal = TaskProposal.decode(binding)
+    def _bind_native(self, binding, persist, *, allowed, tool=None, number=None):
+        if type(binding) is dict and binding.get('authority') == 'PUBLIC_READ':
+            require(allowed, 'HSCE_PUBLIC_AUTHORITY_REQUIRED')
+        proposal = TaskProposal.decode(binding, frame=self.task, tool=tool, number=number)
         self.task = self.task.bind(proposal, self.native.tasks, allowed=allowed,
                                    default_language=self.native.explicit_language)
         urls, dois = self.native.owner_urls(), source_dois(self.native.prompt)
