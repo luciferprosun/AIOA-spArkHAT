@@ -123,6 +123,7 @@ class CommanderTurn:
         self.prompt = prompt
         self.request_id = request_id
         self.session_expires = session_expires
+        self.admitted_names = frozenset(self.specs)
         self.attempted = set()
         self.receipts = []
         self.results = []
@@ -138,7 +139,7 @@ class CommanderTurn:
     def dispatch(self, name, fields, protected, cancel, deadline):
         deadline = min(deadline, self.session_expires) if self.session_expires is not None else deadline
         cancel.check(deadline)
-        if name not in self.specs or name in self.attempted:
+        if name not in self.admitted_names or name not in self.specs or name in self.attempted:
             raise ExactCallError('MOD_COMMANDER_SCOPE_DENIED')
         self.attempted.add(name)
         if type(fields) is not dict or set(fields) != set(self.specs[name][1]):

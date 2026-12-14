@@ -536,10 +536,9 @@ def fetch_page(url, cancel, deadline, *, protected, exact=False):
 
 
 def _brave_key():
-    value = os.environ.get('BRAVE_SEARCH_API_KEY', '')
-    if not re.fullmatch(r'[A-Za-z0-9._~-]{16,256}', value):
-        raise ExactCallError('BRAVE_SEARCH_KEY_REQUIRED')
-    return value
+    from providers.config import read_brave_search_api_key
+
+    return read_brave_search_api_key()
 
 
 @dataclass(frozen=True)
@@ -612,7 +611,11 @@ def search_pages(query, cancel, deadline, *, protected, rank_only=False, expecte
         raise ExactCallError('SEARCH_PROVIDER_CHANGED')
     if provider is None:
         raise ExactCallError('SEARCH_PROVIDER_UNAVAILABLE')
-    key = os.environ.get('BRAVE_SEARCH_API_KEY', '')
+    key = _brave_key() if provider is BRAVE else ''
+    private = protected
+    if key:
+        def private(value):
+            return key in value or protected(value)
     if (type(query) is not str or not query.strip() or not query.isprintable()
             or len(query.encode()) > 200 or len(query.split()) > 75 or (key and key in unquote(query))
             or protected(query) or protected(unquote(query))):
@@ -620,7 +623,7 @@ def search_pages(query, cancel, deadline, *, protected, rank_only=False, expecte
     params = {'q': query}
     if provider is BRAVE:
         params.update(count=5, result_filter='web', text_decorations='false')
-    _, _, body, truncated = _get(provider.endpoint(params), cancel, deadline, search=True, protected=protected)
+    _, _, body, truncated = _get(provider.endpoint(params), cancel, deadline, search=True, protected=private)
     try:
         payload = json.loads(body)
         if truncated:

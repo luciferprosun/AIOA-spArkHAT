@@ -70,6 +70,18 @@ class ToolGrant:
     choice: str | None
 
     @classmethod
+    def compose(cls, base, additions, *, admitted_names):
+        """Project already admitted names onto a single, collision-free wire grant."""
+        base_grant = cls.admit(base, 'auto' if base else None)
+        added_grant = cls.admit(additions, 'auto' if additions else None)
+        if (set(base_grant.names) & set(added_grant.names)
+                or not set(added_grant.names) <= set(admitted_names)):
+            _deny('MODEL_TOOL_GRANT_MISMATCH')
+        schemas = [*base, *additions]
+        cls.admit(schemas, 'auto' if schemas else None)
+        return schemas
+
+    @classmethod
     def admit(cls, schemas, choice):
         if (type(schemas) is not list
                 or any(type(row) is not dict or row.get('type') != 'function'

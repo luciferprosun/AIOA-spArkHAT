@@ -21,6 +21,47 @@ from providers.messages import ChatMessage, ChatResult
 from .redaction import redact_secret_text
 
 NON_AUTHORITY_MARKER = "METADATA_ONLY_NO_AUTHORITY"
+
+
+@dataclass(slots=True)
+class PublicAutoReview:
+    """Evidence and repair feedback consumed by the owning AUTO loop."""
+
+    repair_used: bool = False
+    read_reminder_used: bool = False
+
+    def observe(self, observation, attempt):
+        from providers.exact import ExactCallError
+        from providers.tool_calling import ExecutionReceipt
+        from runtime.memory_patch.contracts.serialization import canonical_sha256
+
+        payload = {key: value for key, value in observation.items() if key not in ('receipt_sha256', 'outcome')}
+        receipt = ExecutionReceipt.seal(attempt)
+        if (receipt != attempt.get('receipt_sha256') or receipt != observation.get('receipt_sha256')
+                or attempt.get('outcome') != observation.get('outcome')
+                or attempt.get('result_sha256') != canonical_sha256(payload)):
+            raise ExactCallError('CPL_OBSERVATION_EVIDENCE_MISMATCH')
+        status = attempt['readback_status']
+        return {'authority': NON_AUTHORITY_MARKER, 'receipt_sha256': receipt, 'outcome': attempt['outcome'],
+                'evidence': 'VERIFIED_READ' if status == 'PAGE_READ_VERIFIED' else
+                'SEARCH_ONLY' if status == 'SEARCH_OBSERVED' else 'NO_VERIFIED_EVIDENCE'}
+
+    def allow_repair(self, diagnostic, attempt, *, dispatches, rounds_available):
+        if (self.repair_used or not rounds_available or dispatches or not diagnostic
+                or diagnostic.get('dispatch_started') is not False or not diagnostic.get('repair_allowed')
+                or attempt.get('state') != 'REJECTED_BEFORE_DISPATCH' or attempt.get('dispatch_state') != 'NOT_SENT'):
+            return False
+        self.repair_used = True
+        return True
+
+    def request_read(self, reason, *, search_observed, missing_read):
+        if (self.read_reminder_used or reason != 'HSCE_ANSWER_FORMAT_INVALID'
+                or not search_observed or not missing_read):
+            return False
+        self.read_reminder_used = True
+        return True
+
+
 SUPPORTED_SLOT_IDS = ("observer-1", "observer-2", "observer-3")
 SUPPORTED_ROLES = (
     "Logic & Claims",

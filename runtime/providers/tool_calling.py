@@ -110,6 +110,47 @@ class ToolObservation:
         checked(len(encoded.encode()) <= 32768, 'TOOL_OBSERVATION_BOUNDS')
         return ToolMessage('tool', encoded, tool_call_id=call.call_id)
 
+    def continuation(self, family, call, assistant):
+        """Render the single-call continuation of the originating assistant turn."""
+        from runtime.memory_patch.contracts.serialization import canonical_sha256
+
+        message = self.message(call)
+        checked(type(assistant) is dict, 'MODEL_TOOL_PROVIDER_STATE_UNSUPPORTED')
+        encoded = ToolCall._structured_arguments(assistant)
+        checked(len(encoded.encode()) <= 32768, 'MODEL_TOOL_PROVIDER_STATE_UNSUPPORTED')
+        previous = strict_json(encoded)
+        if family in ('openrouter', 'openai', 'openai-compat', 'deepseek', 'local'):
+            checked(previous.get('role') == 'assistant', 'MODEL_TOOL_PROVIDER_STATE_UNSUPPORTED')
+            calls = previous.get('tool_calls')
+            finish = message.to_wire()
+        elif family == 'anthropic':
+            blocks = previous.get('content')
+            checked(previous.get('role') == 'assistant' and type(blocks) is list
+                    and all(type(block) is dict and block.get('type') in
+                            ('text', 'thinking', 'redacted_thinking', 'tool_use') for block in blocks),
+                    'MODEL_TOOL_PROVIDER_STATE_UNSUPPORTED')
+            calls = [block for block in blocks if block['type'] == 'tool_use']
+            finish = {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': call.call_id,
+                                                   'content': message.content}]}
+        elif family == 'gemini':
+            parts = previous.get('parts')
+            checked(previous.get('role') == 'model' and type(parts) is list
+                    and all(type(part) is dict and ('text' in part or 'functionCall' in part) for part in parts),
+                    'MODEL_TOOL_PROVIDER_STATE_UNSUPPORTED')
+            calls = [{key: value for key, value in part.items() if key == 'functionCall'}
+                     for part in parts if 'functionCall' in part]
+            finish = {'role': 'user', 'parts': [{'functionResponse': {'id': call.call_id, 'name': call.name,
+                                                                    'response': strict_json(message.content)}}]}
+        else:
+            raise ExactCallError('MODEL_TOOL_FORMAT_UNSUPPORTED')
+        checked(type(calls) is list and len(calls) == 1, 'MODEL_TOOL_PROVIDER_STATE_UNSUPPORTED')
+        proposed = ToolCall.from_provider(family, calls[0])
+        checked((proposed.call_id, proposed.name) == (call.call_id, call.name)
+                and canonical_sha256(strict_json(proposed.arguments_json)) ==
+                canonical_sha256(strict_json(call.arguments_json)),
+                'MODEL_TOOL_CORRELATION_REQUIRED')
+        return previous, finish
+
 
 @dataclass(frozen=True)
 class ToolMessage:

@@ -11,6 +11,8 @@ class Verification(StrEnum):
     DECLARED = 'DECLARED'
     FIXTURE_VERIFIED = 'FIXTURE_VERIFIED'
     LIVE_VERIFIED = 'LIVE_VERIFIED'
+    UNSUPPORTED = 'UNSUPPORTED'
+    BLOCKED = 'BLOCKED'
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,13 +57,12 @@ class ModelCapabilities:
     def status(self, feature, *, evidence=None, now):
         if not isfinite(now):
             raise ValueError('invalid capability clock')
-        if feature not in self.features:
-            return Verification.UNKNOWN
         if (evidence is not None and type(evidence) is CapabilityEvidence and self.model and self.endpoint
                 and evidence.identity == self.identity and feature in evidence.features
                 and evidence.observed_at <= now < evidence.expires_at):
-            return evidence.verification
-        return Verification.DECLARED
+            if feature in self.features or evidence.verification in (Verification.UNSUPPORTED, Verification.BLOCKED):
+                return evidence.verification
+        return Verification.DECLARED if feature in self.features else Verification.UNKNOWN
 
     @property
     def identity(self):
@@ -79,7 +80,8 @@ class CapabilityEvidence:
     receipt_sha256: str
 
     def __post_init__(self):
-        if (self.verification not in (Verification.FIXTURE_VERIFIED, Verification.LIVE_VERIFIED)
+        if (self.verification not in (Verification.FIXTURE_VERIFIED, Verification.LIVE_VERIFIED,
+                                      Verification.UNSUPPORTED, Verification.BLOCKED)
                 or not isfinite(self.observed_at) or not isfinite(self.expires_at)
                 or self.expires_at <= self.observed_at or len(self.receipt_sha256) != 64
                 or any(c not in '0123456789abcdef' for c in self.receipt_sha256)):

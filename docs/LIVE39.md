@@ -9,7 +9,7 @@ The host selects the index with `AIOA_SEARCH_PROVIDER`. No endpoint comes from a
 | Value | Behavior |
 | --- | --- |
 | `auto` (default) | Select Brave when a syntactically valid host key is present. Otherwise use [Wiby](https://wiby.me/). |
-| `brave` | Require `BRAVE_SEARCH_API_KEY` in the service environment. |
+| `brave` | Require `BRAVE_SEARCH_API_KEY` from the service environment or the owner-only `~/.config/aoia/secrets/brave.env` provider store. |
 | `wiby` | Use the [Wiby JSON API](https://wiby.me/json/) without a key. Its index has limited coverage. Display the attribution link. |
 | `off` or unsupported value | Return `SEARCH_PROVIDER_UNAVAILABLE` for general search. |
 

@@ -12,7 +12,8 @@ from providers.exact import ExactCallError
 from providers.tool_calling import ExecutionReceipt, ToolMessage, ToolObservation, strict_json
 from runtime.browser_agent.public_navigation import ChromiumReadback
 from runtime.core_admission import AdmissionError
-from runtime.mission.model_entrypoint import ModelEntrypoint
+from runtime.critical_loop.review import PublicAutoReview
+from runtime.mission.model_entrypoint import ModelEntrypoint, ToolGrant
 from runtime.mission.modular_agent_policy import (
     MAX_MODEL_ROUNDS, MAX_TOOL_ATTEMPTS, TURN_SECONDS, answer_language, source_dois,
 )
@@ -150,7 +151,9 @@ class WebAgentTurn:
     def _lane_definitions(self):
         definitions = (self.documents.definitions() if self.documents is not None
                        else [] if self.commander else DEFINITIONS)
-        return [*definitions, *self.commander.definitions()] if self.commander else definitions
+        if self.commander:
+            return ToolGrant.compose(definitions, self.commander.definitions(), admitted_names=self.commander.admitted_names)
+        return definitions
 
     def _observe(self, request_id, cost, usage):
         self.generations.append({'generation_sha256': hashlib.sha256(request_id.encode()).hexdigest()
@@ -755,11 +758,10 @@ class WebAgentTurn:
                     or detect_common and contains_sensitive_material(value))
 
         correction = False
-        read_reminder = False
+        review = PublicAutoReview()
         guidance = None
         next_tool = None
         schema_repair = None
-        proposal_repair_used = False
         progressive = os.getenv('AIOA_AGENT_PROGRESSIVE_DISCOVERY') == '1'
         visible = set() if progressive else set(self.native_tools)
         discovery_rounds = 0
@@ -818,11 +820,15 @@ class WebAgentTurn:
                 if call.name == DISCOVER:
                     try:
                         require(progressive and discovery_rounds < 2 and not final, 'DISCOVERY_UNAVAILABLE')
+                        require(not protected(call.arguments_json), 'MOD_PROTECTED_VALUE')
                         result = discover_public_tools(self.native_tools, fields)
                     except ExactCallError as error:
                         return self._native_status('HELD', error.code, finish, persist)
                     discovery_rounds += 1
-                    visible.update(fields.get('names', []))
+                    requested = {name: self.native_tools[name] for name in fields.get('names', [])}
+                    visible.update(requested)
+                    result['schemas'] = [row for row in native_definitions(requested, can_bind)
+                                         if row['function']['name'] in requested]
                     self.execution.setdefault('discovery', []).append({
                         'proposal_sha256': budget.proposal_sha256, 'state': 'OBSERVED', 'external_effect': False,
                     })
@@ -834,10 +840,10 @@ class WebAgentTurn:
                                                        budget, persist)
                 if terminal:
                     diagnostic = result.get('diagnostic')
-                    if (diagnostic and diagnostic['repair_allowed'] and not final and not proposal_repair_used
-                            and not self.execution['tool_dispatches'] and len(self.execution['attempts']) == 1
-                            and index < MAX_MODEL_ROUNDS - 1):
-                        proposal_repair_used = True
+                    if (len(self.execution['attempts']) == 1
+                            and review.allow_repair(diagnostic, self.execution['attempts'][-1],
+                                dispatches=self.execution['tool_dispatches'],
+                                rounds_available=not final and index < MAX_MODEL_ROUNDS - 1)):
                         schema_repair = (repair_scope, effect if diagnostic['stage'] == 'TASK_BINDING' else None)
                         diagnostic['remaining_repairs'] = 0
                         self.execution['attempts'][-1]['repair'] = True
@@ -865,6 +871,16 @@ class WebAgentTurn:
                     missing = ('Brak potwierdzonego odczytu dla wskazanego zadania.' if self.task.language == 'pl' else
                                'There is no verified read for the referenced task.')
                     return missing, None, 'NO_VERIFIED_SOURCE'
+                if call.name != BIND:
+                    cancel.check(deadline)
+                    try:
+                        finding = review.observe({key: value for key, value in result.items() if key != 'task_binding'},
+                                                 self.execution['attempts'][-1])
+                    except ExactCallError as error:
+                        return self._native_status('HELD', error.code, finish, persist)
+                    self.execution.setdefault('cpl_reviews', []).append(finding)
+                    persist()
+                    guidance = 'CPL evidence assessment: ' + json.dumps(finding, separators=(',', ':'))
                 self._append_observation(turns, call, 'untrusted_web_data' if call.name != BIND else 'task_binding', result)
                 continue
             try:
@@ -872,11 +888,12 @@ class WebAgentTurn:
             except ExactCallError as error:
                 self.execution['answer_blocker'] = error.code
                 can_fix = index < MAX_MODEL_ROUNDS - 1 and not correction
-                if (can_fix and not final and not read_reminder and self.task.authority == 'PUBLIC_READ'
-                        and self.observed_results and not self.page_reads
-                        and any(outcome.evidence == 'READ' for outcome in self.task.outcomes)
-                        and error.code == 'HSCE_ANSWER_FORMAT_INVALID'):
-                    read_reminder = True
+                read_outcomes = {page.get('outcome') for page in self._task_pages().values()}
+                missing_read = any(target.evidence == 'READ' and number not in read_outcomes
+                                   for number, target in enumerate(self.task.outcomes, 1))
+                if (can_fix and not final and self.task.authority == 'PUBLIC_READ'
+                        and review.request_read(error.code, search_observed=bool(self.observed_results),
+                                                missing_read=missing_read)):
                     if 'web_fetch' in visible and self.native.reply_blocker(
                             reply, has_read=False, citeable=set()) in ('READ_CLAIM_WITHOUT_RECEIPT', 'UNVERIFIED_URL'):
                         next_tool = 'web_fetch'

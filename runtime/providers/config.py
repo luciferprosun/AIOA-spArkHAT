@@ -206,6 +206,24 @@ def read_openrouter_api_key() -> str:
     return primary
 
 
+def read_brave_search_api_key() -> str:
+    """Use a host-injected key or the existing private provider store."""
+    value = os.environ.get('BRAVE_SEARCH_API_KEY')
+    if value is None:
+        try:
+            raw = _read_provider_store(Path.home(), ('.config', 'aoia', 'secrets', 'brave.env'), 'BRAVE_SEARCH')
+        except ExactCallError as error:
+            if error.code == 'BRAVE_SEARCH_STORE_MISSING':
+                raise ExactCallError('BRAVE_SEARCH_KEY_REQUIRED') from None
+            raise
+        name, _, value = raw.strip().partition('=')
+        if name != 'BRAVE_SEARCH_API_KEY':
+            raise ExactCallError('BRAVE_SEARCH_KEY_REQUIRED')
+    if not re.fullmatch(r'[A-Za-z0-9._~-]{16,256}', value):
+        raise ExactCallError('BRAVE_SEARCH_KEY_REQUIRED')
+    return value
+
+
 def read_nebius_api_key() -> str:
     """Resolve a Nebius credential at the provider boundary without exporting it."""
     key = os.getenv("NEBIUS_API_KEY", "").strip()
@@ -442,6 +460,15 @@ class ProviderManager:
         from .tool_calling import ToolCall
 
         return ToolCall.from_provider(provider_family, payload)
+
+    @staticmethod
+    def tool_continuation(provider_family, assistant, call, observation):
+        """Render a bounded native continuation for the same provider turn."""
+        from .tool_calling import ToolObservation
+
+        if type(observation) is not ToolObservation:
+            raise ExactCallError('MODEL_TOOL_OBSERVATION_REQUIRED')
+        return observation.continuation(provider_family, call, assistant)
 
     def model_capabilities(self, model_id):
         """Project the current cached OpenRouter descriptor without network access."""
