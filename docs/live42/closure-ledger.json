@@ -18,11 +18,23 @@
           "reference": "LIVE42-STAGE-I.run/REGRESSION.log",
           "sha256": "56f5ca66a9ac6a0a8d29ab85b4460fc38dc554ce8e30754c9f1c767228458cc9",
           "checkpoint": "9069c2273df64799d44dc8618b466e8337b8ac7d"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/RECOVERY-REGRESSION.log",
+          "sha256": "37a0a1a01b69121627ba9194b920adc3b50e34a2caceb0194c56e3c4f4be8360",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
         }
       ],
-      "last_verified_checkpoint": "9069c2273df64799d44dc8618b466e8337b8ac7d",
-      "exact_blocker": "Independent acceptance pending. Actual model behavior remains unqualified.",
-      "next_required_action": "Carry forward into independent acceptance and the applicable exact qualification",
+      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "exact_blocker": "LIVE isolated a failed instruction-binding predicate. Exact-field repair implemented and qualified offline.",
+      "next_required_action": "Run next exact public requalification with a fresh grant.",
       "owner_decision_reference": null
     },
     "HSCE-02": {
@@ -44,11 +56,23 @@
           "reference": "LIVE42-STAGE-I.run/REGRESSION.log",
           "sha256": "56f5ca66a9ac6a0a8d29ab85b4460fc38dc554ce8e30754c9f1c767228458cc9",
           "checkpoint": "9069c2273df64799d44dc8618b466e8337b8ac7d"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/RECOVERY-REGRESSION.log",
+          "sha256": "37a0a1a01b69121627ba9194b920adc3b50e34a2caceb0194c56e3c4f4be8360",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
         }
       ],
-      "last_verified_checkpoint": "9069c2273df64799d44dc8618b466e8337b8ac7d",
-      "exact_blocker": "Independent acceptance pending. Actual model behavior remains unqualified.",
-      "next_required_action": "Carry forward into independent acceptance and the applicable exact qualification",
+      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "exact_blocker": "LIVE Task Binding diagnostics identified /outcomes/0/via and the authority gate. Recovery now identifies a repairable nonverbatim instruction separately from policy veto.",
+      "next_required_action": "Review new evidence with Muse before closure.",
       "owner_decision_reference": null
     },
     "HSCE-03": {
@@ -70,11 +94,23 @@
           "reference": "LIVE42-STAGE-I.run/REGRESSION.log",
           "sha256": "56f5ca66a9ac6a0a8d29ab85b4460fc38dc554ce8e30754c9f1c767228458cc9",
           "checkpoint": "51d80d90ccce1b29c6251b997e7998f110f1b6df"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
         }
       ],
-      "last_verified_checkpoint": "51d80d90ccce1b29c6251b997e7998f110f1b6df",
-      "exact_blocker": "Independent acceptance pending. Actual model behavior remains unqualified.",
-      "next_required_action": "Carry forward into independent acceptance and the applicable exact qualification",
+      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "exact_blocker": "Live FOLLOWUP was honest about the evidence gap and did not bind the preceding task. Both language directions remain fixture-only.",
+      "next_required_action": "Qualify with distinct receipts after successful research.",
       "owner_decision_reference": null
     },
     "HSCE-04": {
@@ -94,11 +130,23 @@
           "reference": "LIVE42-STAGE-I.run/REGRESSION.log",
           "sha256": "56f5ca66a9ac6a0a8d29ab85b4460fc38dc554ce8e30754c9f1c767228458cc9",
           "checkpoint": "51d80d90ccce1b29c6251b997e7998f110f1b6df"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/RECOVERY-REGRESSION.log",
+          "sha256": "37a0a1a01b69121627ba9194b920adc3b50e34a2caceb0194c56e3c4f4be8360",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
         }
       ],
-      "last_verified_checkpoint": "51d80d90ccce1b29c6251b997e7998f110f1b6df",
-      "exact_blocker": "Independent acceptance pending. Actual model behavior remains unqualified.",
-      "next_required_action": "Carry forward into independent acceptance and the applicable exact qualification",
+      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "exact_blocker": "LIVE GEN-CAP failed in schema validation. CHAT/NONE outcome correction is fixture-verified.",
+      "next_required_action": "Requalify GEN-CAP on the repaired source.",
       "owner_decision_reference": null
     },
     "HSCE-05": {
@@ -120,11 +168,23 @@
           "reference": "LIVE42-STAGE-I.run/REGRESSION.log",
           "sha256": "56f5ca66a9ac6a0a8d29ab85b4460fc38dc554ce8e30754c9f1c767228458cc9",
           "checkpoint": "9069c2273df64799d44dc8618b466e8337b8ac7d"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
         }
       ],
-      "last_verified_checkpoint": "9069c2273df64799d44dc8618b466e8337b8ac7d",
-      "exact_blocker": "Independent acceptance pending. Actual model behavior remains unqualified.",
-      "next_required_action": "Carry forward into independent acceptance and the applicable exact qualification",
+      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "exact_blocker": "Redacted LIVE diagnostic and model receipts retained. No actual tool receipt exists from this qualification.",
+      "next_required_action": "Verify the next execution receipt and obtain independent acceptance.",
       "owner_decision_reference": null
     },
     "HSCE-06": {
@@ -156,11 +216,23 @@
           "reference": "LIVE43-10R.run/REGRESSION.log",
           "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
           "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
         }
       ],
-      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
-      "exact_blocker": "Brave secret absent. Private provider-store binding implemented; new exact public plan awaits credential and owner grant.",
-      "next_required_action": "Provision key through approved host file; validate the route and run one exact requalification.",
+      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "exact_blocker": "Brave and OpenRouter bindings present. Qualification FAIL with seven research binding rejections and zero tool dispatch. Grant consumed.",
+      "next_required_action": "Review the revised plan. Requalify once under fresh exact approval.",
       "owner_decision_reference": null
     },
     "HSCE-07": {
@@ -183,11 +255,17 @@
           "reference": "LIVE43-10A.run/TURN-RESULTS.json",
           "sha256": "88d6abc2d8fb8648456997624726cbd518c36532eb5f77283eeddaac2a536c93",
           "checkpoint": "bf4e4feb13d989ad1efe4f9a1161b349800f98bf"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
         }
       ],
-      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
-      "exact_blocker": "Public research qualification and separately authorized preview health/grant are pending.",
-      "next_required_action": "Close HSCE-06 before requesting exact 40921 activation.",
+      "last_verified_checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2",
+      "exact_blocker": "Public research qualification failed. Preview 40921 awaits both public acceptance and separate activation approval.",
+      "next_required_action": "Do not activate preview before the dependencies are qualified.",
       "owner_decision_reference": null
     },
     "CODING-FAIL": {
@@ -207,11 +285,23 @@
           "reference": "LIVE42-STAGE-I.run/REGRESSION.log",
           "sha256": "56f5ca66a9ac6a0a8d29ab85b4460fc38dc554ce8e30754c9f1c767228458cc9",
           "checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/REGRESSION.log",
+          "sha256": "60342594eb4b35da277b1f00ffaf7205f156b479988dcb77d4eeee3fab20703b",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
         }
       ],
-      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
-      "exact_blocker": "Protected coding LIVE qualification remains outside Stage I.",
-      "next_required_action": "Carry forward into independent acceptance and the applicable exact qualification",
+      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "exact_blocker": "Historical fault fixed. Stable consolidated suite passed the independent protected fixture at both checkpoints. Protected Coding LIVE remains separately held.",
+      "next_required_action": "Require exact isolated workspace, Guardian grant, controlled effect receipt and readback before LIVE acceptance.",
       "owner_decision_reference": null
     },
     "D-9": {
@@ -231,11 +321,23 @@
           "reference": "LIVE43-10R.run/REGRESSION.log",
           "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
           "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/RECOVERY-REGRESSION.log",
+          "sha256": "37a0a1a01b69121627ba9194b920adc3b50e34a2caceb0194c56e3c4f4be8360",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
         }
       ],
-      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
-      "exact_blocker": "Owner-selected Commander schemas now compose additively without shadowing a base grant. Unified Native AUTO authority binding and independent per-effect qualification remain pending.",
-      "next_required_action": "Retain existing owner grants; qualify additive effects after unified Guardian composition.",
+      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "exact_blocker": "Owner-selected tools retain the base grant and run under the existing session READ fence. Inconsistent readback stops the lane. Shared Native AUTO Guardian warrant composition remains incomplete.",
+      "next_required_action": "Finish native composition and independent per-effect qualification.",
       "owner_decision_reference": null
     },
     "D-10": {
@@ -291,11 +393,17 @@
           "reference": "LIVE43-10R.run/REGRESSION.log",
           "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
           "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
         }
       ],
-      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
-      "exact_blocker": "Public Native AUTO now uses receipt-bound CPL in the same execution loop. Legacy Commander and provider transport paths remain separately governed.",
-      "next_required_action": "Accept canonical convergence only after production-path composition and independent review.",
+      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "exact_blocker": "Public AUTO retains the same execution loop, canonical ToolObservation/ExecutionReceipt and CPL. Protected and non-OpenRouter transports are still separately governed or absent.",
+      "next_required_action": "Complete those bindings and obtain architecture acceptance.",
       "owner_decision_reference": null
     },
     "C1": {
@@ -664,11 +772,23 @@
           "reference": "LIVE43-10R.run/FINAL-FOCUSED.log",
           "sha256": "a8d4861dc7f311ccb9764a34c80da91313f7cfc401364bc91420bb203fe30b4b",
           "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
         }
       ],
-      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
-      "exact_blocker": "Correlated response encoding is fixture-verified for Gemini, Anthropic, local and DeepSeek envelopes. Managed native transport and endpoint qualification remain pending.",
-      "next_required_action": "Bind admitted routes to ProviderManager with per-route limits and verify real endpoint continuations.",
+      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "exact_blocker": "OpenRouter generated 13 real responses. Gemini, Anthropic, DeepSeek and local wire fixtures do not establish managed endpoint round trips.",
+      "next_required_action": "Bind and qualify each permitted transport through ProviderManager.",
       "owner_decision_reference": null
     },
     "ANB-SEMANTIC": {
@@ -689,11 +809,23 @@
           "reference": "LIVE43-10R.run/REGRESSION.log",
           "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
           "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
         }
       ],
-      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
-      "exact_blocker": "Native AUTO integrates task binding, exact progressive schemas and receipt-linked CPL offline. Public LIVE evidence and supplemental checks remain pending.",
-      "next_required_action": "Execute re-bound main and supplemental qualifications under fresh approvals.",
+      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "exact_blocker": "Qualification FAIL with zero research dispatch on the previous checkpoint. Bounded exact-field TaskProposal repair verified offline.",
+      "next_required_action": "Requalify public research and separately qualify the supplementary semantic cases.",
       "owner_decision_reference": null
     },
     "ANB-LATENT": {
@@ -832,11 +964,23 @@
           "reference": "LIVE43-10R.run/REGRESSION.log",
           "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
           "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
         }
       ],
-      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
-      "exact_blocker": "Combined closure still depends on public LIVE, unqualified provider routes, Commander and independent Muse acceptance.",
-      "next_required_action": "Use current gate register and preserve all outstanding Stage I and II requirements.",
+      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "exact_blocker": "Public research LIVE FAIL. New candidate is offline verified. Commander and managed provider completion, supplementary LIVE and Muse are outstanding.",
+      "next_required_action": "Preserve Stage III HELD and use the exact decision pack.",
       "owner_decision_reference": null,
       "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43"
     },
@@ -1305,11 +1449,23 @@
           "reference": "LIVE43-10R.run/FINAL-FOCUSED.log",
           "sha256": "a8d4861dc7f311ccb9764a34c80da91313f7cfc401364bc91420bb203fe30b4b",
           "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
         }
       ],
-      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
-      "exact_blocker": "Native continuation wire fixtures and correlation rejection implemented. Gemini, Anthropic and local managed transport and actual endpoint receipts remain pending.",
-      "next_required_action": "Complete admitted sends, cost settlement and endpoint qualification via the existing manager.",
+      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "exact_blocker": "OpenRouter native model responses observed but no observation continuation in this LIVE attempt. Other families remain fixture codec paths.",
+      "next_required_action": "Complete route-bound managed tool-observation continuation before endpoint acceptance.",
       "owner_decision_reference": null,
       "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-06"
     },
@@ -1361,11 +1517,23 @@
           "reference": "LIVE43-10R.run/REGRESSION.log",
           "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
           "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
         }
       ],
-      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
-      "exact_blocker": "In-loop public CPL verifies observation and receipt digests and fences a single repair. Real evidence and independent acceptance remain pending.",
-      "next_required_action": "Qualify actual tool-observation continuation and review shared mission budgets.",
+      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "exact_blocker": "In-loop CPL receipt feedback has fixture evidence. Live run had no tool observation to review.",
+      "next_required_action": "Obtain live observation and CPL feedback under the supplemental grants.",
       "owner_decision_reference": null,
       "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-08"
     },
@@ -1398,11 +1566,23 @@
           "reference": "LIVE43-10R.run/REGRESSION.log",
           "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
           "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
         }
       ],
-      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
-      "exact_blocker": "Original launch stopped before dispatch. Current exact candidate requires a re-bound plan, fresh grant and supplementary qualification.",
-      "next_required_action": "Verify approved provider credential and limits before issuing any new LIVE call.",
+      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "exact_blocker": "11/11 turns executed. 1 PASS, 1 PARTIAL, 9 FAIL; base grant consumed and no automatic rerun. Repair is offline verified only.",
+      "next_required_action": "Requalify the new source with separately approved exact frozen plans.",
       "owner_decision_reference": null,
       "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-09"
     },
