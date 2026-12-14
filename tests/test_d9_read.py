@@ -1,0 +1,222 @@
+"""Owner-reviewed public READ. Synthetic transports, real local Core and journal."""
+from dataclasses import replace
+from datetime import timedelta
+import json
+import time
+
+import pytest
+
+from providers.exact import CancellationToken, ExactCallError
+from runtime.core_admission import Capability
+from runtime.memory_patch.persistence.ports import LocalCoreTransaction
+from runtime.mission.modular_commander import CommanderTurn, LICENSE, MCP, inventory
+from runtime.mission.modular_read import PATH
+from runtime.mission.modular_web_agent import WebAgentTurn
+from d9_support import commander_turn
+from test_live40_native_auto import hub, bound, tool, PAGE
+from test_spark_browser_pdf import request
+
+
+def dispatch(turn):
+    return turn.dispatch(LICENSE, {}, lambda _: False, CancellationToken(), time.monotonic() + 10)
+
+
+def search(hub, fetch=False):
+    goal = 'Find an article about forest restoration.'
+    hub.responses = [bound('web_search', {'query': 'forest'}, goal, evidence='READ' if fetch else 'SEARCH')]
+    if fetch:
+        hub.responses.append(tool('web_fetch', {'url': PAGE}, 'two'))
+    else:
+        hub.responses.append(hub.search_result)
+    code, response = hub.ask(goal)
+    assert code == 200
+    return response
+
+
+def inspect(hub, review):
+    host = hub.question.modular.read_host
+    reader = host.core.local_operator(Capability.READ)
+    consumption = host.ledger.inspect(reader, review.warrant)
+    assert not consumption['effect_verified'] and not consumption['grants_replay']
+    return host.journal.inspect(reader, review.warrant)['outcome']['contract_type']
+
+
+def test_review_resume_and_cross_lane_restart(hub):
+    result = search(hub)
+    (review, view, posts), = hub.reviews
+    assert posts == 1 and len(hub.posts) == 2 and len(hub.searches) == 1
+    assert view['arguments'] == {'query': 'forest'} and view['lane'] == 'native_auto'
+    assert view['route'] == 'openrouter' and view['brave_requests'] == 1
+    assert 'forest' not in review.operation.decode()
+    assert inspect(hub, review) == 'Applied'
+    attempt, = result['execution']['attempts']
+    assert attempt['warrant_sha256'] == review.warrant.digest() and attempt['readback_sha256']
+    assert request(hub.question, PATH, token=hub.tokens[0], body={
+        'action': 'approve', 'review_digest': view['review_digest']})[0] != 200
+    hub.question.close()
+    hub.question = hub.start()
+    hub.login()
+    with pytest.raises(ExactCallError):
+        dispatch(commander_turn(hub, view['turn']))
+    assert len(hub.reviews) == 1
+
+
+def test_foreign_session_wrong_digest_then_deny(hub):
+    foreign = hub.login()
+
+    def decide(view):
+        for token, key in [(foreign, view['review_digest']), (hub.tokens[0], '0' * 64)]:
+            assert request(hub.question, PATH, token=token, body={
+                'action': 'approve', 'review_digest': key})[0] != 200
+        assert request(hub.question, PATH, token=hub.tokens[0], auth=False)[0] != 200
+        return 'deny'
+    hub.decide = decide
+    reply = search(hub)
+    assert reply['state'] == 'HELD' and len(hub.posts) == 1 and not hub.searches
+    assert reply['execution']['attempts'][0]['dispatch_state'] == 'NOT_SENT'
+    assert not hub.claim()['agent_usage']['brave']
+
+
+def test_delta_denial_retains_verified_base(hub):
+    hub.decide = lambda view: 'deny' if view['base'] else 'approve'
+    reply = search(hub, fetch=True)
+    (base, _, _), (delta, view, _) = hub.reviews
+    assert delta.base == base.warrant and delta.warrant.nonce != base.warrant.nonce
+    assert base.reservation.provider_id == 'api.search.brave.com'
+    assert delta.reservation.provider_id == 'public-navigation'
+    assert view['base'] == base.warrant.digest() and inspect(hub, base) == 'Applied'
+    assert reply['state'] == 'HELD' and len(hub.searches) == 1 and not hub.wire.requests
+
+
+def test_missing_host_and_unsupported_target(hub):
+    with pytest.raises(ExactCallError, match='READ_HOST_REQUIRED'):
+        dispatch(CommanderTurn([LICENSE], 'Read LICENSE', '0' * 32))
+    read = commander_turn(hub).read_turn
+    if inventory()[MCP]['selectable']:
+        turn = CommanderTurn([MCP], 'Read status', '0' * 32, read_turn=read)
+        with pytest.raises(ExactCallError, match='READ_HOST_REQUIRED'):
+            turn.dispatch(MCP, {}, lambda _: False, CancellationToken(), time.monotonic() + 10)
+    else:
+        with pytest.raises(ExactCallError, match='MOD_COMMANDER_SCOPE_DENIED'):
+            CommanderTurn([MCP], 'Read status', '0' * 32, read_turn=read)
+    assert not hub.reviews
+    hub.question.modular.read_host = None
+    try:
+        assert search(hub)['state'] == 'HELD' and not hub.searches
+    finally:
+        hub.question.modular.read_host = read.host
+
+
+@pytest.mark.parametrize('field', ['arguments', 'task', 'turn', 'session', 'route', 'adapter', 'source', 'revision'])
+def test_frozen_mutation_denied(hub, monkeypatch, field):
+    host = hub.question.modular.read_host
+    start = host.start
+
+    def change(review):
+        view = json.loads(review.view)
+        view[field] = 'foreign'
+        return start(replace(review, view=json.dumps(view).encode()))
+    monkeypatch.setattr(host, 'start', change)
+    turn = commander_turn(hub)
+    with pytest.raises(ExactCallError):
+        dispatch(turn)
+    assert not turn.results and not turn.read_turn.base
+    assert host.journal.governor.inspect(host.core.local_operator(Capability.READ))['reservations'] == {}
+
+
+@pytest.mark.parametrize('cause', ['revoked', 'expired', 'rollback', 'lost_ack'])
+def test_start_faults_no_release(hub, monkeypatch, cause):
+    host = hub.question.modular.read_host
+    start = host.start
+    commit = LocalCoreTransaction.commit
+
+    def fail(tx):
+        if tx.context.purpose is Capability.COMMIT:
+            if cause == 'lost_ack':
+                commit(tx)
+            raise OSError('synthetic transaction boundary')
+        return commit(tx)
+
+    def intercept(review):
+        if cause == 'revoked':
+            host.ledger.revoke(host.core.local_operator(Capability.OWNER_APPROVAL), review.warrant)
+        elif cause == 'expired':
+            monkeypatch.setattr(host.ledger, 'clock', lambda: review.warrant.expires_at + timedelta(seconds=1))
+        else:
+            monkeypatch.setattr(LocalCoreTransaction, 'commit', fail)
+        return start(review)
+    monkeypatch.setattr(host, 'start', intercept)
+    response = search(hub)
+    assert not hub.searches and not hub.claim()['agent_usage']['brave'] and len(hub.posts) == 1
+    assert response['execution']['tool_dispatches'] == 0
+    if cause == 'lost_ack':
+        assert response['state'] == 'UNKNOWN' and inspect(hub, hub.reviews[0][0]) == 'Unknown'
+    else:
+        assert not host.journal.governor.inspect(host.core.local_operator(Capability.READ))['reservations']
+
+
+def test_foreign_observation_retains_unknown(hub, monkeypatch):
+    execute = WebAgentTurn._native_read
+
+    def corrupt(*args):
+        return {**execute(*args), 'status': 'foreign'}
+    monkeypatch.setattr(WebAgentTurn, '_native_read', corrupt)
+    assert search(hub)['state'] == 'UNKNOWN'
+    assert len(hub.searches) == len(hub.posts) == 1 and inspect(hub, hub.reviews[0][0]) == 'Unknown'
+
+
+def test_budget_fence_before_start(hub):
+    (hub.question.modular.state / ('turn-' + 'e' * 32 + '.json')).write_text(json.dumps({
+        'agent_usage': {'month': time.strftime('%Y-%m', time.gmtime()), 'model': [], 'brave': 8}}))
+    assert search(hub)['state'] == 'HELD'
+    assert not hub.searches and not hub.claim()['agent_usage']['brave']
+
+
+def test_revoking_base_stops_delta(hub, monkeypatch):
+    host = hub.question.modular.read_host
+    start = host.start
+
+    def before_commit(review):
+        if review.base:
+            host.ledger.revoke(host.core.local_operator(Capability.OWNER_APPROVAL), review.base)
+        return start(review)
+    monkeypatch.setattr(host, 'start', before_commit)
+    response = search(hub, fetch=True)
+    assert len(hub.reviews) == 2 and len(hub.searches) == 1 and not hub.wire.requests
+    assert response['execution']['attempts'][-1]['dispatch_state'] == 'NOT_SENT'
+
+
+def test_stopped_before_release(hub):
+    def stop(view):
+        assert request(hub.question, '/api/mod/stop', token=hub.tokens[0], body={})[0] == 200
+        return 'deny'
+    hub.decide = stop
+    goal = 'Find an article about forest restoration.'
+    hub.responses = [bound('web_search', {'query': 'forest'}, goal)]
+    hub.ask(goal)
+    assert len(hub.reviews) == 1 and len(hub.posts) == 1 and not hub.searches
+    assert not hub.claim()['agent_usage']['brave']
+
+
+def test_commander_positive_and_duplicates(hub):
+    turn = commander_turn(hub)
+    result = dispatch(turn)
+    (review, view, posts), = hub.reviews
+    assert not posts and view['target'] == 'LICENSE'
+    assert result['receipt']['operation_sha256'] == review.warrant.operation_hash
+    assert inspect(hub, review) == 'Applied'
+    with pytest.raises(ExactCallError):
+        dispatch(commander_turn(hub))
+    assert len(hub.reviews) == 1
+
+
+def test_same_provider_circuit_still_blocks_fourth_start(hub):
+    for char in 'abc':
+        assert dispatch(commander_turn(hub, char * 32))['receipt']['state'] == 'OBSERVED'
+    turn = commander_turn(hub, 'd' * 32)
+    with pytest.raises(ExactCallError, match='READ_CIRCUIT_OPEN'):
+        dispatch(turn)
+    assert not turn.results and not turn.receipts
+    host = hub.question.modular.read_host
+    state = host.journal.governor.inspect(host.core.local_operator(Capability.READ))
+    assert len(state['reservations']) == 3 and state['circuits']['mcp-public-file']['state'] == 'OPEN'

@@ -108,11 +108,14 @@ class AgentUsage:
         except ExactCallError:
             return False
 
+    def check_brave(self):
+        self._read_usage()
+        if self.prior_brave + self.brave >= self.brave_cap:
+            raise ExactCallError('MOD_AGENT_SEARCH_QUOTA')
+
     def reserve_brave(self):
         with self.lock:
-            self._read_usage()
-            if self.prior_brave + self.brave >= self.brave_cap:
-                raise ExactCallError('MOD_AGENT_SEARCH_QUOTA')
+            self.check_brave()
             self.brave += 1
             self.persist()
 

@@ -58,8 +58,9 @@ PROGRESS = '/api/mod/progress'
 DOCUMENTS = '/api/mod/files'
 MEMORY = '/api/mod/memory'
 CODING = '/api/mod/coding'
-READS = frozenset((READ, CATALOG, PROGRESS, DOCUMENTS, MEMORY, CODING, MISSION, CONNECTIONS, SPARK_P1))
-WRITES = frozenset((CHAT, '/api/mod/stop', '/api/mod/modules', '/api/mod/mode',
+READ_APPROVAL = '/api/mod/read-approval'
+READS = frozenset((READ_APPROVAL, READ, CATALOG, PROGRESS, DOCUMENTS, MEMORY, CODING, MISSION, CONNECTIONS, SPARK_P1))
+WRITES = frozenset((READ_APPROVAL, CHAT, '/api/mod/stop', '/api/mod/modules', '/api/mod/mode',
                     DOCUMENTS, MEMORY, CODING, MISSION, CONNECTIONS, SPARK_P1))
 
 
@@ -161,6 +162,7 @@ class ModularChat:
         )
         self.projects = {}
         self.coding_effects = None
+        self.read_host = None
         self.openrouter_handoff = None
         self.local_git = None
         self.coding_thread = None
@@ -931,13 +933,20 @@ class ModularChat:
                 from runtime.mission.modular_pdf import requested
 
                 pdf_requested = requested(prompt)
+            read_turn = None
+            if (self.read_host is not None and agent_mode and document_guard is not None
+                    and external_reads and 'no_public_tools' not in denies
+                    and not compatible and not nosana and (native_auto or 'commander' in body)):
+                from runtime.mission.modular_read import ReadTurn
+                read_turn = ReadTurn(self.read_host, session, body['id'],
+                                     original_prompt if native_auto else prompt, model, document_guard)
             if 'commander' in body:
                 from runtime.mission.modular_commander import CommanderTurn
 
                 if document_guard is not None:
                     document_guard()
                 commander = CommanderTurn(body['commander'], prompt, body['id'], session_expires,
-                                          github=body.get('github'))
+                                          github=body.get('github'), read_turn=read_turn)
             conversations = self.compat_history if compatible else self.history
             history = () if nosana or private or coding_mode or commander or hat else conversations.get(session, ())
             if bound_pdf or bound_read or download_scope:
@@ -1038,7 +1047,7 @@ class ModularChat:
                                           bound_document=bound_document, zenodo=zenodo,
                                           download=(*download_scope, body['id'], workspace.download_ports)
                                           if download_scope else None, zenodo_download=zenodo_download,
-                                          native=native)
+                                          native=native, read_turn=read_turn)
             if coding_mode:
                 from runtime.mission.modular_coding import EXECUTION_SYSTEM, SYSTEM
                 from runtime.mission.modular_web_agent import WebAgentTurn

@@ -605,7 +605,7 @@ def relevant_results(query, rows, *, rank_only=False):
     return [row for _, _, row in sorted(ranked, key=lambda match: match[:2], reverse=True)]
 
 
-def search_pages(query, cancel, deadline, *, protected, rank_only=False, expected_provider=None):
+def search_pages(query, cancel, deadline, *, protected, rank_only=False, expected_provider=None, evidence=None):
     provider = search_provider()
     if expected_provider is not None and provider != expected_provider:
         raise ExactCallError('SEARCH_PROVIDER_CHANGED')
@@ -623,7 +623,7 @@ def search_pages(query, cancel, deadline, *, protected, rank_only=False, expecte
     params = {'q': query}
     if provider is BRAVE:
         params.update(count=5, result_filter='web', text_decorations='false')
-    _, _, body, truncated = _get(provider.endpoint(params), cancel, deadline, search=True, protected=private)
+    observed_url, _, body, truncated = _get(provider.endpoint(params), cancel, deadline, search=True, protected=private)
     try:
         payload = json.loads(body)
         if truncated:
@@ -657,18 +657,23 @@ def search_pages(query, cancel, deadline, *, protected, rank_only=False, expecte
             rows.append({'url': url, 'title': redact_sensitive_text(title)[:180],
                          'snippet': redact_sensitive_text(snippet)[:350]})
         results = relevant_results(query, rows, rank_only=rank_only)[:3]
+        if evidence is not None:
+            if observed_url != provider.endpoint(params):
+                raise ExactCallError('READ_OBSERVATION_MISMATCH')
+            evidence.update(response=hashlib.sha256(body).hexdigest(),
+                            endpoint=hashlib.sha256(observed_url.encode()).hexdigest())
         return _candidates(provider, results, len(pages))
     except (ValueError, KeyError, TypeError, RecursionError, AttributeError):
         raise ExactCallError('WEB_SEARCH_RESPONSE_INVALID') from None
 
 
-def search_zenodo(query, cancel, deadline, *, protected, rank_only=False):
+def search_zenodo(query, cancel, deadline, *, protected, rank_only=False, evidence=None):
     """Read published Zenodo metadata, without sending cookies or credentials."""
     if (type(query) is not str or not query.strip() or not query.isprintable()
             or len(query.encode('utf-8')) > 200 or protected(query) or protected(unquote(query))):
         raise ExactCallError('WEB_PROTECTED_VALUE')
     size = 6 if rank_only else 3
-    _, _, body, truncated = _get(ZENODO.endpoint({'q': query, 'size': size}), cancel, deadline,
+    observed_url, _, body, truncated = _get(ZENODO.endpoint({'q': query, 'size': size}), cancel, deadline,
                                  search=True, protected=protected)
     try:
         records = json.loads(body)['hits']['hits']
@@ -681,6 +686,11 @@ def search_zenodo(query, cancel, deadline, *, protected, rank_only=False):
                 results.append(observed)
         if rank_only:
             results = relevant_results(query, results, rank_only=True)[:3]
+        if evidence is not None:
+            if observed_url != ZENODO.endpoint({'q': query, 'size': size}):
+                raise ExactCallError('READ_OBSERVATION_MISMATCH')
+            evidence.update(response=hashlib.sha256(body).hexdigest(),
+                            endpoint=hashlib.sha256(observed_url.encode()).hexdigest())
         return _candidates(ZENODO, results, len(records))
     except (ValueError, KeyError, TypeError, RecursionError):
         raise ExactCallError('WEB_SEARCH_RESPONSE_INVALID') from None

@@ -103,7 +103,7 @@ def admit_github_read(name, request_id, summary, receipt, data):
 
 
 class CommanderTurn:
-    def __init__(self, selection, prompt, request_id, session_expires=None, *, github=None):
+    def __init__(self, selection, prompt, request_id, session_expires=None, *, github=None, read_turn=None):
         available = inventory()
         if (type(selection) is not list or not 1 <= len(selection) <= len(SPECS) + 2
                 or any(type(name) is not str for name in selection) or len(set(selection)) != len(selection)):
@@ -121,6 +121,7 @@ class CommanderTurn:
             else:
                 raise ExactCallError('MOD_COMMANDER_SCOPE_DENIED')
         self.prompt = prompt
+        self.read_turn = read_turn
         self.request_id = request_id
         self.session_expires = session_expires
         self.admitted_names = frozenset(self.specs)
@@ -147,19 +148,34 @@ class CommanderTurn:
                 self.receipts.append({'tool': name, 'request_id': self.request_id, 'state': 'DENIED',
                                       'reason': 'MOD_AGENT_ARGUMENTS_DENIED', 'automatic_retry': False})
             raise ExactCallError('MOD_AGENT_ARGUMENTS_DENIED')
+        from runtime.mission.modular_read import ReadTurn
+        from runtime.mission.modular_hsce import TaskFrame
+        from runtime.mission.modular_agent_policy import PublicReadScope
+        from runtime.mission.intent_planner import owner_constraints
+
         if name == BROWSER:
-            result, screenshot = self._browser(fields, protected, cancel, deadline)
-        elif name in modular_github.OPERATIONS:
-            result, screenshot = self._github(name, protected, cancel, deadline), None
-        else:
-            result, screenshot = self._mcp(name, protected, cancel, deadline), None
+            self._validate_browser(fields, protected)
+        if name != LICENSE or type(self.read_turn) is not ReadTurn:
+            raise ExactCallError('READ_HOST_REQUIRED')
+        frame = TaskFrame.start(hashlib.sha256(self.read_turn.session.encode()).hexdigest(),
+                                self.request_id, self.prompt, owner_constraints(self.prompt))
+        scope = PublicReadScope(frame, (), True, False, None, deadline, None, True)
+        if not scope.permits_effect or 'no_files' in scope.denies:
+            raise ExactCallError('MOD_COMMANDER_SCOPE_DENIED')
+        released = False
+        screenshot = None
         try:
-            cancel.check(deadline)
-            if name != BROWSER:
+            with self.read_turn.release(frame, name, fields, 1, None, cancel, deadline):
+                released = True
+                result = self._mcp(name, protected, cancel, deadline)
                 self._verify_readback(name, result)
+                binding = self.read_turn.settle(result)
+                result['receipt'].update(binding)
+                result['observation']['metadata']['receipt'].update(binding)
         except ExactCallError as error:
-            self.receipts.append({'tool': name, 'request_id': self.request_id, 'state': 'UNKNOWN',
-                                  'reason': error.code, 'automatic_retry': False})
+            if (released or error.code == 'READ_START_UNKNOWN') and not self.outcome_unknown(name):
+                self.receipts.append({'tool': name, 'request_id': self.request_id, 'state': 'UNKNOWN',
+                                      'reason': error.code, 'automatic_retry': False})
             raise
         self.receipts.append(result['receipt'])
         self.results.append({**result, **({'screenshot': screenshot} if screenshot else {})})
@@ -197,13 +213,17 @@ class CommanderTurn:
                                     receipt, data)
         return {'receipt': receipt, 'observation': admitted}
 
-    def _browser(self, fields, protected, cancel, deadline):
+    def _validate_browser(self, fields, protected):
         sample = fields['sample_text']
         if (type(fields['follow_details']) is not bool or type(fields['screenshot']) is not bool
                 or type(sample) is not str or len(sample) > 64
                 or (sample and (not re.fullmatch(r'[ A-Za-z0-9.,!?_-]+', sample)
                                 or sample not in self.prompt or protected(sample)))):
             raise ExactCallError('MOD_BROWSER_ARGUMENTS_DENIED')
+
+
+    def _browser(self, fields, protected, cancel, deadline):
+        self._validate_browser(fields, protected)
         if not _browser_slot.acquire(blocking=False):
             raise ExactCallError('MOD_BROWSER_BUSY')
         try:
@@ -227,6 +247,9 @@ class CommanderTurn:
                             'automatic_retry': False}, **value}, screenshot
 
     def _mcp(self, name, protected, cancel, deadline):
+        if name != LICENSE or self.read_turn is None:
+            raise ExactCallError('READ_HOST_REQUIRED')
+        self.read_turn.begin_io(name, {})
         operation, payload = ('fs.read', {'path': 'LICENSE', 'bytes': 1500}) if name == LICENSE else ('git.status', {})
         task = parse_task(encode_task(build_task(
             operation, payload, task_id='mod-' + self.request_id + '-' + name, source='private_agent',
@@ -256,7 +279,12 @@ class CommanderTurn:
         result = TaskResult(task.task_id, TaskState.DONE, 'Completed isolated checkout read.',
                             metadata={'receipt': receipt, 'data': data})
         admitted = admit_commander_result(parse_result(encode_result(result)))
-        return {'receipt': receipt, 'observation': admitted.to_dict()}
+        observed = {'receipt': receipt, 'observation': admitted.to_dict()}
+        if (data.get('local_readback_verified') is not True
+                or data.get('sha256') != hashlib.sha256(data['text'].encode()).hexdigest()):
+            raise ExactCallError('MOD_COMMANDER_READBACK_MISMATCH')
+        self.read_turn.observe(observed, data['sha256'])
+        return observed
 
 
 LAB_INTERACTION = 'browser_lab_interact'

@@ -172,8 +172,13 @@ def hub(tmp_path, monkeypatch):
     monkeypatch.setattr(public_web, '_get', transport)
     broker = PublicNavigationBroker(offline_wire=fixture.wire)
 
+    from contextlib import ExitStack
+    from d9_support import journal, owner
+    resources = ExitStack()
+
     def start():
-        question = QuestionMission(tmp_path, modular='LIVE', modular_web_agent=True, modular_browser_broker=broker)
+        question = QuestionMission(tmp_path, modular='LIVE', modular_web_agent=True, modular_browser_broker=broker,
+                                   modular_read_journal=journal(tmp_path, resources))
         question.modular.live._catalog[MODEL] = {
             'id': MODEL, 'price_class': 'FREE', 'pricing_usd': {'prompt': '0', 'completion': '0', 'request': '0'},
             'supported_parameters': ['tools', 'tool_choice', 'max_tokens', 'parallel_tool_calls'],
@@ -184,10 +189,12 @@ def hub(tmp_path, monkeypatch):
     fixture.start = start
     fixture.question = start()
     fixture.login()
+    owner(fixture, resources)
     try:
         yield fixture
     finally:
         fixture.question.close()
+        resources.close()
         assert not fixture.question.modular.pending and not fixture.wire.open_sockets
 
 

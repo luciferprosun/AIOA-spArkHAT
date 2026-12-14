@@ -72,7 +72,7 @@ EXECUTION_DECLARATIONS = (
     },
     {
         "adapter_id": CHROMIUM_READ_ADAPTER,
-        "implementation_sha256": "71c2411b4d682fba2d48cdcfd39e513897756f9b9f5f381e675f1a857355940f",
+        "implementation_sha256": "5477de9cf0c81e450159442baffd5852d38397bafe29a7b426fa2a9e163f3412",
         "version": 2,
         "source_files": (
             "runtime/core_admission.py",
@@ -146,7 +146,7 @@ EXECUTION_DECLARATIONS = (
     },
     {
         "adapter_id": "mcp.core-mission-read",
-        "implementation_sha256": "8df2b199c0b2ac40f786fb11a67bdd6dba760a49ebed9502d721872f874a9636",
+        "implementation_sha256": "ca317084f187de8203e3817c461273ad2c4f0c39a83200d1f4eecce669f660f9",
         "version": 2,
         "source_files": (
             "runtime/mcp_bridge/adapter.py",

@@ -8,8 +8,12 @@ from runtime.browser_agent.chrome_read_adapter import BrowserReadError
 from runtime.mission import modular_commander as commander
 
 
-def test_commander_reads_actual_public_license_and_refuses_replay():
-    turn = commander.CommanderTurn([commander.LICENSE], 'Read LICENSE', '0' * 32)
+from test_live40_native_auto import hub
+
+
+def test_commander_reads_actual_public_license_and_refuses_replay(hub):
+    from d9_support import commander_turn
+    turn = commander_turn(hub)
     cancel = CancellationToken()
     deadline = time.monotonic() + 5
     with pytest.raises(ExactCallError, match='MOD_COMMANDER_SCOPE_DENIED'):
@@ -49,8 +53,11 @@ def test_browser_stop_records_no_observation_and_disallows_replay(monkeypatch):
     turn = commander.CommanderTurn([commander.BROWSER], 'Use the Browser Lab', '0' * 32)
     fields = {'sample_text': '', 'follow_details': False, 'screenshot': False}
     deadline = time.monotonic() + 5
-    with pytest.raises(ExactCallError, match='BROWSER_STOPPED'):
+    with pytest.raises(ExactCallError, match='READ_HOST_REQUIRED'):
         turn.dispatch(commander.BROWSER, fields, lambda _: False, cancel, deadline)
+    # D9 refuses browser dispatch. Exercise the original cancellation path at its mocked boundary.
+    with pytest.raises(ExactCallError, match='BROWSER_STOPPED'):
+        turn._browser(fields, lambda _: False, cancel, deadline)
     assert turn.results == []
     assert turn.receipts[0]['state'] == 'UNKNOWN' and not turn.receipts[0]['automatic_retry']
     with pytest.raises(ExactCallError, match='CANCELLED'):

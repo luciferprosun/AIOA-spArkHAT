@@ -181,7 +181,7 @@ class CoreIntentJournal:
             self._start_in_transaction(tx, warrant, operation, reservation, local_zero=False, worker=True))
 
     def _start_in_transaction(self, tx, warrant, operation, reservation, *, local_zero, remote_zero=False,
-                              worker=False, managed_effect=None, native_cpl=None):
+                              worker=False, managed_effect=None, native_cpl=None, read_producer=None, read_review=None):
         require(type(local_zero) is bool and type(remote_zero) is bool and not (local_zero and remote_zero),'INVALID_INTENT_VARIANT')
         zero=local_zero or remote_zero
         schema=REMOTE_ZERO_KIND if remote_zero else LOCAL_ZERO_KIND if local_zero else KIND
@@ -215,6 +215,16 @@ class CoreIntentJournal:
                 and reservation.task_id == warrant.task_id
                 and reservation.request_digest == canonical_sha256(operation)
                 and reservation.risk_units > 0, 'RESERVATION_BINDING')
+        if read_producer is not None or (type(operation['payload']) is dict
+                                         and operation['payload'].get('producer') == 'aioa.question.read.v1'):
+            from runtime.mission.modular_read import ReadHost, Review, SCHEMA
+            require(local_zero and managed_effect is None and warrant.operation_class == 'READ'
+                    and type(read_producer) is ReadHost and read_producer.journal is self
+                    and getattr(self, '_read_producer', None) is read_producer
+                    and operation['payload']['producer'] == SCHEMA and type(read_review) is Review
+                    and read_review.warrant == warrant and read_review.reservation == reservation
+                    and read_review.operation == canonical_json_bytes(operation), 'READ_PRODUCER_REQUIRED')
+            read_producer._verify(tx, read_review)
         if worker:
             from runtime.mission.qualified_worker import verify_worker_operation
             verify_worker_operation(operation, warrant, reservation, principal)
@@ -336,6 +346,12 @@ class CoreIntentJournal:
         require(len(rows) < 1024, 'INTENT_HISTORY_QUOTA')
         require(not any(r.payload.get('schema') in INTENT_KINDS and r.payload.get('resolution') is None
                         for r in rows), 'UNRESOLVED_INTENT')
+        if read_producer is not None and payload['brave_month'] is not None:
+            # START is the durable monthly debit. Include unresolved reservations after restart.
+            prior = (r.payload['operation']['payload'] for r in rows if r.payload.get('schema') == LOCAL_ZERO_KIND)
+            used = sum(p.get('producer') == SCHEMA and p.get('brave_month') == payload['brave_month']
+                       for p in prior)
+            require(type(payload['brave_limit']) is int and used < payload['brave_limit'], 'MOD_AGENT_SEARCH_QUOTA')
         if zero or worker or native_cpl is not None:
             stored, approval = self.ledger.require_active_in_transaction(tx, warrant)
         else:
@@ -350,8 +366,11 @@ class CoreIntentJournal:
         liability_id = 'intent-' + self._key(warrant)
         gov._unknown_state(state, reservation.request_id, warrant.lease_epoch,
                            canonical_sha256(liability_id), now)
-        approval['consumption'] = self.ledger._receipt(warrant)
-        self.ledger._save(tx, warrant, approval, stored)
+        if read_producer is not None:
+            self.ledger.consume_in_transaction(tx, warrant)
+        else:
+            approval['consumption'] = self.ledger._receipt(warrant)
+            self.ledger._save(tx, warrant, approval, stored)
         intent = {'schema': schema,
                   'warrant_digest': warrant.digest(), 'operation': operation,
                   'reservation': canonical_sha256(reservation), 'epoch': warrant.lease_epoch,

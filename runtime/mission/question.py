@@ -85,9 +85,20 @@ class QuestionMission:
                  chromium_fixture=False, openrouter_catalog=False, private_chat_readiness=False,
                  owner_model_control=False, protected_direct=None, modular=None, modular_web_agent=False,
                  modular_coding_workspace=None, modular_git_factory=None, modular_host_github_app=False,
-                 modular_native_host=None, modular_browser_broker=None, spark_p1_site_sha256=None):
+                 modular_native_host=None, modular_browser_broker=None, spark_p1_site_sha256=None,
+                 modular_read_journal=None):
         from main import create_runtime
 
+        read_host = None
+        if modular_read_journal is not None:
+            from runtime.mission.modular_read import ReadHost
+            if (modular != 'LIVE' or not modular_web_agent or modular_native_host is not None
+                    or live_coding is not None or modular_git_factory is not None or modular_host_github_app
+                    or modular_coding_workspace is not None or protected_direct is not None):
+                raise ExactCallError('READ_PROFILE_DENIED')
+            read_host = ReadHost(modular_read_journal)
+            if read_host.ledger.scope != OwnerScope('local', 'operator', 'question', 'assistant'):
+                raise ExactCallError('READ_PROFILE_DENIED')
         if modular_native_host is not None:
             from runtime.meta_hackathon.runtime_adapter import NativeMobileComposition
 
@@ -181,7 +192,7 @@ class QuestionMission:
 
                 capabilities.update({Capability.MANAGE, Capability.VALIDATE})
                 models.add(JOURNAL_ADVISORY_MODEL)
-            self.core = modular_native_host.core if modular_native_host is not None else CoreAdmission(LocalOwnerAssignment(
+            self.core = read_host.core if read_host else modular_native_host.core if modular_native_host is not None else CoreAdmission(LocalOwnerAssignment(
                 self.scope, frozenset(capabilities), frozenset({'research'}), frozenset(models),
                 operator_approved=True))
             managed = modular_native_host is not None and modular_native_host.foundation is not None
@@ -197,6 +208,7 @@ class QuestionMission:
                                            if modular_web_agent else None,
                                            browser_broker=modular_browser_broker,
                                            spark_p1_site_sha256=spark_p1_site_sha256)
+                self.modular.read_host = read_host
                 self.runtime = (create_runtime(inspection_only=True, borrowed_admission=self.core)
                                 if modular_native_host is None else modular_native_host.runtime)
                 if modular_coding_workspace is not None or live_coding is not None:
@@ -894,11 +906,16 @@ class QuestionMission:
 
     def request(self, token, method, path, payload=None):
         if self.modular is not None:
-            from runtime.mission.modular_chat import CHAT, CODING, CONNECTIONS, MISSION, READS, SPARK_P1, WRITES
+            from runtime.mission.modular_chat import CHAT, CODING, CONNECTIONS, MISSION, READS, SPARK_P1, WRITES, READ_APPROVAL
 
             if not (method == 'GET' and path in READS or method == 'POST' and path in WRITES):
                 raise ExactCallError('MOD_ROUTE_DENIED')
             capability = Capability.READ if method == 'GET' else Capability.PROPOSE
+            if path == READ_APPROVAL:
+                if self.modular.read_host is None:
+                    raise ExactCallError('READ_HOST_REQUIRED')
+                if method == 'POST':
+                    capability = Capability.OWNER_APPROVAL
             if method == 'POST' and path == CONNECTIONS:
                 capability = (Capability.READ if type(payload) is dict and payload.get('action') == 'read'
                               else Capability.OWNER_APPROVAL)
@@ -920,7 +937,7 @@ class QuestionMission:
                 session = self._sessions.get(token)
                 if self._closed or session is None or session.expires <= time.monotonic():
                     raise ExactCallError('QUESTION_SESSION_REQUIRED')
-                if (capability is Capability.OWNER_APPROVAL and path not in (CONNECTIONS, SPARK_P1)
+                if (capability is Capability.OWNER_APPROVAL and path not in (CONNECTIONS, SPARK_P1, READ_APPROVAL)
                         and not self._modular_effect_approval):
                     raise AdmissionError()
                 principal = self.core.local_operator(capability)
@@ -972,6 +989,9 @@ class QuestionMission:
                 return 200, report.run(session.identity_sha256, payload['turn_id'], payload['review_digest'],
                                        execute_report)
 
+            if path == READ_APPROVAL:
+                check_connection()
+                return self.modular.read_host.request(session.identity_sha256, principal, method, payload)
             return self.modular.request(session.identity_sha256, path, payload, session_token=token,
                                         session_expires=session.expires,
                                         allowed_hats=principal.hat_ids,

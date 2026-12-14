@@ -86,7 +86,7 @@ DEFINITIONS = [
 
 class WebAgentTurn:
     def __init__(self, documents=None, commander=None, *, url_scope=None, require_read=False,
-                 bound_document=None, zenodo=False, download=None, zenodo_download=None, native=None):
+                 bound_document=None, zenodo=False, download=None, zenodo_download=None, native=None, read_turn=None):
         self.generations = []
         self.sources = []
         self.page_reads = []
@@ -109,6 +109,7 @@ class WebAgentTurn:
         self.download_excerpt_sha256 = None
         self.summary_error = None
         self.native = native
+        self.read_turn = read_turn
         self.task = replace(native.task, source_language=answer_language(native.prompt),
                             explicit_output_language=native.explicit_language) if native else None
         self.native_tools = native.registry() if native else {}
@@ -651,6 +652,8 @@ class WebAgentTurn:
             call_ids.add(call.call_id)
             registered = {definition['function']['name'] for definition in active}
             name = call.name
+            if self.read_turn is not None and self.commander and name not in commander_specs:
+                raise ExactCallError('READ_TARGET_HELD')
             if name not in registered:
                 raise ExactCallError('MOD_AGENT_TOOL_DENIED')
             if index == 0:
@@ -754,6 +757,9 @@ class WebAgentTurn:
                 if name in commander_specs and self.commander.outcome_unknown(name):
                     self.execution.update(status='UNKNOWN', reason=error.code, readback=self.commander.receipts)
                     return 'The Commander read could not be verified.', None, 'UNKNOWN'
+                if name in commander_specs and error.code.startswith('READ_'):
+                    self.execution.update(status='HELD', reason=error.code)
+                    return 'Commander read held.', None, 'HELD'
             if name not in commander_specs and self.documents is None:
                 web_index += 1
             cancel.check(deadline)
@@ -1136,28 +1142,32 @@ class WebAgentTurn:
             persist()
             progress('TOOL_UNAVAILABLE', attempt['tool'], reason)
             return {'reason': reason, 'diagnostic': diagnostic}, 'STOPPED' if cancel.cancelled else 'HELD'
-        if spec.name == 'web_search' and self.native.backend is public_web.BRAVE:
-            try:
-                budget.reserve_brave()
-            except ExactCallError as error:
-                attempt.update(state='REJECTED_BEFORE_DISPATCH', reason=error.code)
-                persist()
-                return {'reason': error.code}, 'HELD'
-        dispatched.add(effect)
-        self.execution['tool_dispatches'] += 1
-        if spec.name in _PUBLIC_SEARCH_TOOLS:
-            self.execution['search_dispatches'] += 1
-        attempt.update(state='DISPATCH_INTENT', dispatch_state='POSSIBLY_SENT', effect_sha256=effect,
-                       task_id=self.task.task_id, session_id=self.task.session_id,
-                       evidence_scope_id=self.task.evidence_scope_id, outcome=number)
-        self.execution['invoked'] = True
-        persist()
-        progress('RUNNING_TOOL', spec.name)
+        from runtime.mission.modular_read import ReadTurn
         try:
-            cancel.check(deadline)
-            result = self._native_read(spec.name, value, cancel, min(deadline, time.monotonic() + 10), protected)
+            require(type(self.read_turn) is ReadTurn, 'READ_HOST_REQUIRED')
+            with self.read_turn.release(self.task, spec.name, {spec.argument: value}, number,
+                                        self.native.backend, cancel, deadline, budget) as review:
+                attempt['operation_sha256'] = review.warrant.operation_hash
+                dispatched.add(effect)
+                self.execution['tool_dispatches'] += 1
+                if spec.name in _PUBLIC_SEARCH_TOOLS:
+                    self.execution['search_dispatches'] += 1
+                attempt.update(state='DISPATCH_INTENT', dispatch_state='POSSIBLY_SENT', effect_sha256=effect,
+                               task_id=self.task.task_id, session_id=self.task.session_id,
+                               evidence_scope_id=self.task.evidence_scope_id, outcome=number)
+                self.execution['invoked'] = True
+                persist()
+                progress('RUNNING_TOOL', spec.name)
+                cancel.check(deadline)
+                result = self._native_read(spec.name, value, cancel, min(deadline, time.monotonic() + 10), protected)
+                attempt.update(self.read_turn.settle(result))
         except (ExactCallError, AdmissionError) as error:
             reason = error.code if isinstance(error, ExactCallError) else 'CORE_ADMISSION_DENIED'
+            if attempt['dispatch_state'] == 'NOT_SENT':
+                state = 'UNKNOWN' if reason == 'READ_START_UNKNOWN' else 'STOPPED' if cancel.cancelled else 'HELD'
+                attempt.update(state=state, reason=reason, repair=False)
+                persist()
+                return {'reason': reason}, state
             known_response = re.fullmatch(r'WEB_HTTP_4[0-9]{2}', reason) or reason in {
                 'WEB_URL_DENIED', 'WEB_REDIRECT_DENIED', 'WEB_NO_TEXT', 'WEB_SEARCH_RESPONSE_INVALID',
                 'ZENODO_RECORD_RESPONSE_INVALID', 'WEB_CONTENT_UNSUPPORTED', 'SEARCH_PROVIDER_CHANGED',
@@ -1204,15 +1214,20 @@ class WebAgentTurn:
         return {**result, 'receipt_sha256': attempt['receipt_sha256'], 'outcome': number}, None
 
     def _native_read(self, name, value, cancel, deadline, protected):
+        from runtime.mission.modular_read import ReadTurn
+        require(type(self.read_turn) is ReadTurn, 'READ_HOST_REQUIRED')
+        self.read_turn.begin_io(name, {self.native_tools[name].argument: value})
         if name != 'web_fetch':
+            proof = {}
             if name == 'web_search':
-                result = public_web.search_pages(value, cancel, deadline, protected=protected, rank_only=True,
+                result = public_web.search_pages(value, cancel, deadline, protected=protected, rank_only=True, evidence=proof,
                                                  expected_provider=self.native.backend)
             else:
-                result = public_web.search_zenodo(value, cancel, deadline, protected=protected, rank_only=True)
+                result = public_web.search_zenodo(value, cancel, deadline, protected=protected, rank_only=True, evidence=proof)
             result['results'] = [row for row in result['results'] if self.native.allows_url(row['url'])]
             if not result['results']:
                 result['status'] = 'NO_RELEVANT_RESULTS' if result['returned'] else 'NO_RESULTS'
+            self.read_turn.observe(result, proof)
             return result
         if public_web.zenodo_record_id(value):
             result = public_web.read_zenodo_record(value, cancel, deadline, protected=protected)
@@ -1243,7 +1258,9 @@ class WebAgentTurn:
         url = result['url']
         if url not in self.sources:
             self.sources.append(url)
-        return {**result, 'status': 'PAGE_READ_VERIFIED'}
+        result = {**result, 'status': 'PAGE_READ_VERIFIED'}
+        self.read_turn.observe(result, self.page_reads[-1])
+        return result
 
     def _native_status(self, state, reason, finish, persist):
         self.execution.update(status=state, reason=reason)

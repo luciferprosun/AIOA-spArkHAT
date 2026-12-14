@@ -161,12 +161,13 @@ def test_capability_chat_repair_empties_outcomes_without_adding_effect(hub):
     assert reply['state'] == 'CAPABILITY_STATUS' and not hub.searches
 
 
-def test_commander_holds_mismatched_readback_and_refuses_replay(monkeypatch):
+def test_commander_holds_mismatched_readback_and_refuses_replay(monkeypatch, hub):
     import time
     from providers.exact import CancellationToken
     from runtime.mission import modular_commander as commander
 
-    turn = commander.CommanderTurn([commander.LICENSE], 'Read LICENSE', '0' * 32)
+    from d9_support import commander_turn
+    turn = commander_turn(hub)
     execute = turn._mcp
 
     def change_readback(*args):

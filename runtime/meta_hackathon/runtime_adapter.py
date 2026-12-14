@@ -144,7 +144,7 @@ SOURCE_FILES += ('runtime/main.py',)
 # Immutable job/config joins are part of the same existing broker authority.
 SOURCE_FILES += ('runtime/mission/sandbox_bindings.py',)
 SOURCE_FILES += ('runtime/browser_agent/agent_preview_worker.py', 'runtime/mission/modular_chat.py',
-                 'runtime/mission/modular_commander.py', 'runtime/mission/modular_web_agent.py',
+                 'runtime/mission/modular_read.py', 'runtime/mission/modular_commander.py', 'runtime/mission/modular_web_agent.py',
                  'runtime/mission/modular_hsce.py', 'runtime/mission/modular_agent_policy.py',
                  'runtime/mission/modular_agent_usage.py', 'runtime/mission/infrastructure_snapshot.py', 'runtime/providers/model_capabilities.py',
                  'runtime/mission/modular_swarm.py', 'runtime/providers/modular_openrouter.py',
