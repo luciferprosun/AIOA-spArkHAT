@@ -2,6 +2,7 @@
 import copy
 import importlib.util
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -9,6 +10,17 @@ import pytest
 
 from test_live40_hsce import hub
 from test_live40_native_auto import task, tool
+
+
+STAGE_I_ACCEPTANCE_REFERENCE = 'docs/live42/STAGE-I-ACCEPTANCE.md'
+
+
+def stage_i_verified_decisions():
+    path = Path(__file__).resolve().parents[1] / STAGE_I_ACCEPTANCE_REFERENCE
+    digests = re.findall(r'^`decision_digest`[ \t]+`([a-f0-9]{64})`[ \t]*$',
+                         path.read_text(encoding='utf-8'), flags=re.MULTILINE)
+    assert len(digests) == 1, 'Expected one decision digest in the Stage I acceptance document'
+    return [(STAGE_I_ACCEPTANCE_REFERENCE, digests[0])]
 
 
 def test_single_task_schema_repair_dispatches_only_corrected_proposal(hub):
@@ -41,24 +53,29 @@ def test_repair_never_sends_second_invalid_or_changed_effect(hub, changed):
     assert reply['execution']['reason'] == ('HSCE_REPAIR_SCOPE_CHANGED' if changed else 'HSCE_TASK_PROPOSAL_INVALID')
 
 
-@pytest.mark.parametrize('change', ['delete', 'close', 'dependency'])
-def test_ledger_preserves_obligations_and_authority(change):
+@pytest.mark.parametrize(('change', 'reason'), [
+    ('delete', 'obligation deleted'),
+    ('close', 'missing acceptance evidence for HSCE-06'),
+    ('dependency', 'dependency removed for HSCE-07'),
+])
+def test_ledger_preserves_obligations_and_authority(change, reason):
     source = Path('docs/live42/check_ledger.py')
     spec = importlib.util.spec_from_file_location('check_ledger', source)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     path = source.with_name('closure-ledger.json')
     before, after = (json.loads(path.read_text()) for _ in range(2))
-    module.validate(before)
+    verified_decisions = stage_i_verified_decisions()
+    module.validate(before, verified_decisions=verified_decisions)
     records = after['obligations']
     if change == 'delete':
         del records['HSCE-01']
     elif change == 'close':
-        records['HSCE-07'].update(status='CLOSED', dependencies=[])
+        records['HSCE-06']['status'] = 'CLOSED'
     else:
-        records['HSCE-01']['dependencies'] = ['HSCE-07']
-    with pytest.raises(ValueError):
-        module.validate(after, before)
+        records['HSCE-07']['dependencies'] = []
+    with pytest.raises(ValueError, match=reason):
+        module.validate(after, before, verified_decisions=verified_decisions)
 
 
 def test_capability_explanation_is_rendered_by_core(hub):
@@ -95,7 +112,11 @@ class LedgerAcceptanceTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('check_ledger', path)
         self.check = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.check)
-        self.before = self.check.read_ledger(path.with_name('closure-ledger.json'))
+        self.ledger_path = path.with_name('closure-ledger.json')
+        self.before = self.check.read_ledger(self.ledger_path)
+        for row in self.before['obligations'].values():
+            if row['owner_decision_reference'] == STAGE_I_ACCEPTANCE_REFERENCE:
+                row.update(status='IMPLEMENTED_OFFLINE', owner_decision_reference=None)
         self.current = copy.deepcopy(self.before)
         self.rows = self.current['obligations']
 
@@ -106,6 +127,12 @@ class LedgerAcceptanceTests(unittest.TestCase):
 
     def pin(self):
         return [('fixture', self.check.decision_digest(self.rows, 'fixture'))]
+
+    def test_closed_ledger_requires_recorded_owner_decision(self):
+        ledger = self.check.read_ledger(self.ledger_path)
+        self.check.validate(ledger, verified_decisions=stage_i_verified_decisions())
+        with self.assertRaisesRegex(ValueError, 'missing closure decision'):
+            self.check.validate(ledger)
 
     def test_decision_is_external_and_bound_to_scope_and_evidence(self):
         self.close_fixture('D-10')
