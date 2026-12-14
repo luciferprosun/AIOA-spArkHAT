@@ -704,3 +704,114 @@ def test_initials_and_creator_can_verify_a_named_publication(hub, monkeypatch):
     code, reply = hub.ask(prompt)
     assert code == 200 and reply['sources'] == [RECORD]
     assert reply['state'] == 'PAGE_READ_VERIFIED' and 'RiverFlux' in reply['reply']
+
+
+# D-10. Public AionLabs endpoint metadata, 2026-12-14. Completions are synthetic.
+AION = 'aion-labs/aion-2.0'
+AUTO_ONLY = {'none': False, 'auto': True, 'required': False, 'function': False}
+
+
+def aion_catalog(**metadata):
+    from providers.openrouter_catalog import normalize_models
+
+    row = dict(id=AION, name='AionLabs: Aion-2.0', context_length=131072,
+               architecture={'input_modalities': ['text'], 'output_modalities': ['text']},
+               supported_parameters=['reasoning', 'include_reasoning', 'max_tokens', 'temperature',
+                                     'top_p', 'response_format', 'tools', 'tool_choice'],
+               pricing={'prompt': '0.0000008', 'completion': '0.0000016', 'input_cache_read': '0.0000002'})
+    rows, omitted = normalize_models({'data': [{**row, **metadata}]}, credential='fixture-key-unused')
+    assert not omitted
+    return rows[0]
+
+
+def test_aion_task_binding_continuation(request, monkeypatch):
+    """Use Core's admitted task_bind schema, with no external tool effect."""
+    import d9_support
+
+    monkeypatch.setitem(globals(), 'MODEL', AION)
+    monkeypatch.setattr(d9_support, 'MODEL', AION)
+    fixture = request.getfixturevalue('hub')
+    fixture.question.modular.live._catalog[AION] = {
+        **aion_catalog(supports_tool_choice=AUTO_ONLY), 'upstream': 'aion-labs',
+    }
+
+    def complete(*args, **kwargs):
+        response = json.loads(fixture.complete(*args, **kwargs))
+        return json.dumps({**response, 'provider': 'AionLabs'}).encode()
+
+    monkeypatch.setattr(modular_openrouter, '_complete', complete)
+    call = tool('task_bind', task(relation='CHAT', language='en'), 'aion_call_17')
+    fixture.responses = [call, 'Good morning.']
+    code, reply = fixture.ask('Give a two-word greeting in English.')
+    assert code == 200 and reply['state'] == 'NO_EXTERNAL_TASK' and reply['reply'] == 'Good morning.'
+    assert not fixture.searches and not fixture.reviews and not fixture.wire.requests
+    first, second = fixture.posts
+    assert 'task_bind' in {t['function']['name'] for t in first['tools']}
+    for body in (first, second):
+        assert body['model'] == AION and body['tool_choice'] == 'auto'
+        assert 'parallel_tool_calls' not in body
+        assert body['provider'] == {
+            'order': ['aion-labs'], 'only': ['aion-labs'], 'require_parameters': True,
+            'allow_fallbacks': False, 'max_price': {'prompt': '0.8', 'completion': '1.6', 'request': '0'},
+        }
+    previous, result = second['messages'][-2:]
+    assert previous['role'] == 'assistant' and previous['tool_calls'] == [call]
+    assert result['role'] == 'tool' and result['tool_call_id'] == call['id']
+    binding = json.loads(result['content'])['task_binding']
+    assert binding['relation'] == 'CHAT' and binding['task_id'] == reply['task_frame']['task_id']
+    assert not binding['reads'] and not binding['outcomes']
+    observations = fixture.claim()['agent_usage']['model']
+    assert [step['observed_route'] for step in observations] == ['AionLabs', 'AionLabs']
+    assert all(step['state'] == 'OBSERVED' and not step['automatic_retry'] for step in observations)
+
+
+@pytest.mark.parametrize('choice', ['required', 'none', 'function'])
+def test_aion_rejects_unsupported_choice_before_credentials(monkeypatch, choice):
+    import time
+    from types import SimpleNamespace
+    from providers.exact import CancellationToken, ChatMessage, ExactRequest
+
+    provider = modular_openrouter.ModularOpenRouter()
+    provider._catalog[AION] = aion_catalog()  # scoped catalog omits endpoint flags
+    assert provider._catalog[AION]['supports_tool_choice'] == AUTO_ONLY
+    monkeypatch.setattr(modular_openrouter, 'read_openrouter_api_key', lambda: pytest.fail('credential read'))
+    request = ExactRequest('openrouter', AION, (ChatMessage('user', 'Hello'),), 128)
+    with pytest.raises(ExactCallError, match='MODEL_TOOL_CHOICE_UNSUPPORTED'):
+        provider.generate_agent(request, [], [{'type': 'function', 'function': {'name': 'task_bind'}}],
+                                CancellationToken(), time.monotonic() + 5, final=choice == 'none',
+                                required=choice == 'required', forced_tool='task_bind' if choice == 'function' else None,
+                                budget=SimpleNamespace(), observe=None)
+
+
+def test_aion_catalog_restrictions_cannot_be_widened():
+    from providers.model_capabilities import ModelCapabilities
+
+    for declaration in (None, {}, {'auto': 1}, {'auto': False, 'required': True}):
+        model = aion_catalog(supports_tool_choice=declaration)
+        assert not modular_openrouter.ModularOpenRouter.supports_agent(model)
+    model = aion_catalog(supports_tool_choice=dict.fromkeys(AUTO_ONLY, True))
+    assert ModelCapabilities.from_catalog('openrouter', model).tool_choices == {'auto'}
+
+
+def test_catalog_intersects_model_and_endpoint_choices_before_hashing(monkeypatch):
+    from providers import openrouter_catalog as catalog
+
+    model = aion_catalog(id='fixture/limited', supports_tool_choice={'auto': True, 'none': True})
+    view = catalog.catalog_view(source_path=catalog.SCOPED_MODELS_PATH,
+                                authentication='AUTHENTICATION_VERIFIED', models=[model])
+    endpoint = dict(tag='fixture', status=0, context_length=model['context_length'], max_completion_tokens=32768,
+                    pricing=model['pricing_usd'], supported_parameters=model['supported_parameters'],
+                    supports_tool_choice={'auto': True, 'function': True})
+    data = {'id': model['id'], 'endpoints': [endpoint]}
+    monkeypatch.setattr(catalog, '_read_json', lambda *args: {'data': data})
+
+    def route():
+        row, = catalog.coding_routes(view, model['id'], resolve=lambda: 'fixture-key-unused')
+        return row
+
+    before = route()
+    assert before['supports_tool_choice'] == AUTO_ONLY
+    endpoint['supports_tool_choice']['none'] = True
+    after = route()
+    assert after['supports_tool_choice'] == {**AUTO_ONLY, 'none': True}
+    assert before['route_sha256'] != after['route_sha256']

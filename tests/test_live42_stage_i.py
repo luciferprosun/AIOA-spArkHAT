@@ -1,6 +1,8 @@
 """Synthetic regressions. Historical Q1 proposal contents were not retained."""
+import copy
 import importlib.util
 import json
+import unittest
 from pathlib import Path
 
 import pytest
@@ -83,3 +85,86 @@ def test_multilingual_failed_task_keeps_objective(hub, first, followup, language
     assert frame['task_id'] == target and frame['goal_sha256'] == first_reply['task_frame']['goal_sha256']
     assert frame['response_language']['main'] == language
     assert frame['input_sha256'] != first_reply['task_frame']['input_sha256'] and not hub.searches
+
+
+class LedgerAcceptanceTests(unittest.TestCase):
+    """Run the acceptance guards in hosted unittest discovery as well as pytest."""
+
+    def setUp(self):
+        path = Path(__file__).resolve().parents[1] / 'docs/live42/check_ledger.py'
+        spec = importlib.util.spec_from_file_location('check_ledger', path)
+        self.check = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.check)
+        self.before = self.check.read_ledger(path.with_name('closure-ledger.json'))
+        self.current = copy.deepcopy(self.before)
+        self.rows = self.current['obligations']
+
+    def close_fixture(self, key):
+        row = self.rows[key]
+        row.update(status='CLOSED', owner_decision_reference='fixture', last_verified_checkpoint='a' * 40)
+        row['evidence'].append(dict(grade='OFFLINE', reference='fixture', checkpoint='a' * 40, sha256='b' * 64))
+
+    def pin(self):
+        return [('fixture', self.check.decision_digest(self.rows, 'fixture'))]
+
+    def test_decision_is_external_and_bound_to_scope_and_evidence(self):
+        self.close_fixture('D-10')
+        with self.assertRaisesRegex(ValueError, 'missing closure decision'):
+            self.check.validate(self.current, self.before)
+        approval = self.pin()
+        self.check.validate(self.current, self.before, verified_decisions=approval)
+        self.rows['D-10']['evidence'][-1]['sha256'] = 'c' * 64
+        with self.assertRaisesRegex(ValueError, 'decision scope'):
+            self.check.validate(self.current, self.before, verified_decisions=approval)
+        self.rows['D-10']['evidence'][-1]['sha256'] = 'b' * 64
+        self.close_fixture('D-9')
+        with self.assertRaisesRegex(ValueError, 'decision scope'):
+            self.check.validate(self.current, self.before, verified_decisions=approval)
+
+    def test_standalone_validation_requires_the_stage_and_all_components(self):
+        for key in ('LIVE42', 'LIVE42-00', 'D-9', 'D-10'):
+            with self.subTest(key=key):
+                data = copy.deepcopy(self.current)
+                del data['obligations'][key]
+                with self.assertRaises(ValueError):
+                    self.check.validate(data)
+
+    def test_approval_cannot_turn_other_checkpoints_or_grades_into_evidence(self):
+        self.close_fixture('D-10')
+        evidence = self.rows['D-10']['evidence'][-1]
+        for field, value in (('grade', 'LIVE_FAIL'), ('checkpoint', 'f' * 40), ('sha256', 'invalid')):
+            with self.subTest(field=field):
+                original = evidence[field]
+                evidence[field] = value
+                with self.assertRaisesRegex(ValueError, 'missing acceptance evidence'):
+                    self.check.validate(self.current, self.before, verified_decisions=self.pin())
+                evidence[field] = original
+
+    def test_prior_failure_cannot_disappear(self):
+        row = self.rows['HSCE-01']
+        row['evidence'] = [item for item in row['evidence'] if item['grade'] != 'LIVE_FAIL']
+        with self.assertRaisesRegex(ValueError, 'evidence history'):
+            self.check.validate(self.current, self.before)
+
+    def test_aggregate_requires_each_component_even_without_explicit_edges(self):
+        keys = {key for key, row in self.rows.items() if row['target_mission'].startswith('LIVE42')}
+        self.assertEqual(len(keys), 15)
+        for key in keys:
+            self.close_fixture(key)
+        self.check.validate(self.current, self.before, verified_decisions=self.pin())
+        for key in keys - {'LIVE42'}:
+            with self.subTest(key=key):
+                self.rows[key]['status'] = 'HELD'
+                with self.assertRaisesRegex(ValueError, 'open dependency'):
+                    self.check.validate(self.current, self.before, verified_decisions=self.pin())
+                self.rows[key]['status'] = 'CLOSED'
+
+    def test_adr_requires_all_three_decisions(self):
+        self.close_fixture('D-14')
+        self.close_fixture('LIVE42-04')
+        with self.assertRaisesRegex(ValueError, 'open dependency for LIVE42-04'):
+            self.check.validate(self.current, self.before, verified_decisions=self.pin())
+
+    def test_duplicate_keys_cannot_mask_status(self):
+        with self.assertRaisesRegex(ValueError, 'duplicate JSON key'):
+            json.loads('{"status":"HELD","status":"CLOSED"}', object_pairs_hook=self.check.unique_object)

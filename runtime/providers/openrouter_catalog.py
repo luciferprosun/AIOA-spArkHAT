@@ -194,6 +194,21 @@ def _pricing(value):
     return prices, 'UNKNOWN', override_count
 
 
+def _tool_choice_limits(model_id, *rows):
+    """Intersect declared choices. Never infer forced Aion support from parameter names."""
+    choices = ('auto', 'none', 'required', 'function')
+    limits = [row['supports_tool_choice'] for row in rows if 'supports_tool_choice' in row]
+    # D-10. The scoped model list can omit the endpoint's auto-only restriction.
+    if model_id == 'aion-labs/aion-2.0':
+        limits.append({'auto': True})
+    if not limits:
+        return {}
+    return {'supports_tool_choice': {
+        mode: all(type(limit) is dict and limit.get(mode) is True for limit in limits)
+        for mode in choices
+    }}
+
+
 def normalize_models(payload, *, credential):
     data = payload.get('data') if type(payload) is dict else None
     if type(data) is not list or not 1 <= len(data) <= MAX_MODELS:
@@ -233,6 +248,7 @@ def normalize_models(payload, *, credential):
             },
             'kind': kind, 'proposal_selectable': kind == 'EXACT',
         }
+        model.update(_tool_choice_limits(exact, row))
         top_provider = row.get('top_provider')
         output = top_provider.get('max_completion_tokens') if type(top_provider) is dict else None
         if type(output) is int and 1 <= output <= 20_000_000:
@@ -369,6 +385,7 @@ def coding_routes(view, model_id, *, resolve, guard=lambda: None):
                  'context_length': limits[0], 'max_completion_tokens': limits[1],
                  'supported_parameters': parameters, 'pricing_usd': prices,
                  'price_class': classification, 'pricing_override_count': overrides}
+        route.update(_tool_choice_limits(model_id, models[0], row))
         rendered = json.dumps(route, ensure_ascii=False)
         if key in rendered or contains_sensitive_material(rendered):
             raise ExactCallError('CATALOG_UNSAFE_METADATA')
