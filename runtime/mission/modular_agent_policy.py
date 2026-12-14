@@ -8,7 +8,7 @@ from runtime.mission.intent_planner import owner_constraints, owner_result_limit
 from runtime.mission.modular_hsce import task_instructions
 from runtime.mission.modular_capabilities import public_read_tools
 from runtime.mission.modular_intent import (
-    HTTPS, IntentFrame, _NEGATION, _mask_quoted, linguistic, promises_action, public_urls,
+    HTTPS, _NEGATION, _mask_quoted, linguistic, promises_action, public_urls,
 )
 from runtime.tools import public_web
 
@@ -19,6 +19,15 @@ TURN_SECONDS = 180
 PROMPT_BYTES = 8192
 HISTORY_BYTES = 5000
 SESSION_EXCHANGES = 8
+
+# Only closed, non-executing restrictions are exempt from the global veto.
+_DENIAL = re.compile(r'(?<!\w)(?:' + _NEGATION.pattern.removeprefix('^') + r'|no\b|without\b|bez\b)')
+_EDITORIAL_VETO = re.compile(r'(?:guess|speculate|zgaduj|spekuluj)')
+_NAMED_ONLY = re.compile(
+    r'(?:use |uzywaj |korzystaj z )?(?:githuba?|files?|plikow|zapisu(?: plikow)?|'
+    r'downloads?|downloading|pobieraj|pobierania(?: plikow)?|(?:save|write|create|saving|writing) files?)'
+    r'(?: (?:and|or|i|oraz) (?:save files|write files|files|githuba?|download|zapisu|plikow|bez githuba?))*')
+
 
 # Output checks complement the receipt and source validation.
 _ACTION_CLAIM = re.compile(
@@ -102,21 +111,23 @@ class PublicReadScope:
 
     @property
     def permits_effect(self):
-        # The existing negation and owner-denial rules remain vetoes. A
-        # negative clause outside the known named exclusions has no public grant.
-        prose = _mask_quoted(HTTPS.sub('', self.prompt)).translate(str.maketrans('.!?;,', '\n' * 5))
-        if not self.external_reads:
+        if not self.external_reads or 'no_public_tools' in self.denies:
             return False
-        for clause in prose.splitlines():
-            shell = IntentFrame.parse(clause).shell
-            # Keep the original clause-level veto. A named exclusion cannot
-            # absorb another denial in the same restriction.
-            if _NEGATION.match(shell):
-                restrictions = [m.start() for m in re.finditer(r'\S+', shell)
-                                if _NEGATION.match(shell[m.start():])]
-                for start, end in zip(restrictions, [*restrictions[1:], len(shell)]):
-                    if not owner_constraints(shell[start:end]):
-                        return False
+        prose = _mask_quoted(HTTPS.sub('', self.prompt), zenodo=True)
+        for clause in re.split(r'[.!?;,\r\n]', prose):
+            shell = linguistic(clause).strip()
+            # A restriction applies even when preceded by an affirmative clause.
+            denials = list(_DENIAL.finditer(shell))
+            for index, denial in enumerate(denials):
+                end = denials[index+1].start() if index+1 < len(denials) else len(shell)
+                restriction = shell[denial.start():end].strip()
+                tail = shell[denial.end():end].strip()
+                if end < len(shell):
+                    tail = re.sub(r' (?:and|or|i|oraz)$', '', tail)
+                if _EDITORIAL_VETO.fullmatch(tail):
+                    continue
+                if not owner_constraints(restriction) or not _NAMED_ONLY.fullmatch(tail):
+                    return False
         return True
 
     def registry(self):
