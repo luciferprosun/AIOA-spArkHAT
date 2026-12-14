@@ -33,6 +33,43 @@ def decision(action, path='', query='', answer='', receipts=()):
                        'answer': answer, 'receipts': list(receipts)})
 
 
+_BROWSER_ERRORS = {
+    'BROWSER_STOPPED', 'BROWSER_TIMEOUT_UNKNOWN', 'BROWSER_OUTPUT_LIMIT_UNKNOWN',
+    'CHROME_FIXTURE_DENIED', 'CHROME_CLEANUP_UNKNOWN', 'CHROME_LOCAL_LAUNCH_UNKNOWN',
+    'CHROME_LOCAL_PROCESS_UNKNOWN', 'CHROME_LOCAL_READBACK_UNKNOWN',
+    'CHROME_LOCAL_NET_NAMESPACE_DENIED', 'CHROME_NAMESPACE_IDENTITY_UNKNOWN',
+}
+
+
+def _cleanup_diagnostic(result):
+    """Fixed test failure fields only. Never serialize the response or infer success."""
+    result = result if type(result) is dict else {}
+    process = result.get('browser_process', {})
+    proof = process if type(process) is dict else {}
+
+    def field(source, key, allowed=None):
+        if key not in source:
+            return 'MISSING'
+        value = source[key]
+        if allowed is not None:
+            valid = type(value) is str and len(value) <= 64 and value in allowed
+        elif key == 'launcher_exit':
+            valid = type(value) is int and -64 <= value <= 255
+        else:
+            valid = type(value) is bool
+        return value if valid else 'UNKNOWN'
+
+    return json.dumps({
+        'browser_cleanup': field(result, 'browser_cleanup', {'NOT_LAUNCHED', 'PENDING', 'VERIFIED', 'UNKNOWN'}),
+        'browser_error': field(result, 'browser_error', _BROWSER_ERRORS),
+        'command_released': field(proof, 'command_released'),
+        'init_signal': field(proof, 'init_signal', {'SIGKILL_DELIVERED', 'EXIT_RACE', 'ALREADY_EXITED', 'UNKNOWN'}),
+        'namespace_exited': field(proof, 'namespace_exited'),
+        'launcher_exit': field(proof, 'launcher_exit'),
+        'group_empty': field(proof, 'group_empty'),
+    }, separators=(',', ':'))
+
+
 class ReadAgentTests(unittest.TestCase):
     def setUp(self):
         state = self.enterContext(tempfile.TemporaryDirectory())
@@ -90,15 +127,18 @@ class ReadAgentTests(unittest.TestCase):
     def view(self, token, plan, suffix=''):
         return self.call('GET', MISSIONS_PATH + '/' + plan['run_id'] + suffix, token)
 
-    def result(self, token, plan):
+    def result(self, token, plan, *, browser=False):
+        result = {}
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             status, result = self.view(token, plan)
-            self.assertEqual(status, 200, result)
+            self.assertEqual(status, 200, _cleanup_diagnostic(result) if browser else result)
+            if browser and (type(result) is not dict or type(result.get('status')) is not str):
+                self.fail(_cleanup_diagnostic(result))
             if result['status'] in {'COMPLETED', 'BLOCKED', 'HELD', 'FAILED', 'STOPPED'}:
                 return result
             time.sleep(.025)
-        self.fail('No terminal mission status')
+        self.fail(_cleanup_diagnostic(result) if browser else 'No terminal mission status')
 
     def test_chromium_mission_requires_real_readback(self):
         def planner(packet):
@@ -118,7 +158,22 @@ class ReadAgentTests(unittest.TestCase):
         self.assertEqual(plan['plan']['upper_bound_usd'], '0')
         self.assertEqual(self.question._fixture.requests, [])
         self.assertEqual(self.start(token, plan)[0], 202)
-        result = self.result(token, plan)
+        result = self.result(token, plan, browser=True)
+        self._check_browser_result(token, plan, result, goal, request_id)
+
+    def _check_browser_result(self, token, plan, result, goal, request_id):
+        # Snapshot before any comparison, duplicate-start check or teardown.
+        diagnostic = _cleanup_diagnostic(result)
+        try:
+            self._assert_browser_result(token, plan, result, goal, request_id)
+        except unittest.SkipTest:
+            raise
+        except AssertionError:
+            raise self.failureException(diagnostic) from None
+        except Exception:
+            raise RuntimeError(diagnostic) from None
+
+    def _assert_browser_result(self, token, plan, result, goal, request_id):
         self.assertEqual(result['run_id'], plan['run_id'])
         self.assertEqual(result['review_digest'], plan['review_digest'])
         self.assertEqual(self.start(token, plan)[0], 400)
@@ -157,6 +212,43 @@ class ReadAgentTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(artifact['integrity']['ok'])
         self.assertEqual(artifact['result']['receipts'], [receipt])
+
+    def test_cleanup_diagnostic_is_typed_bounded_and_redacted(self):
+        marker = '/private/fixture/DO_NOT_EMIT'
+        result = dict(browser_cleanup='UNKNOWN', browser_error='BROWSER_TIMEOUT_UNKNOWN',
+                      error='CHROME_CLEANUP_UNKNOWN', auth=marker, receipts=[marker],
+                      browser_process=dict(command_released=False, init_signal='EXIT_RACE',
+                                           namespace_exited=True, launcher_exit=0,
+                                           raw_dom=marker, stderr=marker, launcher_pid=321))
+        expected = dict(browser_cleanup='UNKNOWN', browser_error='BROWSER_TIMEOUT_UNKNOWN',
+                        command_released=False, init_signal='EXIT_RACE', namespace_exited=True,
+                        launcher_exit=0, group_empty='MISSING')
+        actual = json.loads(_cleanup_diagnostic(result))
+        self.assertEqual(actual, expected)
+        self.assertIs(actual['command_released'], False)
+        self.assertIs(actual['namespace_exited'], True)
+        self.assertIs(type(actual['launcher_exit']), int)
+        for code in (-9, 137, 255):
+            result['browser_process']['launcher_exit'] = code
+            self.assertEqual(json.loads(_cleanup_diagnostic(result))['launcher_exit'], code)
+        for code in (False, 1.0, -65, 256, None, marker):
+            invalid = dict(browser_cleanup=marker, browser_error=marker * 1000,
+                           browser_process=dict(command_released=0, init_signal=[marker],
+                                                namespace_exited=1, launcher_exit=code, group_empty='False'))
+            self.assertEqual(json.loads(_cleanup_diagnostic(invalid)), dict.fromkeys(expected, 'UNKNOWN'))
+        self.assertEqual(json.loads(_cleanup_diagnostic({})), dict.fromkeys(expected, 'MISSING'))
+        self.assertEqual(json.loads(_cleanup_diagnostic({'browser_process': marker})),
+                         dict.fromkeys(expected, 'MISSING'))
+
+        # The very first comparison fails. Its raw values must not enter the message.
+        result['run_id'] = marker
+        with self.assertRaises(AssertionError) as failure:
+            self._check_browser_result(None, {'run_id': 'other'}, result, 'goal', 'id')
+        message = str(failure.exception)
+        self.assertEqual(message, _cleanup_diagnostic(result))
+        self.assertLess(len(message), 320)
+        self.assertNotIn(marker, message)
+        self.assertTrue(failure.exception.__suppress_context__)
 
     def test_chromium_scope_denies_arguments_and_other_operations_before_launch(self):
         decisions = [
@@ -206,6 +298,7 @@ class ReadAgentTests(unittest.TestCase):
             self.question.agent._thread.join(3)
             self.assertFalse(self.question.agent._thread.is_alive())
             self.assertTrue(read.call_args.kwargs['cancel'].cancelled)
+            self.assertEqual(self.start(token, plan)[0], 400)
             self.assertEqual(read.call_count, 1)
         stopped = self.result(token, plan)
         self.assertEqual(stopped['status'], 'STOPPED')
@@ -258,6 +351,7 @@ class ReadAgentTests(unittest.TestCase):
 
         def unknown(invocation, *, cancel, deadline):
             cancel.authorize_launch(deadline)
+            cancel.proof.update(command_released=False, launcher_exit=0, group_empty=False)
             raise BrowserReadError('BROWSER_TIMEOUT_UNKNOWN')
 
         token = self.start_server(lambda _: decision('read_browser_fixture'), chromium_fixture=True)
@@ -278,6 +372,13 @@ class ReadAgentTests(unittest.TestCase):
         retained = self.question.agent.trace.reopen(plan['run_id'])
         self.assertEqual(retained['operation_sha256'], held['operation_sha256'])
         self.assertEqual(retained['browser_cleanup'], 'UNKNOWN')
+        self.assertEqual(retained['receipts'], [])
+        self.assertEqual(_cleanup_diagnostic(retained), _cleanup_diagnostic(held))
+        proof = json.loads(_cleanup_diagnostic(retained))
+        self.assertEqual(proof['browser_error'], 'BROWSER_TIMEOUT_UNKNOWN')
+        self.assertIs(proof['command_released'], False)
+        self.assertIs(proof['group_empty'], False)
+        self.assertEqual(proof['launcher_exit'], 0)
         self.assertTrue(self.question.agent._evidence_held)
         status, _ = self.call('POST', MISSIONS_PATH, second, {
             'goal': 'A fresh candidate.', 'request_id': secrets.token_hex(16),

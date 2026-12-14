@@ -193,6 +193,7 @@ class ChromeProcessTests(unittest.TestCase):
             ('wait failure', [[77], [77]], None, ChildProcessError(), None),
             ('wait timeout', [[77], [77]], None, subprocess.TimeoutExpired('bwrap', 1), None),
             ('remaining group', [[77], [77]], None, None, None),
+            ('group check denied', [[77], [77]], None, None, PermissionError()),
         )
         for case, ready, signal_error, wait_error, group_error in scenarios:
             with self.subTest(case=case):
@@ -213,6 +214,69 @@ class ChromeProcessTests(unittest.TestCase):
                 ):
                     self.assertFalse(self.api._cleanup_chromium(process, 77, proof))
                 self.assertTrue(process.wait.called)
+                if wait_error is not None:
+                    self.assertNotIn('launcher_exit', proof)
+                    self.assertNotIn('group_empty', proof)
+                elif signal_error is not None:
+                    self.assertEqual(proof['init_signal'], 'UNKNOWN')
+                    self.assertNotIn('namespace_exited', proof)
+                elif not ready[-1]:
+                    self.assertIs(proof['namespace_exited'], False)
+                else:
+                    self.assertIs(proof['group_empty'], False)
+
+    def test_missing_or_invalid_pidfd_never_proves_namespace_exit(self):
+        for fd in (None, 77):
+            process = Mock(pid=201)
+            process.wait.return_value = 0
+            proof = {}
+            with (
+                self.subTest(fd=fd),
+                patch.object(self.api.select, 'select', side_effect=OSError('invalid fd')) as poll,
+                patch.object(self.api.signal, 'pidfd_send_signal') as terminate,
+                patch.object(self.api.os, 'killpg', side_effect=ProcessLookupError()),
+            ):
+                self.assertFalse(self.api._cleanup_chromium(process, fd, proof))
+                terminate.assert_not_called()
+                self.assertEqual(poll.call_count, int(fd is not None))
+                self.assertNotIn('namespace_exited', proof)
+                self.assertEqual(proof.get('init_signal'), None if fd is None else 'UNKNOWN')
+                self.assertEqual(proof['launcher_exit'], 0)
+                self.assertIs(proof['group_empty'], True)
+
+    def test_exit_race_still_requires_observed_namespace_exit(self):
+        for exited in (False, True):
+            process = Mock(pid=201)
+            process.wait.return_value = 0
+            proof = {}
+            with (
+                self.subTest(exited=exited),
+                patch.object(self.api.select, 'select', side_effect=[
+                    ([], [], []), ([77] if exited else [], [], [])]),
+                patch.object(self.api.signal, 'pidfd_send_signal', side_effect=ProcessLookupError()),
+                patch.object(self.api.os, 'killpg', side_effect=ProcessLookupError()),
+            ):
+                self.assertIs(self.api._cleanup_chromium(process, 77, proof), exited)
+                self.assertEqual(proof['init_signal'], 'EXIT_RACE')
+                self.assertIs(proof['namespace_exited'], exited)
+
+    def test_fixture_gate_requires_release_and_verified_cleanup(self):
+        invocation = _PH10_INVOCATION.decode('ascii')
+        for cleanup, released in (('VERIFIED', False), ('UNKNOWN', True), ('VERIFIED', True)):
+            cancel = self.api.ChromiumLifecycle()
+            cancel.cleanup = cleanup
+            cancel.proof.update(command_released=released, init_signal='ALREADY_EXITED',
+                                namespace_exited=True, launcher_exit=0, group_empty=True)
+            with (
+                self.subTest(cleanup=cleanup, released=released),
+                patch.object(self.api, 'run_bounded', return_value=(0, _PH10_DOM, b'')),
+            ):
+                if released and cleanup == 'VERIFIED':
+                    data = self.api.read_mission_fixture(invocation, cancel=cancel, deadline=time.monotonic() + 2)
+                    self.assertEqual(data['invocation_sha256'], invocation)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'CHROME_CLEANUP_UNKNOWN'):
+                        self.api.read_mission_fixture(invocation, cancel=cancel, deadline=time.monotonic() + 2)
 
     def test_cleanup_requires_qualified_namespace_exit_and_launcher_absence(self):
         process = Mock(pid=201)
