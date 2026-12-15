@@ -13,8 +13,9 @@ from runtime.critical_loop.review import PublicAutoReview
 from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.mission.model_entrypoint import ToolGrant
 from runtime.mission.modular_capabilities import DISCOVER
+from runtime.mission.modular_web_agent import WebAgentTurn
 from runtime.tools import public_web
-from test_live40_native_auto import bound, hub, tool
+from test_live40_native_auto import RECORD, bound, hub, task, tool
 
 
 def test_private_brave_store_is_read_without_exporting(tmp_path, monkeypatch):
@@ -107,6 +108,37 @@ def test_cpl_rejects_tampered_observation_before_continuation():
     payload = {**result, 'outcome': 1, 'receipt_sha256': attempt['receipt_sha256']}
     with pytest.raises(ExactCallError, match='CPL_OBSERVATION_EVIDENCE_MISMATCH'):
         PublicAutoReview().observe({**payload, 'status': 'PAGE_READ_VERIFIED'}, attempt)
+
+
+def test_cpl_rejected_read_does_not_enter_session_context(hub, monkeypatch):
+    native_proposal = WebAgentTurn._native_proposal
+
+    def tamper_after_readback(turn, *args, **kwargs):
+        result, terminal = native_proposal(turn, *args, **kwargs)
+        if result.get('status') == 'PAGE_READ_VERIFIED':
+            result = {**result, 'title': 'Changed after the receipt was sealed'}
+        return result, terminal
+
+    monkeypatch.setattr(WebAgentTurn, '_native_proposal', tamper_after_readback)
+    prompt = 'Find and read a source about wetland restoration.'
+    hub.responses = [bound('zenodo_search', {'query': 'wetland restoration'}, prompt),
+                     tool('web_fetch', {'url': RECORD}, 'read')]
+    code, reply = hub.ask(prompt)
+    assert code == 200 and reply['state'] == 'HELD'
+    assert reply['execution']['reason'] == 'CPL_OBSERVATION_EVIDENCE_MISMATCH'
+    attempt = reply['execution']['attempts'][-1]
+    assert attempt['state'] == 'OBSERVED' and attempt['receipt_sha256']
+    assert reply['page_reads'][0]['receipt_sha256'] == attempt['receipt_sha256']
+    assert not reply['task_frame']['source_references'] and not reply['sources']
+    assert not hub.question.modular.zenodo_records
+    assert len(hub.posts) == len(hub.reviews) == 2
+
+    hub.responses = [tool('task_bind', task(relation='CONTINUE_TASK', target=reply['task_frame']['task_id']))]
+    code, followup = hub.ask('What did the source say?', ident='2')
+    assert code == 200 and followup['state'] == 'NO_VERIFIED_SOURCE'
+    assert followup['task_frame']['task_id'] == reply['task_frame']['task_id']
+    assert not followup['sources'] and followup['execution']['tool_dispatches'] == 0
+    assert len(hub.posts) == 3 and len(hub.reviews) == 2
 
 
 @pytest.mark.parametrize('state', ['UNKNOWN', 'POLICY_DENIED'])

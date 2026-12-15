@@ -942,6 +942,15 @@ class WebAgentTurn:
                     except ExactCallError as error:
                         return self._native_status('HELD', error.code, finish, persist)
                     self.execution.setdefault('cpl_reviews', []).append(finding)
+                    if finding['evidence'] == 'VERIFIED_READ':
+                        receipt = finding['receipt_sha256']
+                        excerpt = result.get('abstract_excerpt', result.get('text', ''))
+                        self.source_excerpts[receipt] = excerpt.encode()[:1900].decode('utf-8', 'ignore')
+                        if result['url'] not in self.sources:
+                            self.sources.append(result['url'])
+                        requested_url = self.page_reads[-1]['requested_url']
+                        if public_web.zenodo_record_id(requested_url):
+                            self.zenodo_records.append(requested_url)
                     persist()
                     guidance = 'CPL evidence assessment: ' + json.dumps(finding, separators=(',', ':'))
                 self._append_observation(turns, call, 'untrusted_web_data' if call.name != BIND else 'task_binding', result)
@@ -1187,9 +1196,6 @@ class WebAgentTurn:
             return {'reason': reason}, state
         if spec.name == 'web_fetch' and not target.verifies(result):
             self.page_reads[-1]['relevance'] = 'NAME_NOT_OBSERVED'
-            self.sources = [url for url in self.sources if url != result['url']]
-            if value in self.zenodo_records:
-                self.zenodo_records.remove(value)
             result = {**result, 'status': 'NO_RELEVANT_RESULTS', 'relevance': 'NAME_NOT_OBSERVED'}
         attempt.update(state='OBSERVED', dispatch_state='OBSERVED', result_sha256=canonical_sha256(result),
                        readback_status=result['status'])
@@ -1212,9 +1218,6 @@ class WebAgentTurn:
                         task_id=self.task.task_id, session_id=self.task.session_id,
                         evidence_scope_id=self.task.evidence_scope_id, outcome=number, via=target.via,
                         readback_status=result['status'])
-            if result['status'] == 'PAGE_READ_VERIFIED':
-                excerpt = result.get('abstract_excerpt', result.get('text', ''))
-                self.source_excerpts[page['url']] = excerpt.encode()[:1900].decode('utf-8', 'ignore')
         else:
             self.candidate_receipts.update(
                 ((number, row['url']), (spec.name, attempt['receipt_sha256'])) for row in result['results'])
@@ -1252,7 +1255,6 @@ class WebAgentTurn:
             page.update({key: result[key] for key in ('doi', 'publication_date', 'version', 'authors',
                                                      'author_list_partial') if key in result})
             self.page_reads.append(page)
-            self.zenodo_records.append(value)
         else:
             scope, read = self.native.document(value, len(self.execution['attempts']))
             readback = read(cancel, deadline, protected)
@@ -1268,9 +1270,6 @@ class WebAgentTurn:
                 'document_sha256': document.document_sha256,
                 'excerpt_sha256': hashlib.sha256(excerpt.encode()).hexdigest(),
             })
-        url = result['url']
-        if url not in self.sources:
-            self.sources.append(url)
         result = {**result, 'status': 'PAGE_READ_VERIFIED'}
         self.read_turn.observe(result, self.page_reads[-1])
         return result
@@ -1301,8 +1300,10 @@ class WebAgentTurn:
         self.task = replace(self.task, pages=tuple(pages))
 
     def _task_pages(self):
-        pages = (*self.task.pages, *({**page, 'excerpt': self.source_excerpts.get(page['url'], '')}
-                                     for page in self.page_reads))
+        # Current-turn pages enter the session context after receipt review.
+        reviewed_pages = ({**page, 'excerpt': self.source_excerpts[page['receipt_sha256']]}
+                          for page in self.page_reads if page.get('receipt_sha256') in self.source_excerpts)
+        pages = (*self.task.pages, *reviewed_pages)
         return {page['receipt_sha256']: page for page in pages
                 if page.get('receipt_sha256') and page.get('http_status') == 200
                 and page.get('readback_status') == 'PAGE_READ_VERIFIED' and self.task.accepts(page)
