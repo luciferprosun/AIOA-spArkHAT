@@ -1,0 +1,13 @@
+# New service only. Do not select or modify the previous jury service.
+services:
+  - type: web
+    name: aioa-agentic-web-preview
+    runtime: docker
+    branch: hackathon/awh-render-preview-20261215
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./deploy/render-preview/Dockerfile
+    dockerContext: .
+    autoDeployTrigger: "off"
+    healthCheckPath: /healthz
+    # No provider keys, database, volume, paid instance or custom domain.
