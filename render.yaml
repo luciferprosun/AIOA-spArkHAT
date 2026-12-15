@@ -1,13 +1,20 @@
-# New service only. Do not select or modify the previous jury service.
+# NEW service only (L5). Do not modify aioa-agents-for-humans-demo or the
+# offline preview. Live stays OFF until owner sets key + flag (L6).
 services:
   - type: web
-    name: aioa-agentic-web-preview
+    name: aioa-live-demo
     runtime: docker
-    branch: hackathon/awh-render-preview-20261215
+    branch: hackathon/render-live-demo-20261215
     plan: free
     region: frankfurt
-    dockerfilePath: ./deploy/render-preview/Dockerfile
+    dockerfilePath: ./deploy/render-live-demo/Dockerfile
     dockerContext: .
     autoDeployTrigger: "off"
     healthCheckPath: /healthz
-    # No provider keys, database, volume, paid instance or custom domain.
+    envVars:
+      - key: DEMO_LIVE_ENABLED
+        value: "false"
+      - key: AIOA_MODEL
+        value: gpt-4.1-mini
+      # Owner-only at L6 (never commit values):
+      # OPENAI_API_KEY, DEMO_ACCESS_CODE

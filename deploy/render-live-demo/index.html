@@ -1,0 +1,27 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AIOA spArkHAT — live demo</title>
+<style>body{font-family:system-ui;background:#070b1a;color:#e8ecff;margin:0;padding:24px}
+main{max-width:820px;margin:auto}h1{color:#b78cff}.card{background:#101736;border:1px solid #2a3570;border-radius:14px;padding:16px;margin:14px 0}
+#log div{margin:10px 0;white-space:pre-wrap}.me{color:#8fd3ff}input,button{font-size:16px;padding:10px;border-radius:10px}
+input{width:70%}button{background:#7c4dff;color:#fff;border:0}small{color:#9aa7d9}</style></head>
+<body><main><h1>AIOA spArkHAT</h1>
+<div class="card"><b>Public demo profile:</b> PUBLIC_DEMO_READ_ONLY<br>
+Model: <span id="model">…</span> · Tools: zenodo_search (read-only) · Guardian/PEP authorizes every effect.<br>
+<small>Free instance may wake slowly (50+ s). Video proof: <a href="https://youtu.be/z_MhPzNYzh8">youtu.be/z_MhPzNYzh8</a> · sparkhat.eu</small></div>
+<div class="card" id="access"><input id="code" placeholder="Demo access code (if required)">
+<button onclick="access()">Enter</button></div>
+<div class="card"><div id="log"></div>
+<input id="text" maxlength="500" placeholder="Ask: What infrastructure do you run in? / Search Zenodo for latent communication">
+<button onclick="send()">Send</button></div>
+<script>
+fetch('/healthz').then(r=>r.json()).then(d=>model.textContent=d.live?d.model:'MOCK (live disabled by owner)');
+async function access(){let r=await fetch('/api/access',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:code.value})});
+log.innerHTML+='<div>'+(r.ok?'Access granted.':'Access denied.')+'</div>'}
+async function send(){let t=text.value;if(!t)return;log.innerHTML+='<div class="me">You: '+t.replace(/</g,'&lt;')+'</div>';text.value='';
+let r=await fetch('/api/turn',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t})});
+let d=await r.json();let out=d.answer||d.error||'error';
+if(d.sources&&d.sources.length)out+='\nSources:\n'+d.sources.map(s=>s.title+' — '+s.url).join('\n');
+if(d.receipt)out+='\nReceipt: '+JSON.stringify(d.receipt);
+log.innerHTML+='<div>AIOA: '+out.replace(/</g,'&lt;')+'</div>'}
+</script></main></body></html>
