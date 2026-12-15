@@ -10357,8 +10357,8 @@
     },
     "runtime/webapp.py": {
       "path": "runtime/webapp.py",
-      "git_blob": "e55bed5d9d0848b080f467c614eed5fd2f8e7d55",
-      "sha256": "1658fa4c1d236d9569965c003206b769a89de0368813ddc7a0683059b788b2ff",
+      "git_blob": "fe3c48afac821813a482dafe9be3b7301fdd837c",
+      "sha256": "e6d01877825779913cf96580378ff4f88d072ed3c00ea0ad7254e5b6a56af6b3",
       "definitions": [
         {
           "name": "_coding_mission_purpose",
@@ -10382,51 +10382,51 @@
         },
         {
           "name": "_operator_socket_address",
-          "line": 1718
+          "line": 1724
         },
         {
           "name": "make_mobile_operator_server",
-          "line": 1733
+          "line": 1739
         },
         {
           "name": "mobile_operator_client",
-          "line": 1794
+          "line": 1800
         },
         {
           "name": "make_server",
-          "line": 1820
+          "line": 1826
         },
         {
           "name": "_launch_mobile_console",
-          "line": 1872
-        },
-        {
-          "name": "_open_mobile_console",
           "line": 1878
         },
         {
+          "name": "_open_mobile_console",
+          "line": 1884
+        },
+        {
           "name": "_parser",
-          "line": 1887
+          "line": 1893
         },
         {
           "name": "_launch_bounded",
-          "line": 1941
+          "line": 1947
         },
         {
           "name": "_launch_question",
-          "line": 1973
+          "line": 1979
         },
         {
           "name": "_serve_protected_question",
-          "line": 2004
+          "line": 2010
         },
         {
           "name": "_modular_question",
-          "line": 2038
+          "line": 2044
         },
         {
           "name": "main",
-          "line": 2059
+          "line": 2065
         },
         {
           "name": "__init__",
@@ -10550,115 +10550,115 @@
         },
         {
           "name": "_handle_alpha",
-          "line": 1114
+          "line": 1120
         },
         {
           "name": "_handle_nonzero",
-          "line": 1194
+          "line": 1200
         },
         {
           "name": "_handle_personal_ai",
-          "line": 1210
+          "line": 1216
         },
         {
           "name": "_check_memory_patch_operator",
-          "line": 1237
+          "line": 1243
         },
         {
           "name": "_handle_memory_patch",
-          "line": 1249
+          "line": 1255
         },
         {
           "name": "_handle_mission_chat",
-          "line": 1282
+          "line": 1288
         },
         {
           "name": "_write_agent_denial",
-          "line": 1303
+          "line": 1309
         },
         {
           "name": "_handle_agent",
-          "line": 1312
+          "line": 1318
         },
         {
           "name": "_handle_meta",
-          "line": 1366
+          "line": 1372
         },
         {
           "name": "_handle_mobile_console_delivery",
-          "line": 1389
+          "line": 1395
         },
         {
           "name": "_handle_mobile_operator",
-          "line": 1429
+          "line": 1435
         },
         {
           "name": "_handle_mobile",
-          "line": 1465
+          "line": 1471
         },
         {
           "name": "_check_local_request",
-          "line": 1508
+          "line": 1514
         },
         {
           "name": "_native_denied",
-          "line": 1562
+          "line": 1568
         },
         {
           "name": "_check_native_coding_auth",
-          "line": 1572
+          "line": 1578
         },
         {
           "name": "_require_console_cookie",
-          "line": 1602
+          "line": 1608
         },
         {
           "name": "_check_console_cookie",
-          "line": 1613
+          "line": 1619
         },
         {
           "name": "_check_token",
-          "line": 1621
-        },
-        {
-          "name": "_write_cpl_error",
           "line": 1627
         },
         {
+          "name": "_write_cpl_error",
+          "line": 1633
+        },
+        {
           "name": "log_message",
-          "line": 1634
+          "line": 1640
         },
         {
           "name": "_read_json_body",
-          "line": 1638
+          "line": 1644
         },
         {
           "name": "_write_json",
-          "line": 1685
+          "line": 1691
         },
         {
           "name": "Handler",
-          "line": 1750
+          "line": 1756
         },
         {
           "name": "Server",
-          "line": 1787
+          "line": 1793
         },
         {
           "name": "write_json",
-          "line": 1639
+          "line": 1645
         },
         {
           "name": "handle",
-          "line": 1751
+          "line": 1757
         },
         {
           "name": "serve_handoff",
-          "line": 2022
+          "line": 2028
         },
         {
           "name": "invalidate",
-          "line": 1774
+          "line": 1780
         }
       ],
       "symbolic_callees": [
@@ -10753,7 +10753,6 @@
         "financial_budget_review",
         "financial_review",
         "fixed.get",
-        "flags.add",
         "flags.update",
         "frozenset",
         "gateway.handle",
@@ -11014,8 +11013,8 @@
         "worker.start",
         "write_json"
       ],
-      "call_site_count": 1162,
-      "call_sites_sha256": "624b6b8c013c683a65526160564a098b422ffc1799ee27af6021a215983a29b0"
+      "call_site_count": 1164,
+      "call_sites_sha256": "1abeef56ef81925cde3db1e34dcf60a5af318086e25212e109e105ac45539537"
     },
     "runtime/mission/patch_capsule.py": {
       "path": "runtime/mission/patch_capsule.py",

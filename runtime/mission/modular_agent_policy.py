@@ -10,6 +10,7 @@ from runtime.mission.modular_capabilities import public_read_tools
 from runtime.mission.modular_intent import (
     HTTPS, _NEGATION, _mask_quoted, linguistic, promises_action, public_urls,
 )
+from runtime.mission.spark_tool_contract import READ as SPARK_READ
 from runtime.tools import public_web
 
 
@@ -101,6 +102,7 @@ class PublicReadScope:
     document: object
     external_reads: bool
     spark_document: object = None
+    spark_only: bool = False
 
     @property
     def prompt(self):
@@ -134,8 +136,9 @@ class PublicReadScope:
     def registry(self):
         if not (self.has_tools and self.external_reads):
             return {}
-        return public_read_tools(search=self.backend, https=self.https,
-                                 spark_document=self.spark_document is not None and bool(self.owner_urls()))
+        tools = public_read_tools(search=self.backend, https=self.https,
+                                  spark_document=self.spark_document is not None and bool(self.owner_urls()))
+        return {name: tool for name, tool in tools.items() if tool.name == SPARK_READ} if self.spark_only else tools
 
     @property
     def explicit_language(self):

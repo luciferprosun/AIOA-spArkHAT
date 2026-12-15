@@ -2,6 +2,7 @@
 from dataclasses import asdict, dataclass
 import hashlib
 from html.parser import HTMLParser
+import os
 import re
 import subprocess
 import time
@@ -251,6 +252,9 @@ class PublicNavigationBroker:
         from runtime.mission.spark_p1_qualification import SparkP1Qualification
 
         if (type(qualification) is not SparkP1Qualification or self._wire is not None
+                or qualification.process_id != os.getpid() or qualification.chat.closed
+                or getattr(qualification.chat, 'spark_p1', None) is not qualification
+                or qualification.browser_broker is not self
                 or qualification.chat.connect.browser_broker is not self
                 or qualification.verified_source != self._source or not qualification.private_site_sha256):
             raise ExactCallError('P1_RECEIPT_UNVERIFIED')
@@ -261,6 +265,8 @@ class PublicNavigationBroker:
     def spark_enabled(self):
         from runtime.browser_agent.chrome_process_read import agent_preview_blocker
         return bool(self._spark and not self._spark.chat.closed
+                    and self._spark.process_id == os.getpid()
+                    and self._spark.chat.connect.browser_broker is self
                     and self._spark.verified_source == self._source and not agent_preview_blocker())
 
     @property

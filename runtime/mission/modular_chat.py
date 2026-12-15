@@ -458,11 +458,14 @@ class ModularChat:
         default_mission = (type(mission) is dict and set(mission) == {'recovery', 'roles', 'coding', 'destination'}
                            and mission['roles'] == {} and mission['coding'] is False
                            and mission['destination'] is None)
+        named_spark = requests_spark_browser(prompt)
+        native_spark = (self.read_only and self.spark_p1 is not None and intent.exact_read
+                        and not intent.issue and not intent.plan_read and '?' not in intent.exact_read)
         # Only the existing protected entry points stay in the legacy router.
         # Its public search/URL/continuation predictions cannot select the public tool inventory.
         if (native_allowed and (mission is None or default_mission) and (name is None or name == 'research')
                 and context is None
-                and not (intent.capability_question or intent.github or requests_spark_browser(prompt))
+                and not (intent.capability_question or intent.github or named_spark and not native_spark)
                 and (intent.skill in (Skill.CHAT, Skill.WEB) or intent.skill == Skill.MISSION
                      and not EXPLICIT_MISSION.match(ACTION.sub('', prompt.strip(), count=1)))
                 and not EFFECT.match(HTTPS.sub('', ACTION.sub('', prompt.strip(), count=1)).strip())):
@@ -523,10 +526,18 @@ class ModularChat:
             raise ExactCallError('MOD_HAT_SCOPE_DENIED')
         return body, intent, profile
 
+    def _spark_ready(self):
+        broker = self.connect.browser_broker
+        if self.read_only and (self.spark_p1 is None or broker is None
+                               or broker is not self.spark_p1.browser_broker or broker._spark is not self.spark_p1):
+            return False
+        return self.connect.chromium_available and broker.spark_enabled
+
     def request(self, session, path, body, *, session_token=None, allowed_hats=frozenset({'research'}),
                 owner=None, session_expires=None, connect_guard=None, document_guard=None, report=None):
         if self.read_only:
-            if path not in (READ, CATALOG, PROGRESS, CHAT, '/api/mod/stop'):
+            if (path not in (READ, CATALOG, PROGRESS, CHAT, '/api/mod/stop')
+                    and not (path == SPARK_P1 and self.spark_p1 is not None)):
                 raise ExactCallError('READ_PROFILE_DENIED')
             if path == CHAT and (type(body) is not dict or set(body) - {'public_read'} != {
                     'id', 'prompt', 'model', 'mode'} or body['mode'] != 'AUTO'):
@@ -640,7 +651,10 @@ class ModularChat:
                 external_reads = body.pop('public_read')
             previous_denies, read_tasks = self.public_context.get(session, (frozenset(), ()))
             denies = previous_denies | owner_constraints(original_prompt) if native_context else frozenset()
+            if self.read_only and self.spark_p1 is not None:
+                denies = denies | {'no_github'}
             native_auto = False
+            named_spark = False
             bound_document = None
             bound_pdf = False
             download_scope = None
@@ -733,16 +747,16 @@ class ModularChat:
                     raise ExactCallError('READ_PROFILE_DENIED')
                 if not external_reads and not native_auto:
                     raise ExactCallError('MOD_AGENT_OWNER_DENY')
-                spark_read = (self.web_agent and not managed and intent.skill == Skill.WEB
+                named_spark = requests_spark_browser(original_prompt)
+                spark_read = (self.web_agent and not managed and not self.read_only and intent.skill == Skill.WEB
                               and intent.exact_read and not intent.issue and not intent.plan_read
                               and '?' not in intent.exact_read and not bound_pdf and document_guard
-                              and requests_spark_browser(body['prompt'])
-                              and self.connect.chromium_available and self.connect.browser_broker.spark_enabled)
+                              and named_spark and self._spark_ready())
                 if spark_read:
                     document_transport = CHROMIUM_TRANSPORT
                 elif (self.web_agent and not managed and intent.skill in (Skill.WEB, Skill.PDF, Skill.CHAT)
                         and intent.issue in (None, 'ZENODO_QUERY_SELECTION_REQUIRED')
-                        and requests_spark_browser(body['prompt'])):
+                        and named_spark and not (native_auto and self._spark_ready())):
                     execution = self.connect.public_spark_status(
                         session, body['id'], public_urls(body['prompt']), session_expires, document_guard)
                     return 200, {'state': 'HELD', 'skill': Skill.WEB,
@@ -1051,14 +1065,14 @@ class ModularChat:
                             session, sub_id, {url}, protected_url, document_guard,
                             transport=CHROMIUM_TRANSPORT, require_spark=True)
 
-                    ready_spark = (not managed and read_turn is not None
-                                   and self.connect.chromium_available and self.connect.browser_broker.spark_enabled)
+                    ready_spark = not managed and read_turn is not None and self._spark_ready()
                     frame = TaskFrame.start(hashlib.sha256(session.encode()).hexdigest(), body['id'],
                                             original_prompt, denies if external_reads else denies | {'no_public_tools'})
                     native = PublicReadScope(
                         frame, read_tasks, bool(model_tools), self.connect._available(Service.BROWSER_DOCUMENT),
                         backend, session_expires, read_document, external_reads,
                         spark_document=spark_document if ready_spark else None,
+                        spark_only=named_spark,
                     )
                     system = native.instructions()
                 agent_turn = WebAgentTurn(None if pdf_requested else document_tools, commander,

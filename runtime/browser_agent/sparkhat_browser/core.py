@@ -286,11 +286,15 @@ class OwnerBrowserSession:
                 if (not browser.authenticated_navigation(app_url, response)
                         or browser.persistent_session_cookie(app_url, (cookie,)) is None):
                     cookie = None
+            # The profile serializes the final consent write with an owner STOP.
+            with browser.profile._guard():
+                if browser.profile.stop_requested() or self._browser is not browser:
+                    cookie = None
+                if cookie is not None:
+                    self._resumed_auth = app_url, cookie
+                    self._consent = write_owner_consent(self.profile_dir, login_url=app_url)
             if cookie is None:
                 self.stop()
-            else:
-                self._resumed_auth = app_url, cookie
-                self._consent = write_owner_consent(self.profile_dir, login_url=app_url)
             return cookie
         except BaseException:
             self.stop()

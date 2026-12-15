@@ -57,6 +57,28 @@ def test_core_resume_requires_prior_cookie_and_site_admission(tmp_path, monkeypa
         session.stop()
 
 
+def test_core_resume_drops_late_authenticated_readback_after_stop(tmp_path, monkeypatch):
+    profile = ProfileManager(tmp_path / "profile")
+    session = OwnerBrowserSession(profile_dir=profile.profile_dir,
+                                  allowlist=Allowlist.from_strings(["127.0.0.1:18080"]))
+    browser = Mock(is_running=True, profile=profile)
+    browser.authenticated_navigation.return_value = True
+    reads = []
+
+    def cookie(*_):
+        if reads:
+            profile.request_stop()
+        reads.append("OFFLINE_FIXTURE")
+        return "demo"
+
+    browser.persistent_session_cookie.side_effect = cookie
+    monkeypatch.setattr(session, "_new_browser", lambda: browser)
+    assert session.resume(APP, session_cookie_names=["demo"]) is None
+    assert len(reads) == 2 and profile.stop_requested()
+    assert read_owner_consent(profile.profile_dir) is None and not session.agent_ready()
+    browser.stop.assert_called_once()
+
+
 def test_loopback_policy_checks_each_absolute_target_and_redirect():
     granted = APP + "?format=text"
     scope = SessionURLs(frozenset({granted, FILE}), tuple(Allowlist.from_strings(["127.0.0.1:18080"]).entries))

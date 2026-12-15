@@ -38,8 +38,10 @@ def runtime_inventory(chat, *, managed=False, model='', model_tools=None, route=
 
     web = chat.web_agent and not managed
     broker = web and chat.connect._available(Service.BROWSER_DOCUMENT)
-    github = web and chat.connect._available(Service.GITHUB)
-    pdf = web and shutil.which('pdftotext') is not None
+    workspace = web and not (chat.read_only and chat.spark_p1 is not None)
+    github = workspace and chat.connect._available(Service.GITHUB)
+    pdf = workspace and shutil.which('pdftotext') is not None
+    spark_ready = broker and chat._spark_ready()
     renderer = pdf and find_spec('cairo') and find_spec('gi')
     coding = chat.coding and chat.coding_effects is not None
     coding_blockers = chat.coding_effects.blockers() if coding else ('CODING_EXECUTION_NOT_BOUND',)
@@ -55,8 +57,8 @@ def runtime_inventory(chat, *, managed=False, model='', model_tools=None, route=
     return (
         row('public_https', auto_ready('web_fetch', broker), 'BROWSER_DOCUMENT_BROKER_UNBOUND', ('web_fetch',),
             'PublicNavigationBroker.read', 'bounded_https', (('seconds', 10),)),
-        row('spark_brokered_dom', broker and chat.connect.browser_broker.spark_enabled,
-            SYSTEM_EGRESS_UNVERIFIED, (spark.READ,) if broker and chat.connect.browser_broker.spark_enabled else (),
+        row('spark_brokered_dom', spark_ready,
+            SYSTEM_EGRESS_UNVERIFIED, (spark.READ,) if spark_ready else (),
             'PublicNavigationBroker.render', 'spark_brokered_dom', (('seconds', 10),)),
         row('spark_browser_public', False, SYSTEM_EGRESS_UNVERIFIED, (), 'SparkhatBrowser', 'p2'),
         row('zenodo_search', auto_ready('zenodo_search', web), 'MOD_SKILL_HELD',
@@ -67,10 +69,10 @@ def runtime_inventory(chat, *, managed=False, model='', model_tools=None, route=
             'MOD_AGENT_SEARCH_QUOTA' if auto_tools is not None and model_tools else 'MOD_TOOL_MODEL_REQUIRED',
             ('web_search',), 'public_web.search_pages', backend.name if backend else 'unavailable', (('results', 3), ('query_bytes', 200)),
             degraded=web and backend is not None and model_tools is None),
-        row('public_download', web, 'MOD_SKILL_HELD', ('web_download',), 'DownloadWireBudget', 'bounded_https',
+        row('public_download', workspace, 'MOD_SKILL_HELD', ('web_download',), 'DownloadWireBudget', 'bounded_https',
             DownloadWireBudget.OWNER_SESSION_LIMITS),
         row('github_read', github, 'MOD_GITHUB_SCOPE_DENIED', OPERATIONS, 'CommanderTurn', 'allowlisted_public_get'),
-        row('session_files', web, 'MOD_DOCUMENT_SCOPE_DENIED', ('file_read',), 'AgentDocuments', 'session_workspace'),
+        row('session_files', workspace, 'MOD_DOCUMENT_SCOPE_DENIED', ('file_read',), 'AgentDocuments', 'session_workspace'),
         row('pdf_excerpt', bool(renderer), 'MOD_PDF_RENDERER_UNAVAILABLE' if pdf else 'MOD_PDF_PARSER_UNAVAILABLE',
             ('pdf_extract', 'pdf_export'), 'AgentDocuments', 'session_workspace', degraded=pdf),
         row('provider_generation', bool(route) and route != 'core', 'MOD_MODEL_ROUTE_UNSELECTED', (),

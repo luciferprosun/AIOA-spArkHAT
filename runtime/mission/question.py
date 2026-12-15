@@ -60,7 +60,7 @@ def _question_operator_token(root):
 
 
 @contextmanager
-def modular_read_question(state_root):
+def modular_read_question(state_root, *, spark_p1_site_sha256=None):
     """Own the private local READ composition for webapp or an in-process runner."""
     from providers.openrouter_catalog import EXACT_MODEL_DENIED, MODEL_ID
     from runtime.browser_agent.public_navigation import PublicNavigationBroker
@@ -119,7 +119,7 @@ def modular_read_question(state_root):
                 broker = PublicNavigationBroker()
                 question = QuestionMission(root, modular='LIVE', modular_web_agent=True,
                                            modular_browser_broker=broker, modular_read_journal=journal,
-                                           modular_read_only=True)
+                                           modular_read_only=True, spark_p1_site_sha256=spark_p1_site_sha256)
                 resources.callback(question.close)
                 unbound.pop_all()  # QuestionMission now owns Core close.
             host = question.modular.read_host
@@ -130,7 +130,7 @@ def modular_read_question(state_root):
             with gate.hold():
                 if governor.inspect(core.local_operator(Capability.READ))['kill']:
                     raise ExactCallError('READ_EPOCH_CHANGED')
-                governor.start_epoch(core.local_operator(Capability.MANAGE))
+                question._read_epoch = governor.start_epoch(core.local_operator(Capability.MANAGE))
         except (MemoryPatchError, OSError, StopGateUnavailable):
             raise ExactCallError('READ_HOST_START_HELD') from None
         yield question
@@ -182,13 +182,15 @@ class QuestionMission:
         from main import create_runtime
 
         read_host = None
-        if modular_read_only and (modular_read_journal is None or spark_p1_site_sha256 is not None):
+        self._read_epoch = None
+        if modular_read_only and modular_read_journal is None:
             raise ExactCallError('READ_PROFILE_DENIED')
         if modular_read_journal is not None:
             from runtime.mission.modular_read import ReadHost
             if (modular != 'LIVE' or not modular_web_agent or modular_native_host is not None
                     or live_coding is not None or modular_git_factory is not None or modular_host_github_app
-                    or modular_coding_workspace is not None or protected_direct is not None):
+                    or modular_coding_workspace is not None or protected_direct is not None
+                    or spark_p1_site_sha256 is not None and not modular_read_only):
                 raise ExactCallError('READ_PROFILE_DENIED')
             read_host = ReadHost(modular_read_journal)
             if read_host.ledger.scope != _QUESTION_SCOPE:
@@ -234,6 +236,13 @@ class QuestionMission:
         if spark_p1_site_sha256 is not None and (not modular_web_agent or modular_native_host is not None
                 or type(spark_p1_site_sha256) is not str or not re.fullmatch('[a-f0-9]{64}', spark_p1_site_sha256)):
             raise ExactCallError('P1_QUALIFICATION_PROFILE_REQUIRED')
+        if modular_read_only and spark_p1_site_sha256 is not None:
+            from runtime.browser_agent.public_navigation import PublicNavigationBroker
+
+            if type(modular_browser_broker) is not PublicNavigationBroker:
+                raise ExactCallError('BROWSER_DOCUMENT_BROKER_UNBOUND')
+            if modular_browser_broker._source != (read_host.source['head'], read_host.source['seal']):
+                raise ExactCallError('READ_SOURCE_CHANGED')
         if modular is not None:
             if (modular not in ('TEST', 'READY', 'FREE', 'LIVE') or protected_direct is not None
                     or any((fixture, free_openrouter, chromium_fixture, openrouter_catalog,
@@ -996,6 +1005,9 @@ class QuestionMission:
 
             if not (method == 'GET' and path in READS or method == 'POST' and path in WRITES):
                 raise ExactCallError('MOD_ROUTE_DENIED')
+            p1 = self.modular.spark_p1 if self.modular.read_only else None
+            p1_request = p1 is not None and path == SPARK_P1
+            p1_stop = method == 'POST' and path == SPARK_P1 and payload == {'action': 'stop'}
             capability = Capability.READ if method == 'GET' else Capability.PROPOSE
             if path == READ_APPROVAL:
                 if self.modular.read_host is None:
@@ -1005,7 +1017,7 @@ class QuestionMission:
             if method == 'POST' and path == CONNECTIONS:
                 capability = (Capability.READ if type(payload) is dict and payload.get('action') == 'read'
                               else Capability.OWNER_APPROVAL)
-            if method == 'POST' and path == SPARK_P1 and payload != {'action': 'stop'}:
+            if method == 'POST' and path == SPARK_P1 and not p1_stop:
                 capability = Capability.OWNER_APPROVAL
             if method == 'POST' and path == CODING and type(payload) is dict:
                 capability = {'approve': Capability.OWNER_APPROVAL, 'readback': Capability.READ,
@@ -1028,14 +1040,15 @@ class QuestionMission:
                     raise AdmissionError()
                 principal = self.core.local_operator(capability)
                 self.core.require(principal, capability, scope=self.scope)
-            if self.modular.read_only and path == CHAT:
-                host = self.modular.read_host
-                if host is None:
+            read_host = self.modular.read_host
+            if self.modular.read_only and (path == CHAT or p1_request and not p1_stop):
+                if read_host is None:
                     raise ExactCallError('READ_HOST_REQUIRED')
-                model = payload.get('model') if type(payload) is dict else None
-                if type(model) is not str or model not in principal.model_binding_ids:
-                    raise ExactCallError('READ_MODEL_DENIED')
-                host.current()
+                if path == CHAT:
+                    model = payload.get('model') if type(payload) is dict else None
+                    if type(model) is not str or model not in principal.model_binding_ids:
+                        raise ExactCallError('READ_MODEL_DENIED')
+                read_host.current()
 
             reader = None
 
@@ -1045,6 +1058,15 @@ class QuestionMission:
                 if reader is None:
                     reader = self.core.local_operator(Capability.READ)
                 self.core.require(reader, Capability.READ, scope=self.scope)
+                if p1 is not None:
+                    check_p1_broker()
+
+            def check_p1_broker():
+                broker = p1.browser_broker
+                if broker is None or self.modular.connect.browser_broker is not broker:
+                    raise ExactCallError('BROWSER_DOCUMENT_BROKER_UNBOUND')
+                if broker._source != (read_host.source['head'], read_host.source['seal']):
+                    raise ExactCallError('READ_SOURCE_CHANGED')
 
             def check_connection():
                 if self._closed or self.runtime.safeguards.kill_switch:
@@ -1052,6 +1074,18 @@ class QuestionMission:
                 if self._sessions.get(token) is not session or session.expires <= time.monotonic():
                     raise ExactCallError('QUESTION_SESSION_REQUIRED')
                 self.core.require(principal, capability, scope=self.scope)
+                if p1_request:
+                    from runtime.memory_patch.errors import MemoryPatchError
+
+                    if self._read_epoch is None or self.modular.read_host is not read_host:
+                        raise ExactCallError('READ_HOST_REQUIRED')
+                    check_p1_broker()
+                    try:
+                        state = read_host.journal.governor.inspect(self.core.local_operator(Capability.READ))
+                    except (MemoryPatchError, OSError):
+                        raise ExactCallError('READ_EPOCH_CHANGED') from None
+                    if state['kill'] or state['epoch'] != self._read_epoch:
+                        raise ExactCallError('READ_EPOCH_CHANGED')
 
             if method == 'POST' and path == CODING and type(payload) is dict and payload.get('action') in (
                     'review_spark_report', 'approve_spark_report'):

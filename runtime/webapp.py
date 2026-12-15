@@ -1062,7 +1062,13 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                 self._write_json(200, question.session_view(browser_token) if browser_token else question.create_session())
                 return
             if getattr(question, 'modular', None) is not None:
-                from runtime.mission.modular_chat import READS, WRITES
+                from runtime.mission.modular_chat import READS, SPARK_P1, WRITES
+
+                if path == SPARK_P1 and question.modular.read_only and (
+                        self.server.server_address != ('127.0.0.1', 40920)
+                        or self.headers.get_all('Host') != [host]):
+                    self._write_json(403, {'error': 'P1_QUALIFICATION_PROFILE_REQUIRED'})
+                    return
 
                 reads = self.command == 'GET' and path in READS
                 writes = self.command == 'POST' and path in WRITES
@@ -2041,7 +2047,7 @@ def _modular_question(args):
 
     root = Path(args.state_dir)
     if args.modular_read_host:
-        with modular_read_question(root) as question:
+        with modular_read_question(root, spark_p1_site_sha256=args.spark_p1_site_sha256) as question:
             yield question
         return
     question = QuestionMission(root, modular=args.modular_question,
@@ -2073,13 +2079,15 @@ def main() -> None:
     if args.spark_p1_site_sha256 is not None and (not args.modular_web_agent or args.port != 40920):
         raise SystemExit('P1_QUALIFICATION_PROFILE_REQUIRED')
     if args.modular_question:
+        supplied = {arg.split('=', 1)[0] for arg in argv if arg.startswith('--')}
         flags = {'--modular-question', '--modular-web-agent', '--host', '--port', '--state-dir'}
         if args.modular_read_host:
-            flags.add('--modular-read-host')
+            flags.update({'--modular-read-host', '--spark-p1-site-sha256'})
+            if args.spark_p1_site_sha256 is not None and not {'--host', '--port'} <= supplied:
+                raise SystemExit('P1_QUALIFICATION_PROFILE_REQUIRED')
         else:
             flags.update({'--coding-workspace', '--modular-host-github-app', '--spark-p1-site-sha256'})
-        if (args.host != '127.0.0.1' or not args.state_dir
-                or any(arg.split('=', 1)[0] not in flags for arg in argv if arg.startswith('--'))):
+        if args.host != '127.0.0.1' or not args.state_dir or not supplied <= flags:
             raise SystemExit('MOD_PRIVATE_LOOPBACK_REQUIRED')
         os.umask(0o077)
         try:

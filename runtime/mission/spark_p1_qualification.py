@@ -1,6 +1,7 @@
 """Owner controls for the isolated, one-shot Spark Browser qualification."""
 
 import json
+import os
 import re
 import tempfile
 import threading
@@ -12,6 +13,7 @@ from providers.exact import ExactCallError
 from runtime.browser_agent.sparkhat_browser.allowlist import BlockedUrl
 from runtime.browser_agent.sparkhat_browser.p1_bridge import PLAN_CONSENT_SECONDS, P1QualificationBridge
 from runtime.browser_agent.sparkhat_browser.p1_launch import ATTEMPT_PLAN, TARGET
+from runtime.core_admission import AdmissionError
 
 PATH = '/api/mod/spark-p1'
 SHA256 = re.compile(r'[a-f0-9]{64}\Z')
@@ -27,15 +29,19 @@ class Review:
     timer: threading.Timer | None = None
     composition: dict | None = None
     running: bool = False
+    cancelled: bool = False
     finished: threading.Event = field(default_factory=threading.Event)
 
     def cancel(self):
+        self.cancelled = True
         return self.bridge.stop()
 
 
 class SparkP1Qualification:
     def __init__(self, chat, private_site_sha256):
         self.chat = chat
+        self.browser_broker = chat.connect.browser_broker
+        self.process_id = os.getpid()
         self.private_site_sha256 = private_site_sha256
         self.active = None
         self.receipt = None
@@ -115,6 +121,8 @@ class SparkP1Qualification:
         from runtime.mission.modular_commander import _browser_slot
 
         with self.chat.lock:
+            if self.process_id != os.getpid():
+                raise ExactCallError('P1_QUALIFICATION_UNAVAILABLE')
             if body != {'action': 'stop'}:
                 guard()
             if self.chat.closed:
@@ -185,6 +193,13 @@ class SparkP1Qualification:
         finally:
             with self.chat.lock:
                 try:
+                    if receipt.get('state') == 'LIVE_PASS':
+                        try:
+                            if review.cancelled:
+                                raise ExactCallError('CANCELLED')
+                            guard()
+                        except (AdmissionError, ExactCallError) as error:
+                            receipt.update(state='HELD', reason=getattr(error, 'code', 'CORE_ADMISSION_DENIED'))
                     self._dispose(review)
                     receipt = {**approved, **receipt}
                     self.chat.connect._settle_lab_claim(path, receipt)
@@ -192,10 +207,10 @@ class SparkP1Qualification:
                     if (receipt.get('state') == 'LIVE_PASS' and self.private_site_sha256
                             and type(review.bridge) is P1QualificationBridge
                             and review.plan.get('private_site_sha256') == self.private_site_sha256
-                            and self.chat.connect.browser_broker is not None and not self.chat.closed):
+                            and self.browser_broker is not None and not self.chat.closed):
                         self.verified_source = tuple(review.plan['source'])
                         try:
-                            self.chat.connect.browser_broker.activate_spark(self)
+                            self.browser_broker.activate_spark(self)
                         except ExactCallError:
                             self.verified_source = None
                 finally:
