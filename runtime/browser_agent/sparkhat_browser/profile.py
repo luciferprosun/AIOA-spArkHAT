@@ -39,7 +39,7 @@ from .session_urls import display_url
 
 __all__ = ["ProfileLocked", "ProfileManager", "ProfileStopped", "STATES"]
 
-STATES = ("idle", "owner_login", "agent_active", "logged_out", "stopped")
+STATES = ("idle", "owner_login", "resume_required", "agent_active", "logged_out", "stopped", "cleanup_unknown")
 
 
 class ProfileLocked(RuntimeError):

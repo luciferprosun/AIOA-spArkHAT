@@ -181,7 +181,8 @@ class _DownloadHTTPResponse(_SettlementHTTPResponse):
 
 
 def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, origin=None,
-         offline_wire=None, origin_pins=None, file_response=None, allowed_urls=None, exact_query=False):
+         offline_wire=None, origin_pins=None, file_response=None, allowed_urls=None, exact_query=False,
+         request_admission=None):
     def check():
         cancel.check(deadline)
 
@@ -193,6 +194,8 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
         check()
         if allowed_urls is not None and not allowed_urls(url):
             raise ExactCallError('WEB_REDIRECT_DENIED')
+        if request_admission is not None:
+            request_admission('GET', url)
         parsed = (origin_page_url(url, origin, exact_query=url == query_url)
                   if pinned is not None else page_url(url, search=search))
         if protected(unquote(url)):
@@ -247,12 +250,14 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
                         raise ExactCallError('WEB_URL_DENIED')
                     headers['X-Subscription-Token'] = _brave_key()
                 check()
+                if request_admission is not None:
+                    request_admission('GET', url)
                 connection.request('GET', target, headers=headers)
                 with connection.getresponse() as response:
                     check()
                     if response.status in (301, 302, 303, 307, 308):
                         locations = response.headers.get_all('Location', [])
-                        if search or len(locations) != 1 or not locations[0]:
+                        if search or request_admission is not None or len(locations) != 1 or not locations[0]:
                             raise ExactCallError('WEB_REDIRECT_DENIED')
                         url = (_origin_redirect(locations[0], origin) if pinned is not None
                                else urljoin(url, locations[0]))
@@ -308,7 +313,7 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
 
 
 def download_public(url, name, operation_id, sink, budget, cancel, deadline, *,
-                    allowed_urls, protected, offline_wire=None, expected_zenodo_size=None):
+                    allowed_urls, protected, offline_wire=None, expected_zenodo_size=None, exact=False):
     """Retain one operation-scoped public file using the document HTTPS broker."""
     if (type(operation_id) is not str or not re.fullmatch('[a-f0-9]{32}', operation_id)
             or url not in allowed_urls):
@@ -335,6 +340,11 @@ def download_public(url, name, operation_id, sink, budget, cancel, deadline, *,
             return False
         visited.append(value)
         return True
+
+    def admit_exact(method, target):
+        check()
+        if method != 'GET' or target != url:
+            raise ExactCallError('DOWNLOAD_SCOPE')
 
     def capture(final_url, response, transport):
         types = response.headers.get_all('Content-Type', [])
@@ -383,7 +393,8 @@ def download_public(url, name, operation_id, sink, budget, cancel, deadline, *,
         sink.preflight(name)
         with budget.reserve(check) as capture_reserved:
             return _get(url, cancel, deadline, origin=f'https://{parsed.hostname}', protected=protected,
-                        allowed_urls=allow_url, file_response=capture, offline_wire=offline_wire)
+                        allowed_urls=allow_url, file_response=capture, offline_wire=offline_wire,
+                        **({'request_admission': admit_exact} if exact else {}))
     except DownloadRejected as error:
         raise ExactCallError(str(error)) from None
 
@@ -468,7 +479,8 @@ class DocumentLinkStep:
         self.body_sha256 = hashlib.sha256(body).hexdigest()
 
 
-def fetch_origin_document(url, origin, cancel, deadline, *, protected, offline_wire=None, exact_query=False):
+def fetch_origin_document(url, origin, cancel, deadline, *, protected, offline_wire=None, exact_query=False,
+                          request_admission=None):
     """Read one bounded, anonymous document. This port cannot fetch subresources."""
     origin_page_url(url, origin, exact_query=exact_query)
     step = _DOCUMENT_STEP.get()
@@ -479,7 +491,8 @@ def fetch_origin_document(url, origin, cancel, deadline, *, protected, offline_w
     final_url, content_type, body, _ = _get(url, cancel, deadline, protected=protected,
                                            origin=origin, offline_wire=offline_wire,
                                            origin_pins=step.pins if step is not None else None,
-                                           **({'exact_query': True} if exact_query else {}))
+                                           **({'exact_query': True} if exact_query else {}),
+                                           **({'request_admission': request_admission} if request_admission else {}))
     if step is not None:
         step.observe(final_url, content_type, body, protected)
     return final_url, content_type, body

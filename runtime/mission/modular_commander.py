@@ -22,7 +22,7 @@ from runtime.mcp_bridge.contracts import TaskResult, TaskState
 from runtime.mcp_bridge.policy import evaluate_task
 from runtime.mcp_bridge.read_ops import bounded_public_license
 from runtime.mcp_bridge.task_bus import encode_result, encode_task, parse_result, parse_task
-from runtime.mission import modular_github
+from runtime.mission import modular_github, spark_tool_contract as spark
 from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.secret_redaction import contains_sensitive_material
 
@@ -332,6 +332,9 @@ def _command(action, observation, references, request, protected):
     target = references.get(action['reference'])
     _require_lab(target is not None, 'LAB_STALE_REFERENCE')
     _require_lab(lab.LAB_CONTROLS[observation['url']][target][0] == operation, 'LAB_TARGET_DENIED')
+    call = spark.SparkToolCall(spark.TYPE if operation == 'type' else spark.CLICK,
+                               tuple((key, action[key]) for key in sorted(fields - {'operation'})))
+    _require_lab(call.valid(), 'LAB_TEXT_DENIED' if operation == 'type' else 'LAB_COMMAND_DENIED')
     command = {'operation': operation, 'target': target}
     if operation == 'type':
         value = action['text']
@@ -363,7 +366,6 @@ def run_lab_interaction(request, choose, *, cancel, deadline, protected, fence, 
     def converse(exchange):
         nonlocal close_ack
         url, sample, result = lab.START, '', ''
-        references = {}
         command = {'operation': 'inspect'}
         for sequence in range(lab.LAB_LIMIT + 2):
             cancel.check(deadline)
@@ -385,7 +387,6 @@ def run_lab_interaction(request, choose, *, cancel, deadline, protected, fence, 
             target = command.get('target')
             if target in lab.LAB_DESTINATIONS:
                 url, sample, result = lab.LAB_DESTINATIONS[target], '', ''
-                references = {}
             elif op == 'type':
                 sample = command['text']
             elif target == 'review':
@@ -397,10 +398,10 @@ def run_lab_interaction(request, choose, *, cancel, deadline, protected, fence, 
             _require_lab(type(targets) is list and len(targets) <= len(allowed)
                     and all(type(item) is str and item in allowed for item in targets)
                     and len(set(targets)) == len(targets), 'LAB_ACK_UNKNOWN')
-            prior = {item: ref for ref, item in references.items()}
-            references = {prior[item] if item in prior else secrets.token_hex(16): item for item in targets}
+            references = {secrets.token_hex(16): item for item in targets}
             observation = {
                 'binding_sha256': binding, 'sequence': sequence, 'url': url, 'mode': mode,
+                'tab': browser_session[:32], 'origin': request.origin,
                 'command_sha256': expected['command_sha256'], 'ack_sha256': canonical_sha256(ack),
                 'previous_observation_sha256': observations[-1]['observation_sha256'] if observations else None,
                 'elements': [{'reference': ref, 'operation': allowed[item][0], 'label': allowed[item][1]}
@@ -470,6 +471,8 @@ def verify_lab_interaction(request, result, *, simulated):
     for sequence, observation in enumerate(observations):
         digest = observation.get('observation_sha256')
         _require_lab(observation.get('binding_sha256') == binding and observation.get('sequence') == sequence
+                     and observation.get('tab') == identity['browser_session'][:32]
+                     and observation.get('origin') == request.origin and observation.get('url') in lab.LAB_CONTROLS
                      and observation.get('previous_observation_sha256') == previous
                      and digest == canonical_sha256(observation, exclude_fields=('observation_sha256',)),
                      'LAB_RECEIPT_DENIED')

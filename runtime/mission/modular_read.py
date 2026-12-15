@@ -28,6 +28,7 @@ from runtime.mission.intent import CoreIntentJournal
 from runtime.mission.liability import Reconciliation
 from runtime.mission.modular_chat import READ_APPROVAL as PATH
 from runtime.mission.warrant import WarrantError, approval_digest
+from runtime.mission.spark_tool_contract import READ as SPARK_READ
 from runtime.red_hat.native_stop_gate import NativeStopCasGate
 from runtime.tools import public_web
 
@@ -270,10 +271,14 @@ class ReadTurn:
         check(frame.session_id == hashlib.sha256(self.session.encode()).hexdigest()
               and frame.turn_id == self.turn and (frame.original_input or frame.goal) == self.goal)
         commander = tool == 'mcp_public_license'
-        check(commander or tool in ('web_search', 'web_fetch', 'zenodo_search'), 'READ_TARGET_HELD')
+        check(commander or tool in ('web_search', 'web_fetch', 'zenodo_search', SPARK_READ), 'READ_TARGET_HELD')
         if commander:
             check(args == {})
             target, provider = 'LICENSE', 'mcp-public-file'
+        elif tool == SPARK_READ:
+            check(not self.managed and set(args) == {'url'}, 'READ_TARGET_HELD')
+            target, provider = args['url'], 'spark-brokered-dom'
+            public_web.page_url(target)
         elif tool == 'web_fetch':
             target = args['url']
             provider = public_web.ZENODO.host if public_web.zenodo_record_id(target) else 'public-navigation'

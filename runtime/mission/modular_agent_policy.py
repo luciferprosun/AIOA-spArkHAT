@@ -100,6 +100,7 @@ class PublicReadScope:
     session_expires: float
     document: object
     external_reads: bool
+    spark_document: object = None
 
     @property
     def prompt(self):
@@ -131,7 +132,10 @@ class PublicReadScope:
         return True
 
     def registry(self):
-        return public_read_tools(search=self.backend, https=self.https) if self.has_tools and self.external_reads else {}
+        if not (self.has_tools and self.external_reads):
+            return {}
+        return public_read_tools(search=self.backend, https=self.https,
+                                 spark_document=self.spark_document is not None and bool(self.owner_urls()))
 
     @property
     def explicit_language(self):

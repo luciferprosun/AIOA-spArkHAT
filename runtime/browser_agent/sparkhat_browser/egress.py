@@ -164,6 +164,12 @@ class PublicHttpsScope:
             raise BlockedUrl("PUBLIC_BROWSER_URL_DENIED")
         return url
 
+    def admit_request(self, method, url, *, allowed):
+        """Check the application request separately from its TLS tunnel."""
+        if method != "GET":
+            raise BlockedUrl("PUBLIC_BROWSER_METHOD_DENIED")
+        return self.check_url(url, allowed=allowed)
+
     def admit_connect(self, method, authority, *, allowed):
         # CONNECT has no HTTPS path. Chromium must apply check_url to
         # navigation, any redirect and subrequests independently.

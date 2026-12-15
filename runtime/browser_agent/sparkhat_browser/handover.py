@@ -24,7 +24,7 @@ and the caller must NOT proceed as if logged in.
 AIOA consent note: those three signals are observations of browser
 state, NOT owner consent. A cookie, a URL or a DONE file never
 authorises agent work on its own. Consent is the owner's explicit
-act of starting (or resuming) the session, recorded by
+act of resuming the session, recorded by
 ``core.OwnerBrowserSession`` as ``owner_consent.json`` in the
 profile directory; agent actions require that record *and* the
 ``agent_active`` state *and* no STOP. See core.py.
@@ -35,9 +35,12 @@ import re
 import sys
 import time
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from .browser import SparkhatBrowser
 from .session_urls import display_url
+
+if TYPE_CHECKING:
+    from .browser import SparkhatBrowser
 
 __all__ = ["LoginResult", "start_owner_login", "wait_for_owner_login"]
 
@@ -96,17 +99,17 @@ def wait_for_owner_login(
         shown = display_url(url)
         for pat in patterns:
             if pat.search(url):
-                browser.profile.write_status("agent_active", url=shown)
+                browser.profile.write_status("resume_required", url=shown)
                 return LoginResult(True, "success_url", shown, elapsed)
         cookie = browser.has_session_cookie(names) if names else None
         if cookie:
-            browser.profile.write_status("agent_active", url=shown)
+            browser.profile.write_status("resume_required", url=shown)
             return LoginResult(True, "session_cookie", shown, elapsed, cookie_name=cookie)
         if allow_done_file and browser.profile.done_signalled():
-            browser.profile.write_status("agent_active", url=shown)
+            browser.profile.write_status("resume_required", url=shown)
             return LoginResult(True, "done_file", shown, elapsed)
         if allow_enter and _enter_pressed():
-            browser.profile.write_status("agent_active", url=shown)
+            browser.profile.write_status("resume_required", url=shown)
             return LoginResult(True, "done_file", shown, elapsed)
         time.sleep(poll_s)
 

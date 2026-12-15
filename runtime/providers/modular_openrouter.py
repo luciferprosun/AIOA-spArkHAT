@@ -11,6 +11,7 @@ from decimal import Decimal, localcontext
 from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.mission.modular_capabilities import DISCOVER
 from runtime.mission.modular_hsce import BIND, READ_TOOLS
+from runtime.mission.spark_tool_contract import transport_name
 from runtime.mission.warrant import WarrantError
 from runtime.secret_redaction import contains_sensitive_material
 
@@ -23,6 +24,7 @@ from .paid_openrouter import _format_usd, _object
 from .tool_calling import ToolCall
 
 _MAX_PUBLIC_READ_BATCH = 8
+_PUBLIC_READ_WIRE_NAMES = frozenset(transport_name(name) or name for name in READ_TOOLS) | {BIND, DISCOVER}
 
 
 def _tool_call(row):
@@ -256,7 +258,7 @@ class ModularOpenRouter:
         request = ModelEntrypoint.round(request, tools, choice, phase)
         if native_public_read and (budget is None or serial_tools or route_sha256 is not None
                                    or request.invocation.role is not InvocationRole.PRIMARY_AGENT
-                                   or set(request.invocation.grant.names) - (READ_TOOLS | {BIND, DISCOVER})):
+                                   or set(request.invocation.grant.names) - _PUBLIC_READ_WIRE_NAMES):
             raise ExactCallError('MODEL_TOOL_GRANT_MISMATCH')
         key = read_openrouter_api_key()
         payload = self._body(request, model)

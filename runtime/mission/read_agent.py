@@ -25,7 +25,10 @@ from runtime.mission.adapter_execution_declarations import (
     CHROMIUM_READ_ADAPTER, CHROMIUM_READ_OPERATION, PYTHON_MISSION_ADAPTER,
     WORKSPACE_READ_ADAPTER, WORKSPACE_READ_TOOLS,
 )
-from runtime.mission.mission_capabilities import _implementation_sha256, mission_tool_contracts
+from runtime.mission import spark_tool_contract as spark
+from runtime.mission.mission_capabilities import (
+    _implementation_sha256, mission_tool_contracts, require_current_adapter_binding,
+)
 from runtime.mission.warrant import WarrantError
 from runtime.secret_redaction import contains_sensitive_material
 from tools.admission import PublicFileReads, ReadDenied
@@ -67,6 +70,7 @@ _SOURCE_FILES = (
     'runtime/critical_loop/service.py', 'runtime/critical_loop/fixture.py', 'runtime/critical_loop/policy.py',
     'runtime/critical_loop/evidence.py', 'runtime/critical_loop/live_budget.py',
     'runtime/mission/mission_capabilities.py', 'runtime/mission/adapter_execution_declarations.py',
+    'runtime/mission/spark_tool_contract.py',
     'runtime/providers/config.py', 'runtime/providers/exact.py', 'runtime/providers/openai_compatible.py',
 )
 
@@ -730,10 +734,24 @@ class CoreReadAgent:
             run.browser_cancel = lifecycle
         browser_error = None
         try:
-            result = read_mission_fixture(invocation, cancel=lifecycle, deadline=run.deadline)
-            _require(lifecycle.cleanup == 'VERIFIED', 'CHROME_CLEANUP_UNKNOWN')
-            self._observe(run, CHROMIUM_READ_OPERATION, invocation, result, outcome='READBACK_VERIFIED',
-                          browser_process=lifecycle.proof)
+            call = spark.SparkToolCall(spark.READ, (('url', plan['fixture_url']),))
+
+            def admit(proposed):
+                with self._lock:
+                    self._require_running(run)
+                    require_current_adapter_binding(CHROMIUM_READ_ADAPTER, plan['adapter'], scope='TEST')
+                    return run.browser_cancel is lifecycle and dict(proposed.arguments) == {'url': plan['fixture_url']}
+
+            def execute(_):
+                result = read_mission_fixture(invocation, cancel=lifecycle, deadline=run.deadline)
+                _require(lifecycle.cleanup == 'VERIFIED', 'CHROME_CLEANUP_UNKNOWN')
+                return spark.SparkObservation(result, 'LOCAL_CHROMIUM_TEST', canonical_sha256(lifecycle.proof))
+
+            outcome = spark.dispatch_spark_tool(call, pep=admit, executor=execute)
+            _require(outcome['state'] == 'OBSERVED', outcome['reason'])
+            self._observe(run, CHROMIUM_READ_OPERATION, invocation, outcome['observation'],
+                          outcome='READBACK_VERIFIED', browser_process=lifecycle.proof,
+                          spark_receipt=outcome['receipt'])
         except BrowserReadError as error:
             browser_error = error.code
             raise ExactCallError(error.code) from None
@@ -805,7 +823,7 @@ class CoreReadAgent:
         outcome = 'NO_MATCH' if action == 'search_files' and not result['matches'] else 'READBACK_VERIFIED'
         self._observe(run, action, key, result, outcome=outcome)
 
-    def _observe(self, run, action, identity, result, *, outcome, browser_process=None):
+    def _observe(self, run, action, identity, result, *, outcome, browser_process=None, spark_receipt=None):
         with self._lock:
             self._require_running(run)
             if run.coding is None:
@@ -830,6 +848,7 @@ class CoreReadAgent:
             }
             if browser:
                 _require(time.monotonic() < run.deadline, 'MISSION_DEADLINE')
+                browser['spark_receipt'] = spark_receipt
             self._record(run, 'OBSERVED', action=action, receipts=[*receipts, receipt], **browser)
 
     def _execute(self, run):
@@ -926,7 +945,19 @@ class CoreReadAgent:
     def stop(self, session, principal, run_id, *, guest=False):
         with self._lock:
             run = self._get(session, principal, run_id, Capability.READ, guest=guest)
-            self._stop(run)
+            if self._chromium_fixture and run.view['status'] not in _TERMINAL:
+                def stop_browser():
+                    self._stop(run)
+                    if run.view.get('stop_pending'):
+                        return 'PENDING'
+                    if run.view['status'] != 'STOPPED':
+                        return 'UNKNOWN'
+                    return run.view.get('browser_cleanup', 'NOT_LAUNCHED')
+
+                outcome = spark.dispatch_spark_tool(spark.SparkToolCall(spark.STOP), pep=lambda _: True, stop=stop_browser)
+                self._record(run, run.view['status'], spark_stop_receipt=outcome['receipt'])
+            else:
+                self._stop(run)
             return self._project(run)
 
     def close(self):

@@ -238,10 +238,9 @@ class OwnerBrowserSession:
     ):
         """Explicit owner act: launch headed, hand the window to the
         owner for manual login + MFA, wait for the login to be
-        detected. Returns the handover ``LoginResult``. The consent
-        record is written before the handover; if the login is not
-        detected, the session stops and the record is removed, so
-        a failed handover never authorises later agent work."""
+        detected. The headed session closes at the end of handover.
+        Agent actions require a subsequent explicit resume and its
+        protected endpoint and persistent session checks."""
         self.allowlist.check(login_url)
         browser = self._new_browser(owner_handover=True)
         from .handover import start_owner_login, wait_for_owner_login
@@ -250,7 +249,7 @@ class OwnerBrowserSession:
         self._browser = browser
         self._handover_pending = True
         try:
-            self._consent = write_owner_consent(self.profile_dir, login_url=login_url)
+            self._revoke_consent()
             start_owner_login(browser, login_url)
             result = wait_for_owner_login(
                 browser,
@@ -258,16 +257,14 @@ class OwnerBrowserSession:
                 session_cookie_names=session_cookie_names or [],
                 timeout_s=timeout_s,
             )
-            if not result.ok or browser.profile.stop_requested():
-                self.stop()
-                if result.ok:
-                    result.ok, result.method = False, "stopped"
+            if result.ok and browser.profile.stop_requested():
+                result.ok, result.method = False, "stopped"
             return result
-        except BaseException:
-            self.stop()
-            raise
         finally:
-            self._handover_pending = False
+            try:
+                self.stop()
+            finally:
+                self._handover_pending = False
 
     def resume(self, app_url: str, *, session_cookie_names: list[str] | None = None):
         """Explicit owner act: relaunch headless with the saved

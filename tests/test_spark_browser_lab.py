@@ -108,7 +108,9 @@ def test_discovery_typing_click_and_local_navigation(hub):
     record = dispatch(lambda o: next(choices)(o), fixture)
     receipt, observations = record['receipt'], record['observations']
     start, typed, clicked, details, returned = observations
-    assert start['elements'] == typed['elements'] == clicked['elements']
+    assert len({item['elements'][0]['reference'] for item in (start, typed, clicked)}) == 3
+    assert len({item['tab'] for item in observations}) == 1
+    assert all(item['origin'] == worker.LAB_ORIGIN for item in observations)
     assert [item['label'] for item in start['elements']] == ['Sample label', 'Preview sample', 'Sensor details']
     assert clicked['result'] == 'Sample preview: ' + SAMPLE
     assert details['url'] == worker.DETAILS and returned['url'] == worker.START
@@ -168,7 +170,7 @@ def test_passive_document_route_cannot_select_interaction(hub):
         question.request(token, 'POST', PATH, body)
 
 
-@pytest.mark.parametrize('fault', ['stale_observation', 'stale_reference', 'foreign_reference', 'action_limit'])
+@pytest.mark.parametrize('fault', ['stale_observation', 'stale_reference', 'stale_after_mutation', 'foreign_reference', 'action_limit'])
 def test_freshness_session_scope_and_action_count(hub, fault):
     question, _, dispatch, _ = hub
     fixture = LabFixture()
@@ -180,7 +182,7 @@ def test_freshness_session_scope_and_action_count(hub, fault):
             return action(o, 'Sensor details' if fault == 'stale_reference' else 'Preview sample')
         if fault == 'stale_observation':
             return action(first[0], 'Preview sample')
-        if fault == 'stale_reference':
+        if fault in ('stale_reference', 'stale_after_mutation'):
             return {**action(first[0], 'Preview sample'), 'observation_sha256': o['observation_sha256']}
         if fault == 'foreign_reference':
             return None

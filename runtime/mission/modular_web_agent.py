@@ -14,6 +14,7 @@ from runtime.browser_agent.public_navigation import ChromiumReadback
 from runtime.core_admission import AdmissionError
 from runtime.critical_loop.review import PublicAutoReview
 from runtime.mission.model_entrypoint import ModelEntrypoint, ToolGrant
+from runtime.mission import spark_tool_contract as spark
 from runtime.mission.modular_agent_policy import (
     MAX_MODEL_ROUNDS, MAX_TOOL_ATTEMPTS, TURN_SECONDS, answer_language, source_dois,
 )
@@ -443,14 +444,31 @@ class WebAgentTurn:
     def _retain_download(self, target, cancel, deadline, protected):
         url, filename, size = target
         _, _, operation, ports = self.download
-        sink, budget = ports()
-        receipt = public_web.download_public(
-            url, filename, operation, sink, budget, cancel, deadline,
-            allowed_urls={url}, protected=protected,
-            **({'expected_zenodo_size': size} if self.zenodo_download else {}))
-        self.download_receipt = receipt
+        call = spark.SparkToolCall(spark.DOWNLOAD, (('url', url), ('name', filename)))
+
+        def admit(proposed):
+            cancel.check(deadline)
+            return dict(proposed.arguments) == {'url': url, 'name': self.download[1]}
+
+        def transfer(_):
+            nonlocal sink
+            sink, budget = ports()
+            receipt = public_web.download_public(
+                url, filename, operation, sink, budget, cancel, deadline, exact=True,
+                allowed_urls={url}, protected=protected,
+                **({'expected_zenodo_size': size} if self.zenodo_download else {}))
+            self.download_receipt = receipt
+            cancel.check(deadline)
+            artifact = {'operation_id': receipt.operation_id, 'name': receipt.name, 'bytes': receipt.size,
+                        'mime': receipt.mime, 'sha256': receipt.sha256}
+            return spark.SparkObservation(artifact, 'BROKERED_HTTPS_DOWNLOAD', canonical_sha256(asdict(receipt)))
+
+        sink = None
+        outcome = spark.dispatch_spark_tool(call, pep=admit, executor=transfer)
+        require(outcome['state'] == 'OBSERVED', outcome['reason'])
+        receipt = self.download_receipt
         self.sources.append(receipt.source_url)
-        return receipt, sink
+        return receipt, sink, outcome['receipt']
 
     def run_public_download(self, cancel, protected_values, progress):
         scope, filename, operation_id, _ = self.download
@@ -470,7 +488,7 @@ class WebAgentTurn:
             target = self._download_target(cancel, deadline, protected)
             cancel.check(deadline)
             self.execution.update(invoked=True, status='STARTED')
-            receipt, _ = self._retain_download(target, cancel, deadline, protected)
+            receipt, _, spark_receipt = self._retain_download(target, cancel, deadline, protected)
             cancel.check(deadline)
         except ExactCallError as error:
             if self.download_receipt is not None:
@@ -482,7 +500,7 @@ class WebAgentTurn:
             return 'The selected public file is unavailable.', None, 'BROKER_DOWNLOAD_UNAVAILABLE'
         state = 'BROKER_DOWNLOAD_VERIFIED'
         self.execution.update(status=state, evidence_origin=receipt.origin,
-                              result_sha256=receipt.sha256, readback=asdict(receipt))
+                              result_sha256=receipt.sha256, readback=asdict(receipt), spark_receipt=spark_receipt)
         progress('TOOL_RESULT', DOWNLOAD_TOOL, receipt.origin)
         return 'The verified public file is available in this session.', None, state
 
@@ -679,8 +697,8 @@ class WebAgentTurn:
                 if self.download:
                     if name != DOWNLOAD_TOOL or fields != {'url': download_url, 'filename': filename}:
                         raise ExactCallError('DOWNLOAD_SCOPE')
-                    receipt, sink = self._retain_download(download_target, cancel, deadline, protected)
-                    result = {'receipt': asdict(receipt)}
+                    receipt, sink, spark_receipt = self._retain_download(download_target, cancel, deadline, protected)
+                    result = {'receipt': asdict(receipt), 'spark_receipt': spark_receipt}
                     progress('TOOL_RESULT', name, receipt.origin)
                     if self.zenodo_download and self.zenodo_download[2]:
                         from runtime.browser_agent.sparkhat_browser.download_sink import DownloadRejected
@@ -995,7 +1013,7 @@ class WebAgentTurn:
             binding = fields if call.name == BIND else fields.pop('task', None)
             if binding is not None:
                 self._bind_native(binding, persist, allowed=self.native.permits_effect,
-                                  tool=call.name, number=fields.get('outcome'))
+                                  tool=spark.core_name(call.name) or call.name, number=fields.get('outcome'))
             require(self.task.status == 'BOUND', 'HSCE_TASK_BINDING_REQUIRED')
             if call.name == BIND:
                 return binding_observation(self.task), None
@@ -1029,6 +1047,8 @@ class WebAgentTurn:
         if type(binding) is dict and binding.get('authority') == 'PUBLIC_READ':
             require(allowed, 'HSCE_PUBLIC_AUTHORITY_REQUIRED')
         proposal = TaskProposal.decode(binding, frame=self.task, tool=tool, number=number)
+        require(spark.transport_name(spark.READ) in self.native_tools
+                or all(outcome.via != spark.READ for outcome in proposal.outcomes), 'HSCE_TOOL_OUTSIDE_OUTCOME')
         self.task = self.task.bind(proposal, self.native.tasks, allowed=allowed,
                                    default_language=self.native.explicit_language)
         urls, dois = self.native.owner_urls(), source_dois(self.native.prompt)
@@ -1114,6 +1134,8 @@ class WebAgentTurn:
         return reply, finish, state
 
     def _native_proposal(self, call, fields, dispatched, cancel, deadline, protected, progress, budget, persist):
+        from runtime.mission.modular_read import ReadTurn
+
         spec = self.native_tools.get(call.name)
         attempt = {'proposal_sha256': budget.selected_call_sha256 or budget.proposal_sha256 or canonical_sha256(call.to_wire()),
                    'tool': spec.name if spec else None, 'state': 'PROPOSED', 'dispatch_state': 'NOT_SENT'}
@@ -1138,7 +1160,12 @@ class WebAgentTurn:
                 require(spec.name == target.via, 'HSCE_TOOL_OUTSIDE_OUTCOME')
             else:
                 require(target.evidence == 'READ', 'HSCE_TOOL_OUTSIDE_OUTCOME')
-            value = self.native.validate(spec, fields, owner_urls | candidates, self.page_reads, protected)
+            if spec.name == spark.READ:
+                require(target.via == spark.READ and self.native.spark_document is not None,
+                        'HSCE_TOOL_OUTSIDE_OUTCOME')
+                require(type(self.read_turn) is ReadTurn and not self.read_turn.managed, 'READ_HOST_REQUIRED')
+            value = self.native.validate(spec, fields, owner_urls if spec.name == spark.READ else owner_urls | candidates,
+                                         self.page_reads, protected)
             discovery = self.candidate_receipts.get((number, value))
             if spec.name == 'web_fetch' and target.via != 'web_fetch':
                 require(discovery is not None and discovery[0] == target.via, 'HSCE_SOURCE_DISCOVERY_REQUIRED')
@@ -1159,7 +1186,7 @@ class WebAgentTurn:
             persist()
             progress('TOOL_UNAVAILABLE', attempt['tool'], reason)
             return {'reason': reason, 'diagnostic': diagnostic}, 'STOPPED' if cancel.cancelled else 'HELD'
-        from runtime.mission.modular_read import ReadTurn
+        prior_pages = len(self.page_reads)
         try:
             require(type(self.read_turn) is ReadTurn, 'READ_HOST_REQUIRED')
             with self.read_turn.release(self.task, spec.name, {spec.argument: value}, number,
@@ -1177,8 +1204,11 @@ class WebAgentTurn:
                 progress('RUNNING_TOOL', spec.name)
                 cancel.check(deadline)
                 result = self._native_read(spec.name, value, cancel, min(deadline, time.monotonic() + 10), protected)
+                cancel.check(deadline)
                 attempt.update(self.read_turn.settle(result))
         except (ExactCallError, AdmissionError) as error:
+            if spec.name == spark.READ:
+                del self.page_reads[prior_pages:]
             reason = error.code if isinstance(error, ExactCallError) else 'CORE_ADMISSION_DENIED'
             if attempt['dispatch_state'] == 'NOT_SENT':
                 state = 'UNKNOWN' if reason == 'READ_START_UNKNOWN' else 'STOPPED' if cancel.cancelled else 'HELD'
@@ -1194,12 +1224,13 @@ class WebAgentTurn:
             persist()
             progress('TOOL_UNAVAILABLE', spec.name, reason)
             return {'reason': reason}, state
-        if spec.name == 'web_fetch' and not target.verifies(result):
+        is_read = spec.name in ('web_fetch', spark.READ)
+        if is_read and not target.verifies(result):
             self.page_reads[-1]['relevance'] = 'NAME_NOT_OBSERVED'
             result = {**result, 'status': 'NO_RELEVANT_RESULTS', 'relevance': 'NAME_NOT_OBSERVED'}
         attempt.update(state='OBSERVED', dispatch_state='OBSERVED', result_sha256=canonical_sha256(result),
                        readback_status=result['status'])
-        if spec.name == 'web_fetch':
+        if is_read:
             attempt['source_binding'] = {
                 'source_turn_id': self.task.turn_id, 'source_goal_sha256': canonical_sha256(self.task.goal),
                 'source_session_sha256': self.task.session_id, 'source_url': result['url'],
@@ -1212,7 +1243,7 @@ class WebAgentTurn:
         attempt['receipt_sha256'] = ExecutionReceipt.seal(attempt)
         if self.read_turn.managed:
             self.read_turn.sealed_receipt = attempt['receipt_sha256']
-        if spec.name == 'web_fetch':
+        if is_read:
             page = self.page_reads[-1]
             page.update(receipt_sha256=attempt['receipt_sha256'], **attempt['source_binding'],
                         task_id=self.task.task_id, session_id=self.task.session_id,
@@ -1232,6 +1263,8 @@ class WebAgentTurn:
     def _native_read(self, name, value, cancel, deadline, protected):
         from runtime.mission.modular_read import ReadTurn
         require(type(self.read_turn) is ReadTurn, 'READ_HOST_REQUIRED')
+        if name == spark.READ:
+            return self._native_spark_read(value, cancel, deadline, protected)
         self.read_turn.begin_io(name, {self.native_tools[name].argument: value})
         if name != 'web_fetch':
             proof = {}
@@ -1271,6 +1304,39 @@ class WebAgentTurn:
                 'excerpt_sha256': hashlib.sha256(excerpt.encode()).hexdigest(),
             })
         result = {**result, 'status': 'PAGE_READ_VERIFIED'}
+        self.read_turn.observe(result, self.page_reads[-1])
+        return result
+
+    def _native_spark_read(self, url, cancel, deadline, protected):
+        call = spark.SparkToolCall(spark.READ, (('url', url),))
+
+        def admit(proposed):
+            self.read_turn.begin_io(proposed.name, dict(proposed.arguments))
+            cancel.check(deadline)
+            return True
+
+        def read_document(_):
+            scope, read = self.native.spark_document(url, len(self.execution['attempts']))
+            readback = read(cancel, deadline, protected)
+            require(type(readback) is ChromiumReadback
+                    and readback.receipt.get('render_mode') == 'SPARK_BROKERED_DOM',
+                    'SPARK_READBACK_UNVERIFIED')
+            doc = readback.document
+            require(self.native.allows_url(doc.final_url), 'MOD_AGENT_FETCH_SCOPE_DENIED')
+            data = spark.document_snapshot(scope, doc)
+            self.page_reads.append({
+                'requested_url': scope.url, 'url': doc.final_url, 'title': doc.title, 'http_status': 200,
+                'truncated': data['truncated'], 'receipt': readback.receipt,
+                'document_sha256': doc.document_sha256,
+                'excerpt_sha256': hashlib.sha256(data['text'].encode()).hexdigest(),
+            })
+            return spark.SparkObservation(data, 'SPARK_BROKERED_DOM', readback.receipt['receipt_sha256'])
+
+        outcome = spark.dispatch_spark_tool(call, pep=admit, executor=read_document)
+        require(outcome['state'] == 'OBSERVED', outcome['reason'])
+        result = {**outcome['observation'], 'status': 'PAGE_READ_VERIFIED'}
+        self.page_reads[-1]['spark_receipt'] = outcome['receipt']
+        cancel.check(deadline)
         self.read_turn.observe(result, self.page_reads[-1])
         return result
 

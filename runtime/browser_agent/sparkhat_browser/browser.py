@@ -320,7 +320,7 @@ class SparkhatBrowser:
 
     def _require_observation(self):
         self.profile.require_running()
-        if (self.profile.read_status() or {}).get("state") == "owner_login":
+        if (self.profile.read_status() or {}).get("state") in {"owner_login", "resume_required"}:
             raise BlockedUrl("OWNER_BROWSER_HANDOVER_ACTIVE")
 
     def _ordinary_control(self, selector, timeout):
@@ -450,7 +450,12 @@ class SparkhatBrowser:
         # Belt and braces: kill any stragglers bound to the profile.
         try:
             self.profile.kill_chromium(timeout=5.0)
-            self.profile.write_status("stopped")
+            if self.profile.find_chromium_pids():
+                self.profile.write_status("cleanup_unknown")
+                raise RuntimeError("CHROME_CLEANUP_UNKNOWN")
+            state = self.profile.read_status()
+            resume_required = state and state.get("state") == "resume_required" and not self.profile.stop_requested()
+            self.profile.write_status("resume_required" if resume_required else "stopped")
         finally:
             self.profile.release_lock()
 

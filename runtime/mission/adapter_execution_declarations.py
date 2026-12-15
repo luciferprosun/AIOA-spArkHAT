@@ -40,7 +40,7 @@ WORKSPACE_READ_TOOLS = {
 EXECUTION_DECLARATIONS = (
     {
         "adapter_id": WORKSPACE_READ_ADAPTER,
-        "implementation_sha256": "983563d5ba47e0b7d5109e5538d552b4ef6862d3cd3b861d174743be695c12d2",
+        "implementation_sha256": "9ef137d6f1483c91fbb1bdbbb7be74104b9c913b305f618f45f80861ba77f1a4",
         "source_files": (
             "runtime/core_admission.py",
             "runtime/mission/alpha_budget.py",
@@ -72,7 +72,7 @@ EXECUTION_DECLARATIONS = (
     },
     {
         "adapter_id": CHROMIUM_READ_ADAPTER,
-        "implementation_sha256": "406dc4663cc3e0c2e5bdea3bd220dfd74e83955ac774b8bae2b339b3e812afc5",
+        "implementation_sha256": "12a0030fad96b00a3598442e809f8404dc5919cc123c5f566f59da309863c52f",
         "version": 2,
         "source_files": (
             "runtime/core_admission.py",
@@ -81,6 +81,7 @@ EXECUTION_DECLARATIONS = (
             "runtime/mission/agent_identity.py",
             "runtime/mission/model_entrypoint.py",
             "runtime/mission/modular_capabilities.py",
+            "runtime/mission/spark_tool_contract.py",
             "runtime/browser_agent/chrome_process_read.py",
             "runtime/browser_agent/chrome_read_adapter.py",
             "runtime/providers/exact.py",
@@ -116,7 +117,7 @@ EXECUTION_DECLARATIONS = (
     },
     {
         "adapter_id": PYTHON_MISSION_ADAPTER,
-        "implementation_sha256": "87de3cf25f3391a4079c0c23b207c9680488b0463c7b2d8bbeb0e94eaccdadd3",
+        "implementation_sha256": "d8268ec8bd493b98e6d8daf2dda9da8f64171dbbb8886bf26af183eee9eecc6b",
         "version": 2,
         "source_files": (
             "runtime/core_admission.py", "runtime/mission/read_agent.py", "runtime/mission/rapid_coding.py",
@@ -146,7 +147,7 @@ EXECUTION_DECLARATIONS = (
     },
     {
         "adapter_id": "mcp.core-mission-read",
-        "implementation_sha256": "b79657bfe07cebffc2f13a94190b9817d970cf911d08797c6e561b6b92f7c1a6",
+        "implementation_sha256": "35043d1a7d3fe07bcad56a22f6813e985e1082dd27e7ccbb66d5f43b959a97bc",
         "version": 2,
         "source_files": (
             "runtime/mcp_bridge/adapter.py",

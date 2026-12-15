@@ -4,11 +4,14 @@ import hashlib
 from html.parser import HTMLParser
 import re
 import subprocess
+import time
 from urllib.parse import unquote
 
 from providers.exact import ExactCallError
 from runtime.browser_agent.chrome_read_adapter import BrowserReadError
 from runtime.browser_agent.chrome_process_read import render_broker_document
+from runtime.browser_agent.sparkhat_browser.allowlist import BlockedUrl
+from runtime.browser_agent.sparkhat_browser.egress import PublicHttpsScope
 from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.secret_redaction import redact_sensitive_text
 from runtime.tools import public_web
@@ -156,6 +159,7 @@ class ChromiumReadback:
     document: DocumentObservation
     content_type: str
     receipt: dict
+    transport_scope: PublicHttpsScope | None = None
 
     def observation(self):
         return {'schema': 'aioa.browser.broker-fed-document.v1', 'authority': 'ADVISORY_ONLY',
@@ -199,14 +203,17 @@ def _receipt(request, document, source, *, offline=False):
     return {**receipt, 'receipt_sha256': canonical_sha256(receipt)}
 
 
-def _render_binding(request, final_url, content_type, body_sha256, source, mode):
-    return canonical_sha256({'operation': CHROMIUM_OPERATION, 'request_sha256': request.digest,
-                             'final_url': final_url, 'content_type': content_type,
-                             'document_sha256': body_sha256, 'source_sha': source[0],
-                             'capsule_digest': source[1], 'render_mode': mode})
+def _render_binding(request, final_url, content_type, body_sha256, source, mode, *, transport_scope=None):
+    binding = {'operation': CHROMIUM_OPERATION, 'request_sha256': request.digest,
+               'final_url': final_url, 'content_type': content_type,
+               'document_sha256': body_sha256, 'source_sha': source[0],
+               'capsule_digest': source[1], 'render_mode': mode}
+    if transport_scope is not None:
+        binding['transport_scope_sha256'] = transport_scope.digest
+    return canonical_sha256(binding)
 
 
-def _chromium_receipt(request, doc, content_type, source, mode):
+def _chromium_receipt(request, doc, content_type, source, mode, *, transport_scope=None):
     receipt = {'operation': CHROMIUM_OPERATION, 'request_id': request.request_id,
                'request_sha256': request.digest, 'origin': request.origin,
                'transport': CHROMIUM_TRANSPORT, 'state': 'OBSERVED', 'transport_closed': True,
@@ -214,11 +221,13 @@ def _chromium_receipt(request, doc, content_type, source, mode):
                'render_mode': mode, 'source_sha': source[0],
                'capsule_digest': source[1], 'document_sha256': doc.document_sha256,
                'binding_sha256': _render_binding(request, doc.final_url, content_type,
-                                                 doc.document_sha256, source, mode),
+                                                 doc.document_sha256, source, mode, transport_scope=transport_scope),
                'data_sha256': canonical_sha256(asdict(doc)), 'worker_closed': True,
                'chromium_launched': mode in ('NETWORKLESS_CHROMIUM', 'SPARK_BROKERED_DOM'),
                'profile_cleanup': 'SIMULATED' if mode == 'OFFLINE_FIXTURE' else 'VERIFIED',
                'automatic_retry': False}
+    if transport_scope is not None:
+        receipt['transport_scope_sha256'] = transport_scope.digest
     return {**receipt, 'receipt_sha256': canonical_sha256(receipt)}
 
 
@@ -268,12 +277,13 @@ class PublicNavigationBroker:
         if _source() != self._source:
             raise ExactCallError('BROWSER_SOURCE_SEAL_DENIED')
 
-    def _fetch(self, request, cancel, deadline, protected, *, exact_query=False):
+    def _fetch(self, request, cancel, deadline, protected, *, exact_query=False, request_admission=None):
         cancel.check(deadline)
         self._check_source()
         return public_web.fetch_origin_document(
             request.url, request.origin, cancel, deadline, protected=protected,
-            offline_wire=self._wire, **({'exact_query': True} if exact_query else {}))
+            offline_wire=self._wire, **({'exact_query': True} if exact_query else {}),
+            **({'request_admission': request_admission} if request_admission else {}))
 
     def read(self, request, cancel, deadline, *, protected, exact_query=False):
         final_url, content_type, body = self._fetch(request, cancel, deadline, protected, exact_query=exact_query)
@@ -316,13 +326,36 @@ class PublicNavigationBroker:
             raise ExactCallError('BROWSER_READBACK_DENIED')
         return readback
 
-    def render(self, request, cancel, deadline, *, protected):
-        if not self.chromium_enabled:
-            raise ExactCallError(LIVE_BLOCKER)
-        final_url, content_type, body = self._fetch(request, cancel, deadline, protected)
-        body_sha256 = hashlib.sha256(body).hexdigest()
+    def render(self, request, cancel, deadline, *, protected, require_spark=False):
+        qualification = self._spark
         mode = self._render_mode
-        binding = _render_binding(request, final_url, content_type, body_sha256, self._source, mode)
+        spark_mode = mode == 'SPARK_BROKERED_DOM'
+        if (require_spark and not spark_mode) or (not spark_mode and not self._chromium):
+            raise ExactCallError(LIVE_BLOCKER)
+        transport_scope = None
+        if spark_mode:
+            cancel.check(deadline)
+            try:
+                transport_scope = PublicHttpsScope(request.owner_session_sha256, request.request_id,
+                                                   min(deadline, time.monotonic() + 10), (request.url,))
+            except BlockedUrl:
+                raise ExactCallError('SPARK_REQUEST_SCOPE_DENIED') from None
+
+            def admit(method, url):
+                cancel.check(deadline)
+                try:
+                    transport_scope.admit_request(
+                        method, url, allowed=lambda: qualification is self._spark and self.spark_enabled)
+                except BlockedUrl:
+                    raise ExactCallError('SPARK_REQUEST_SCOPE_DENIED') from None
+
+            final_url, content_type, body = self._fetch(request, cancel, deadline, protected, request_admission=admit)
+            admit('GET', final_url)
+        else:
+            final_url, content_type, body = self._fetch(request, cancel, deadline, protected)
+        body_sha256 = hashlib.sha256(body).hexdigest()
+        binding = _render_binding(request, final_url, content_type, body_sha256, self._source, mode,
+                                  transport_scope=transport_scope)
         fixture = self._offline_fixture
         try:
             if mode == 'SPARK_BROKERED_DOM':
@@ -333,7 +366,7 @@ class PublicNavigationBroker:
                     raise ExactCallError('MOD_BROWSER_BUSY')
                 try:
                     ack = render(body, content_type, final_url, binding, self._source,
-                                 self._spark.private_site_sha256, cancel=cancel, deadline=deadline)
+                                 qualification.private_site_sha256, cancel=cancel, deadline=deadline)
                 finally:
                     _browser_slot.release()
             elif self._chromium:
@@ -354,20 +387,30 @@ class PublicNavigationBroker:
         if not text:
             raise ExactCallError('WEB_NO_TEXT')
         doc = DocumentObservation(final_url, title, text, ack['truncated'], body_sha256)
-        receipt = _chromium_receipt(request, doc, content_type, self._source, mode)
+        if transport_scope is not None:
+            admit('GET', final_url)
+        receipt = _chromium_receipt(request, doc, content_type, self._source, mode, transport_scope=transport_scope)
         cancel.check(deadline)
-        return ChromiumReadback(doc, content_type, receipt)
+        return ChromiumReadback(doc, content_type, receipt, transport_scope)
 
-    def verify_render(self, request, readback, *, protected):
+    def verify_render(self, request, readback, *, protected, require_spark=False):
         self._check_source()
         if type(readback) is not ChromiumReadback or type(readback.document) is not DocumentObservation:
             raise ExactCallError('BROWSER_READBACK_DENIED')
         doc = readback.document
         public_web.origin_page_url(doc.final_url, request.origin)
+        scope = readback.transport_scope
+        mode = self._render_mode
+        if require_spark or scope is not None or mode == 'SPARK_BROKERED_DOM':
+            if (mode != 'SPARK_BROKERED_DOM' or type(scope) is not PublicHttpsScope or time.monotonic() >= scope.expires
+                    or (scope.owner_session, scope.grant, scope.urls) != (
+                        request.owner_session_sha256, request.request_id, (request.url,))
+                    or doc.final_url != request.url):
+                raise ExactCallError('BROWSER_READBACK_DENIED')
         if (not _valid_document(doc) or readback.content_type not in ('text/html', 'text/plain')
                 or type(readback.receipt) is not dict
                 or readback.receipt != _chromium_receipt(request, doc, readback.content_type,
-                                                         self._source, self._render_mode)
+                                                         self._source, mode, transport_scope=scope)
                 or any(protected(value) for value in (unquote(doc.final_url), doc.title, doc.text))):
             raise ExactCallError('BROWSER_READBACK_DENIED')
         return readback

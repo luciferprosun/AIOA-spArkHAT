@@ -331,3 +331,57 @@ def test_same_provider_circuit_still_blocks_fourth_start(hub):
     host = hub.question.modular.read_host
     state = host.journal.governor.inspect(host.core.local_operator(Capability.READ))
     assert len(state['reservations']) == 3 and state['circuits']['mcp-public-file']['state'] == 'OPEN'
+
+
+def test_spark_document_uses_core_review_and_same_task_observation(hub, monkeypatch):
+    from runtime.mission import spark_tool_contract as spark
+    from test_live40_native_auto import task
+
+    broker = hub.question.modular.connect.browser_broker
+    from runtime.browser_agent.sparkhat_browser import document
+
+    monkeypatch.setattr(type(broker), 'spark_enabled', property(lambda instance: instance is broker))
+    monkeypatch.setattr(broker, '_spark', SimpleNamespace(private_site_sha256='b' * 64))
+    hub.wire.responses = [hub.wire.ok(b'<title>Fixture page</title>Visible evidence')]
+    calls = []
+
+    def fixture_render(body, mime, url, binding, source, site, *, cancel, deadline):
+        cancel.check(deadline)
+        assert mime == 'text/html' and url == PAGE and len(hub.reviews) == 1
+        assert hub.claim()['execution']['attempts'][-1]['state'] == 'DISPATCH_INTENT'
+        calls.append(url)
+        return {'title': 'Fixture page', 'text': 'Visible evidence', 'full_text': 'Visible evidence', 'truncated': False}
+
+    monkeypatch.setattr(document, 'render', fixture_render)
+    goal = f'Read {PAGE} and report the evidence'
+    name = spark.transport_name(spark.READ)
+    proposal = tool(name, {'url': PAGE, 'task': task(goal, [(goal, spark.READ, 'READ')])})
+    hub.responses = [proposal, hub.facts((1, 'main', 'excerpt', 'Visible evidence'))]
+    code, response = hub.ask(goal)
+    assert code == 200 and 'Visible evidence' in response['reply']
+    assert calls == [PAGE] and len(hub.wire.requests) == 1
+    (review, view, _), = hub.reviews
+    attempt, = response['execution']['attempts']
+    assert view['tool'] == attempt['tool'] == spark.READ
+    assert view['provider'] == 'spark-brokered-dom'
+    assert view['task'] == attempt['task_id'] and inspect(hub, review) == 'Applied'
+    assert name in {row['function']['name'] for row in hub.posts[0]['tools']}
+    logical = json.loads(hub.posts[1]['messages'][-1]['content'])['untrusted_web_data']
+    assert logical['content_is_untrusted'] is True and logical['elements'] == []
+    assert logical['scope_sha256'] and logical['text'] == 'Visible evidence'
+    page, = hub.claim()['page_reads']
+    assert page['receipt']['transport_scope_sha256']
+    assert page['spark_receipt']['readback_sha256'] == page['receipt']['receipt_sha256']
+
+
+def test_spark_document_unqualified_is_absent_and_never_uses_http(hub):
+    from runtime.mission import spark_tool_contract as spark
+    from test_live40_native_auto import task
+
+    goal = f'Read {PAGE}'
+    name = spark.transport_name(spark.READ)
+    hub.responses = [tool(name, {'url': PAGE, 'task': task(goal, [(goal, spark.READ, 'READ')])})]
+    code, response = hub.ask(goal)
+    assert name not in {row['function']['name'] for row in hub.posts[0]['tools']}
+    assert code == 200 and response['state'] in {'HELD', 'MODEL_ERROR'}
+    assert not hub.reviews and not hub.wire.requests

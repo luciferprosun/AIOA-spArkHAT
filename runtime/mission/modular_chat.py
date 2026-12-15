@@ -874,7 +874,8 @@ class ModularChat:
                 bound_document = self.connect.agent_document(
                     session, body['id'], {intent.exact_read} if bound_read else public_urls(body['prompt']),
                     protected_url, document_guard, transport=document_transport,
-                    exact_query=bound_read and document_transport == HTTPS_DOCUMENT)
+                    exact_query=bound_read and document_transport == HTTPS_DOCUMENT,
+                    require_spark=bound_read and document_transport == CHROMIUM_TRANSPORT)
             nosana = model == NOSANA_SELECTOR and self.nosana is not None
             compatible = None
             model_tools = None
@@ -1044,11 +1045,20 @@ class ModularChat:
                         return contains_sensitive_material(value) or any(
                             secret and secret in value for secret in protected)
 
+                    def spark_document(url, ordinal):
+                        sub_id = canonical_sha256([body['id'], ordinal, 'SPARK_BROKERED_DOM'])[:32]
+                        return self.connect.agent_document(
+                            session, sub_id, {url}, protected_url, document_guard,
+                            transport=CHROMIUM_TRANSPORT, require_spark=True)
+
+                    ready_spark = (not managed and read_turn is not None
+                                   and self.connect.chromium_available and self.connect.browser_broker.spark_enabled)
                     frame = TaskFrame.start(hashlib.sha256(session.encode()).hexdigest(), body['id'],
                                             original_prompt, denies if external_reads else denies | {'no_public_tools'})
                     native = PublicReadScope(
                         frame, read_tasks, bool(model_tools), self.connect._available(Service.BROWSER_DOCUMENT),
                         backend, session_expires, read_document, external_reads,
+                        spark_document=spark_document if ready_spark else None,
                     )
                     system = native.instructions()
                 agent_turn = WebAgentTurn(None if pdf_requested else document_tools, commander,

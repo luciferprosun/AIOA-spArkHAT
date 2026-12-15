@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from importlib.util import find_spec
 import shutil
 
+from runtime.mission import spark_tool_contract as spark
+
 
 @dataclass(frozen=True, slots=True)
 class CapabilitySnapshot:
@@ -53,9 +55,10 @@ def runtime_inventory(chat, *, managed=False, model='', model_tools=None, route=
     return (
         row('public_https', auto_ready('web_fetch', broker), 'BROWSER_DOCUMENT_BROKER_UNBOUND', ('web_fetch',),
             'PublicNavigationBroker.read', 'bounded_https', (('seconds', 10),)),
-        row('spark_browser_public', broker and chat.connect.browser_broker.spark_enabled,
-            SYSTEM_EGRESS_UNVERIFIED, ('web_fetch',) if broker and chat.connect.browser_broker.spark_enabled else (),
-            'SparkhatBrowser', 'spark_brokered_dom', (('seconds', 10),)),
+        row('spark_brokered_dom', broker and chat.connect.browser_broker.spark_enabled,
+            SYSTEM_EGRESS_UNVERIFIED, (spark.READ,) if broker and chat.connect.browser_broker.spark_enabled else (),
+            'PublicNavigationBroker.render', 'spark_brokered_dom', (('seconds', 10),)),
+        row('spark_browser_public', False, SYSTEM_EGRESS_UNVERIFIED, (), 'SparkhatBrowser', 'p2'),
         row('zenodo_search', auto_ready('zenodo_search', web), 'MOD_SKILL_HELD',
             ('web_search',) if auto_tools is None else ('zenodo_search',), 'public_web.search_zenodo', 'Zenodo',
             (('results', 3), ('query_bytes', 200)), evidence='OBSERVED_RESULT'),
@@ -130,14 +133,14 @@ class PublicReadTool:
 
     def definition(self):
         return {'type': 'function', 'function': {
-            'name': self.name, 'description': self.description,
+            'name': spark.transport_name(self.name) or self.name, 'description': self.description,
             'parameters': {'type': 'object', 'additionalProperties': False,
                            'properties': {self.argument: {'type': 'string', 'maxLength': self.max_bytes}},
                            'required': [self.argument]},
         }}
 
 
-def public_read_tools(*, search, https):
+def public_read_tools(*, search, https, spark_document=False):
     """The owner-scoped AUTO registry. Other lanes retain their own grants."""
     tools = [
         PublicReadTool('zenodo_search', 'public_web.search_zenodo', 'query', 200,
@@ -155,7 +158,12 @@ def public_read_tools(*, search, https):
             'Read one exact public HTTPS page or Zenodo record from the user or a current candidate. '
             'Use the read to verify its identity and relevance.',
             'owner URLs and validated candidates in this turn'))
-    return {tool.name: tool for tool in tools}
+    if spark_document:
+        tools.append(PublicReadTool(
+            spark.READ, 'PublicNavigationBroker.render', 'url', 1024,
+            'Read one exact owner-supplied public HTTPS document using an isolated Spark renderer.',
+            'owner URLs in this turn'))
+    return {spark.transport_name(tool.name) or tool.name: tool for tool in tools}
 
 
 DISCOVER = 'discover_public_tools'
@@ -184,8 +192,8 @@ def discover_public_tools(tools, fields):
     if set(names) - tools.keys():
         raise ExactCallError('DISCOVERY_SCHEMA_UNAVAILABLE')
     terms = set(query.casefold().replace('_', ' ').split())
-    ranked = sorted(tools.values(), key=lambda tool: (
-        -len(terms & set((tool.name.replace('_', ' ') + ' ' + tool.description).casefold().split())), tool.name))
-    return {'catalog': [{'name': tool.name, 'description': tool.description} for tool in ranked[:3]],
+    ranked = sorted(tools.items(), key=lambda item: (
+        -len(terms & set((item[0].replace('_', ' ') + ' ' + item[1].description).casefold().split())), item[0]))
+    return {'catalog': [{'name': name, 'description': tool.description} for name, tool in ranked[:3]],
             'schemas': [tools[name].definition() for name in dict.fromkeys(names)],
             'authority': 'NONE', 'external_effect': False}

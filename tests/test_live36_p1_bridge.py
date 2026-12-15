@@ -14,7 +14,7 @@ from pathlib import Path
 
 from runtime.browser_agent.sparkhat_browser import p1_bridge
 from runtime.browser_agent.sparkhat_browser.allowlist import BlockedUrl
-from runtime.mission.spark_tool_contract import SparkToolCall, dispatch_spark_tool
+from runtime.mission.spark_tool_contract import SparkObservation, SparkToolCall, dispatch_spark_tool
 
 OWNER = "a" * 64
 SOURCE = ("c" * 40, "d" * 64)
@@ -151,16 +151,27 @@ class ToolContractTests(unittest.TestCase):
     def test_qualified_executor_observation_has_receipt(self):
         call = SparkToolCall("spark_browser.read", (("url", "https://www.iana.org/"),))
         result = dispatch_spark_tool(call, pep=lambda c: True,
-                                     executor=lambda c: {"title": "IANA"})
+                                     executor=lambda c: SparkObservation({"title": "IANA"}, "OFFLINE_FIXTURE", "a" * 64))
         self.assertEqual(result["state"], "OBSERVED")
         self.assertEqual(result["observation"], {"title": "IANA"})
         self.assertIn("observation_sha256", result["receipt"])
         self.assertIn("call_sha256", result["receipt"])
 
-    def test_stop_needs_no_consent_and_unknown_tool_held(self):
-        stop = dispatch_spark_tool(SparkToolCall("spark_browser.stop"),
-                                   pep=lambda c: False)
-        self.assertEqual(stop["state"], "STOPPED")
+    def test_stop_requires_a_session_and_cleanup_readback(self):
+        call = SparkToolCall("spark_browser.stop")
+        self.assertEqual(dispatch_spark_tool(call, pep=lambda c: True)["state"], "HELD")
+        for cleanup, state in (("PENDING", "STOP_REQUESTED"), ("UNKNOWN", "UNKNOWN"), ("VERIFIED", "STOPPED")):
+            stop = dispatch_spark_tool(call, pep=lambda c: True, stop=lambda: cleanup)
+            self.assertEqual(stop["state"], state)
+            self.assertFalse(stop["receipt"]["automatic_retry"])
+        denied = dispatch_spark_tool(call, pep=lambda c: False, stop=lambda: self.fail("not the owner"))
+        self.assertEqual(denied["state"], "HELD")
+
+    def test_unknown_tool_and_unverified_result(self):
+        call = SparkToolCall("spark_browser.read", (("url", "https://www.iana.org/"),))
+        result = dispatch_spark_tool(call, pep=lambda c: True, executor=lambda c: {"title": "no readback"})
+        self.assertEqual(result["state"], "UNKNOWN")
+        self.assertIsNone(result["observation"])
         unknown = dispatch_spark_tool(SparkToolCall("spark_browser.eval"),
                                       pep=lambda c: True, executor=lambda c: {})
         self.assertEqual(unknown["reason"], "SPARK_TOOL_UNKNOWN")

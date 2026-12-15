@@ -1,4 +1,5 @@
 """Typed task binding and evidence rendering for the native public-read lane."""
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 import hashlib
@@ -14,6 +15,7 @@ from runtime.mission.intent_planner import owner_constraints
 from runtime.mission.modular_intent import (
     _CLAUSE_JOIN, _NEGATION, _quoted_spans, _SEARCH_ACTION, linguistic, public_urls,
 )
+from runtime.mission.spark_tool_contract import READ as SPARK_READ, transport_name
 from runtime.secret_redaction import redact_sensitive_text
 
 
@@ -40,11 +42,11 @@ class Claim(StrEnum):
 
 
 BIND = 'task_bind'
-READ_TOOLS = frozenset(('web_search', 'zenodo_search', 'web_fetch'))
+READ_TOOLS = frozenset(('web_search', 'zenodo_search', 'web_fetch', SPARK_READ))
 _LANGUAGES = ('pl', 'en', 'auto')
 _ROLES = ('main', 'summary', 'method', 'conclusion')
 _DELIVERABLES = ('bibliography', *_ROLES[1:])
-_INDEXES = ('web_search', 'zenodo_search', 'web_fetch')
+_INDEXES = ('web_search', 'zenodo_search', 'web_fetch', SPARK_READ)
 _PERMISSIONS = ('PUBLIC_READ', 'NONE', 'AMBIGUOUS')
 _OUTCOME_SCHEMA = {
     'type': 'object', 'additionalProperties': False, 'required': ['evidence'],
@@ -91,16 +93,20 @@ BIND_SCHEMA = {'type': 'object', 'properties': _PLAN_PROPERTIES,
 
 def definitions(tools, unbound):
     rows = [tool.definition() for tool in tools.values()]
+    task_schema = BIND_SCHEMA
+    if transport_name(SPARK_READ) not in tools:
+        task_schema = deepcopy(BIND_SCHEMA)
+        task_schema['properties']['outcomes']['items']['properties']['via']['enum'].remove(SPARK_READ)
     for row in rows:
         params = row['function']['parameters']
         params['properties']['outcome'] = {'type': 'integer', 'minimum': 1, 'maximum': 3,
                                             'description': 'Core outcome number. Optional for one outcome.'}
         if unbound:
-            params['properties']['task'] = BIND_SCHEMA
+            params['properties']['task'] = task_schema
             params['required'].append('task')
     if unbound:
         rows.append({'type': 'function', 'function': {
-            'name': BIND, 'parameters': BIND_SCHEMA,
+            'name': BIND, 'parameters': task_schema,
             'description': 'Bind or clarify a task without performing an external action.',
         }})
     return rows
@@ -342,7 +348,7 @@ class TaskProposal:
                 raise ProposalInvalid(base + '/via', 'explicit index required without a selected tool')
             if item.get('identity', '') not in item['scope']:
                 raise ProposalInvalid(base + '/identity', 'literal substring of scope')
-            if item['evidence'] != 'READ' and (item['via'] == 'web_fetch' or item.get('deliverables')):
+            if item['evidence'] != 'READ' and (item['via'] in ('web_fetch', SPARK_READ) or item.get('deliverables')):
                 raise ProposalInvalid(base + '/evidence', 'READ for direct fetch or requested deliverables')
             outcomes.append(Outcome(**{**item, 'deliverables': tuple(item.get('deliverables', ())) }))
         if len({replace(o, context_refs=()) for o in outcomes}) != len(outcomes):

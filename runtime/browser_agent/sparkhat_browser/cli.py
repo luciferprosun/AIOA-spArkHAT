@@ -95,7 +95,8 @@ def cmd_start(args) -> int:
             if not result.ok:
                 print("Owner login was not detected — stopping without agent work.", file=sys.stderr)
                 return 3
-        print(f"[agent] session active at {display_url(browser.current_url())}; "
+        state = "Login detected. Explicit Resume required" if args.login_url else "Browser running"
+        print(f"{state} at {display_url(browser.current_url())}; "
               f"holding for {args.hold_seconds}s or until STOP …")
         deadline = time.time() + args.hold_seconds
         while time.time() < deadline:

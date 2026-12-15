@@ -187,7 +187,10 @@ def test_typed_model_dispatch_and_receipt_gated_workspace(tmp_path, monkeypatch,
             assert 'Synthetic broker document' not in repr(observations)
             if final:
                 assert tools == []
-                assert json.loads(observations[-1].content)['untrusted_web_data']['receipt']['origin'] == 'broker'
+                observed = json.loads(observations[-1].content)['untrusted_web_data']
+                assert observed['receipt']['origin'] == 'broker'
+                assert observed['spark_receipt']['tool'] == 'spark_browser.download'
+                assert observed['spark_receipt']['mode'] == 'BROKERED_HTTPS_DOWNLOAD'
                 return 'The broker verified the file.', 'stop', None
             assert controls['required'] and controls['guard']
             fn = tools[0]['function']
@@ -318,3 +321,16 @@ def test_abandoned_broker_quarantines_only_unverified_private_pairs(tmp_path):
     assert len(list(broker.glob('.quarantine-*/*'))) == 2
     assert (broker / 'symlink.pdf').is_symlink() and other.read_text() == 'leave this intact'
     assert recover_abandoned_brokers(tmp_path) == {'verified': 1, 'quarantined': 0, 'held': 1}
+
+
+def test_exact_spark_download_rejects_even_same_url_redirect(ports):
+    directory, sink = ports
+    wire = FileWire()
+    wire.responses.insert(0, wire.redirect(URL.encode()))
+    budget = DownloadWireBudget(attempts=1, wire_bytes=80, seconds=10)
+    with pytest.raises(ExactCallError, match='WEB_REDIRECT_DENIED'):
+        public_web.download_public(
+            URL, NAME, OP, sink, budget, CancellationToken(), time.monotonic() + 10,
+            allowed_urls={URL}, protected=lambda _: False, offline_wire=wire, exact=True)
+    assert len(wire.requests) == len(wire.resolved) == 1
+    assert not wire.reads and not wire.open_sockets and not list(directory.iterdir())

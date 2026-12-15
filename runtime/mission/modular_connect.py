@@ -268,10 +268,14 @@ class ConnectRegistry:
         return broker.read, broker.verify
 
     def agent_document(self, session, request_id, urls, protected, guard, *, transport=public_navigation.TRANSPORT,
-                       exact_query=False):
+                       exact_query=False, require_spark=False):
         require(guard is not None, 'CONNECT_OWNER_REQUIRED')
         guard()
         read, verify = self.document_readers(transport)
+        if require_spark:
+            require(transport == public_navigation.CHROMIUM_TRANSPORT and self.browser_broker.spark_enabled,
+                    SYSTEM_EGRESS_UNVERIFIED)
+            read, verify = partial(read, require_spark=True), partial(verify, require_spark=True)
         require(len(urls) == 1, 'MOD_EXACT_SOURCE_REQUIRED')
         url, = urls
         require(not exact_query or transport == public_navigation.TRANSPORT, 'BROWSER_DOCUMENT_TRANSPORT_DENIED')

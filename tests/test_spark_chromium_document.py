@@ -337,3 +337,41 @@ def test_plain_text_cannot_become_markup():
     document = worker.passive_document(b'<script>text</script>', 'text/plain', 'a' * 64)
     assert '<pre>&lt;script&gt;text&lt;/script&gt;</pre>' in document
     assert '<script>' not in document
+
+
+@pytest.mark.parametrize('fault', ['same-origin-redirect', 'cross-origin-redirect', 'revoked-before-send'])
+def test_exact_spark_request_rejects_redirect_and_lost_lease(fault, monkeypatch):
+    from time import monotonic
+    from types import SimpleNamespace
+    from providers.exact import CancellationToken
+    from runtime.browser_agent.sparkhat_browser import document
+
+    wire = WireFixture()
+    broker = navigation.PublicNavigationBroker(offline_wire=wire)
+    lease = SimpleNamespace(private_site_sha256='e' * 64)
+    monkeypatch.setattr(broker, '_spark', lease)
+    monkeypatch.setattr(type(broker), 'spark_enabled', property(lambda instance: instance._spark is lease))
+
+    def unexpected_render(*args, **kwargs):
+        pytest.fail('A denied request reached the renderer')
+
+    monkeypatch.setattr(document, 'render', unexpected_render)
+    exact = ORIGIN + '/start'
+    request = navigation.NavigationRequest.from_owner(
+        'a' * 64, REQUEST_ID, {'origin': ORIGIN, 'url': exact}, lambda _: False)
+    if fault == 'revoked-before-send':
+        wrap = wire.wrap_socket
+
+        def revoke(*args, **kwargs):
+            broker._spark = None
+            return wrap(*args, **kwargs)
+
+        wire.wrap_socket = revoke
+    else:
+        location = b'/other' if fault == 'same-origin-redirect' else b'https://www.example.net/other'
+        wire.responses = [wire.redirect(location)]
+    with pytest.raises(ExactCallError, match='SPARK_REQUEST_SCOPE_DENIED|WEB_REDIRECT_DENIED'):
+        broker.render(request, CancellationToken(), monotonic() + 10, protected=lambda _: False,
+                      require_spark=fault != 'same-origin-redirect')
+    assert len(wire.resolved) == 1 and not wire.open_sockets
+    assert len(wire.requests) == int(fault != 'revoked-before-send')

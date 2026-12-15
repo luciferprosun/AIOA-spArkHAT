@@ -329,3 +329,21 @@ def test_commander_projects_hold_without_model_registration():
     for item in (*TOOL_FIELDS, "owner_browser_session"):
         with pytest.raises(CommanderError, match="MOD_COMMANDER_SCOPE_DENIED"):
             CommanderTurn([item], "", "fixture")
+
+
+def test_manual_handover_releases_browser_without_agent_consent(tmp_path, monkeypatch):
+    from runtime.browser_agent.sparkhat_browser import handover
+    from runtime.browser_agent.sparkhat_browser.core import read_owner_consent
+
+    profile = tmp_path / "profile"
+    session = OwnerBrowserSession(profile_dir=profile, allowlist=Allowlist.from_strings(["127.0.0.1:18080"]))
+    browser = Mock()
+    browser.profile = ProfileManager(profile)
+    browser.current_url.return_value = APP
+    browser.has_session_cookie.return_value = "demo"
+    monkeypatch.setattr(session, "_new_browser", lambda **kwargs: browser)
+    monkeypatch.setattr(handover, "start_owner_login", lambda *_: browser.profile.write_status("owner_login"))
+    result = session.begin_owner_login(APP, session_cookie_names=["demo"], timeout_s=1)
+    assert result.ok and browser.profile.read_status()["state"] == "resume_required"
+    assert read_owner_consent(profile) is None and not session.agent_ready()
+    browser.stop.assert_called_once()
