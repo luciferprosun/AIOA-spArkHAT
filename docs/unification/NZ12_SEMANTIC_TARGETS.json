@@ -10357,8 +10357,8 @@
     },
     "runtime/webapp.py": {
       "path": "runtime/webapp.py",
-      "git_blob": "b6a2cc7c17ac4ce0ed0b18da397a2f5bb3800c10",
-      "sha256": "db6d30bdf187dcfbccae50d64f9a06aa4f25f27e638aac07948030f76b9b06e5",
+      "git_blob": "e55bed5d9d0848b080f467c614eed5fd2f8e7d55",
+      "sha256": "1658fa4c1d236d9569965c003206b769a89de0368813ddc7a0683059b788b2ff",
       "definitions": [
         {
           "name": "_coding_mission_purpose",
@@ -10410,19 +10410,23 @@
         },
         {
           "name": "_launch_bounded",
-          "line": 1939
+          "line": 1941
         },
         {
           "name": "_launch_question",
-          "line": 1971
+          "line": 1973
         },
         {
           "name": "_serve_protected_question",
-          "line": 2002
+          "line": 2004
+        },
+        {
+          "name": "_modular_question",
+          "line": 2038
         },
         {
           "name": "main",
-          "line": 2035
+          "line": 2059
         },
         {
           "name": "__init__",
@@ -10650,7 +10654,7 @@
         },
         {
           "name": "serve_handoff",
-          "line": 2020
+          "line": 2022
         },
         {
           "name": "invalidate",
@@ -10701,6 +10705,7 @@
         "_launch_bounded",
         "_launch_mobile_console",
         "_launch_question",
+        "_modular_question",
         "_native_coding_route",
         "_open_mobile_console",
         "_operator_socket_address",
@@ -10748,6 +10753,8 @@
         "financial_budget_review",
         "financial_review",
         "fixed.get",
+        "flags.add",
+        "flags.update",
         "frozenset",
         "gateway.handle",
         "get_service",
@@ -10779,6 +10786,7 @@
         "meta_owner.require_read",
         "mobile_operator_client",
         "mode.add_argument",
+        "modular_read_question",
         "open_desktop",
         "open_protected_endpoint",
         "os.chmod",
@@ -10838,6 +10846,7 @@
         "question.request",
         "question.require_alpha_ready",
         "question.session_view",
+        "question.stop_read_requests",
         "raw.endswith",
         "raw_body.decode",
         "raw_cookies[data].split",
@@ -11005,8 +11014,8 @@
         "worker.start",
         "write_json"
       ],
-      "call_site_count": 1155,
-      "call_sites_sha256": "7fa2b99d9f9c9048b567f94e0ea3e73fa532899a0157d47d82232d8ed7389b6a"
+      "call_site_count": 1162,
+      "call_sites_sha256": "624b6b8c013c683a65526160564a098b422ffc1799ee27af6021a215983a29b0"
     },
     "runtime/mission/patch_capsule.py": {
       "path": "runtime/mission/patch_capsule.py",
