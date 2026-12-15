@@ -1,20 +1,131 @@
 """Owner-reviewed public READ. Synthetic transports, real local Core and journal."""
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import timedelta
 import json
+import os
+import socket
+import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from providers.exact import CancellationToken, ExactCallError
-from runtime.core_admission import Capability
-from runtime.memory_patch.persistence.ports import LocalCoreTransaction
+from runtime import webapp
+from runtime.core_admission import AdmissionError, Capability, CoreAdmission, OwnerScope
+from runtime.memory_patch.persistence.ports import LocalCoreRecordFactory, LocalCoreTransaction, TransactionRunner
+from runtime.meta_hackathon import runtime_adapter
+from runtime.mission.intent import CoreIntentJournal
+from runtime.mission.modular_chat import CHAT
 from runtime.mission.modular_commander import CommanderTurn, LICENSE, MCP, inventory
 from runtime.mission.modular_read import PATH
 from runtime.mission.modular_web_agent import WebAgentTurn
+from runtime.mission.question import QuestionMission
+from runtime.red_hat.native_stop_gate import NativeStopCasGate
 from d9_support import commander_turn
 from test_live40_native_auto import hub, bound, tool, PAGE
-from test_spark_browser_pdf import request
+from test_spark_browser_pdf import MODEL, SECRET, request
+
+
+def test_private_read_webapp_entrypoint(tmp_path, monkeypatch):
+    root = tmp_path
+    root.chmod(0o700)
+    for name, content in (
+        ('operator.env', f'AIOA_QUESTION_TOKEN={SECRET}\n'),
+        ('read-host.env', f'MODEL_ID={MODEL}\nTASK_RISK_UNITS=2\nPROVIDER_RISK_UNITS=3\nGLOBAL_RISK_UNITS=4\n'),
+    ):
+        path = root / name
+        path.write_text(content)
+        path.chmod(0o600)
+    monkeypatch.setenv('AIOA_AGENT_LOOP', '1')
+    monkeypatch.setenv('AIOA_MODULAR_CODING', '1')
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('Socket or provider access in READ host startup test')
+
+    def deny_operator():
+        raise AdmissionError()
+
+    monkeypatch.setattr(socket, 'socket', forbidden)
+    monkeypatch.setattr(runtime_adapter, '_desktop_operator_uid', deny_operator)
+    monkeypatch.setattr(webapp, 'make_server', forbidden)
+    argv = ['webapp', '--modular-question', 'LIVE', '--modular-web-agent',
+            '--state-dir', str(root), '--host', '127.0.0.1', '--port', '0']
+    opted_in = [*argv, '--modular-read-host']
+    original_umask = os.umask(0o077)
+    questions = []
+
+    @contextmanager
+    def server(host, port, service):
+        assert (host, port) == ('127.0.0.1', 0)
+        question = service.question
+        questions.append(question)
+
+        def verify():
+            token = request(question, '/api/session')[1]['token']
+            if not question.modular.read_only:
+                assert question.modular.read_host is None
+                assert request(question, PATH, token=token)[1]['error'] == 'READ_HOST_REQUIRED'
+                return
+            read = question.modular.read_host
+            journal, runner, core = read.journal, read.ledger.runner, question.core
+            assert type(journal) is CoreIntentJournal and journal._read_producer is read
+            assert core is read.core is journal.governor.core is question.runtime._memory_patch_admission
+            assert type(runner) is TransactionRunner and runner is journal.governor.runner
+            assert type(runner._factory) is LocalCoreRecordFactory and runner._factory.core is core
+            assert runner._factory.path == root / 'modular-read.sqlite3'
+            assert type(read.gate) is NativeStopCasGate and read.gate is runner.execution_gate is core.execution_gate
+            assert read.ledger.scope == question.scope == OwnerScope('local', 'operator', 'question', 'assistant')
+            assert not core.has_deployment_store and not question.modular.coding and not question.modular.nosana
+            assert question.modular.swarm is question.modular.connect.github_app is question.modular_native_host is None
+            reader = core.local_operator(Capability.READ)
+            assert reader.model_binding_ids == {MODEL}
+            assert journal.governor.inspect(reader)['epoch'] == 1
+            read.current()
+            assert request(question, PATH, token=token) == (200, {'state': 'IDLE'})
+            assert request(question, PATH, token='foreign')[0] == 403
+            assert request(question, PATH, token=token, auth=False)[0] == 401
+            assert request(question, PATH, token=token, body={'action': 'approve', 'review_digest': '0' * 64})[0] != 200
+            chat = {'id': '0' * 32, 'prompt': 'Hello', 'model': MODEL, 'mode': 'AUTO'}
+            assert request(question, CHAT, token=token, body={**chat, 'model': 'wrong/model'})[1]['error'] == 'READ_MODEL_DENIED'
+            assert request(question, CHAT, token=token, body={**chat, 'mode': 'AGENT'})[1]['error'] == 'READ_PROFILE_DENIED'
+            assert request(question, '/api/mod/coding', token=token)[1]['error'] == 'READ_PROFILE_DENIED'
+
+            for bound_object, attr, wrong in (
+                (read.ledger, 'scope', OwnerScope('local', 'operator', 'other', 'assistant')),
+                (runner, '_admission', None),
+                (runner, 'execution_gate', object()),
+                (CoreAdmission, 'has_deployment_store', property(lambda _: True)),
+            ):
+                with monkeypatch.context() as broken:
+                    broken.setattr(journal, '_read_producer', None)
+                    broken.setattr(bound_object, attr, wrong)
+                    with pytest.raises(ExactCallError, match='READ_(HOST_REQUIRED|PROFILE_DENIED)'):
+                        QuestionMission(root, modular='LIVE', modular_web_agent=True, modular_read_journal=journal)
+        yield SimpleNamespace(server_port=0, serve_forever=verify)
+
+    try:
+        monkeypatch.setattr(sys, 'argv', opted_in)
+        with pytest.raises(SystemExit, match='READ_OWNER_ADMISSION_REQUIRED'):
+            webapp.main()
+        assert {file.name for file in root.iterdir()} == {'operator.env', 'read-host.env'}
+        monkeypatch.setattr(sys, 'argv', [*opted_in, '--coding-workspace', str(root)])
+        with pytest.raises(SystemExit, match='MOD_PRIVATE_LOOPBACK_REQUIRED'):
+            webapp.main()
+        monkeypatch.setattr(webapp, 'make_server', server)
+        monkeypatch.setattr(sys, 'argv', argv)
+        webapp.main()
+        monkeypatch.setattr(runtime_adapter, '_desktop_operator_uid', lambda: (os.getuid(), {'uid': os.getuid()}))
+        monkeypatch.setattr(sys, 'argv', opted_in)
+        webapp.main()
+    finally:
+        os.umask(original_umask)
+    baseline, question = questions
+    read = question.modular.read_host
+    assert baseline.modular.writer is question.modular.writer is None
+    assert not question.core.configured and read.gate._closed and read.ledger.runner._factory.closed
+    assert not (root / 'STARTED.json').exists()
 
 
 def dispatch(turn):

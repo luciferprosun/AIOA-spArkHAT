@@ -149,15 +149,16 @@ class ModuleControl:
 
 class ModularChat:
     def __init__(self, state, *, manager, allow_test=False, live=None, operator_secret=None, web_agent=False, coding=None,
-                 github_app=None, nosana=None, browser_broker=None, spark_p1_site_sha256=None):
+                 github_app=None, nosana=None, browser_broker=None, spark_p1_site_sha256=None, read_only=False):
         self.state = state
         self.manager = manager
         self.allow_test = allow_test
         self.live = live
         self.nosana = nosana
+        self.read_only = read_only
         self.web_agent = web_agent and live is not None
         self.agent_loop = self.web_agent and os.environ.get('AIOA_AGENT_LOOP') == '1'
-        self.coding = self.web_agent and (
+        self.coding = self.web_agent and not read_only and (
             os.environ.get('AIOA_MODULAR_CODING') == '1' if coding is None else coding
         )
         self.projects = {}
@@ -190,7 +191,7 @@ class ModularChat:
             from runtime.mission.modular_documents import recover_abandoned_brokers
 
             self.broker_recovery = recover_abandoned_brokers(state)
-        self.swarm = ModularSwarm(self, write_atomic) if self.web_agent else None
+        self.swarm = ModularSwarm(self, write_atomic) if self.web_agent and not read_only else None
         self.connect = ConnectRegistry(self, write_atomic, github_app if self.web_agent else None,
                                        browser_broker=browser_broker)
         self.spark_p1 = (SparkP1Qualification(self, spark_p1_site_sha256)
@@ -306,7 +307,7 @@ class ModularChat:
             models, reason = self.live.catalog()
             status['provider_readiness'] = {
                 'reason': reason,
-                'openai_compat': self._compat_status() if not managed else None,
+                'openai_compat': self._compat_status() if not (managed or self.read_only) else None,
                 'models': len(models),
                 'tool_models': sum(self.live.supports_agent(row) for row in models) if self.web_agent else 0,
             }
@@ -363,7 +364,7 @@ class ModularChat:
                                  if route['route_sha256'] == enrollment.provider_route_sha256), None)
                 result['coding_route'] = ({'status': 'OBSERVED', 'route': selected}
                                           if selected else {'status': 'HELD', 'reason': 'CODING_ROUTE_NOT_OBSERVED'})
-        if enrollment is None:
+        if enrollment is None and not self.read_only:
             result['openai_compat'] = self._compat_status()
             if result['openai_compat']['state'] == 'CONFIGURED':
                 result['models'].append({
@@ -524,6 +525,12 @@ class ModularChat:
 
     def request(self, session, path, body, *, session_token=None, allowed_hats=frozenset({'research'}),
                 owner=None, session_expires=None, connect_guard=None, document_guard=None, report=None):
+        if self.read_only:
+            if path not in (READ, CATALOG, PROGRESS, CHAT, '/api/mod/stop'):
+                raise ExactCallError('READ_PROFILE_DENIED')
+            if path == CHAT and (type(body) is not dict or set(body) - {'public_read'} != {
+                    'id', 'prompt', 'model', 'mode'} or body['mode'] != 'AUTO'):
+                raise ExactCallError('READ_PROFILE_DENIED')
         protected = (self.operator_secret, session_token)
         managed = self.coding_effects is not None and self.coding_effects.managed_host is not None
         report_turn = (managed and report is not None and self.openrouter_handoff is not None
@@ -721,6 +728,9 @@ class ModularChat:
                     session, body, protected, allowed_hats, bound_pdf=bound_pdf, verified_pdf=bool(pdf_followup),
                     native_allowed=native_allowed, denies=denies)
                 native_auto = intent.native_auto
+                if self.read_only and (bound_pdf or download_scope or pdf_followup
+                                       or not (native_auto or intent.capability_question)):
+                    raise ExactCallError('READ_PROFILE_DENIED')
                 if not external_reads and not native_auto:
                     raise ExactCallError('MOD_AGENT_OWNER_DENY')
                 spark_read = (self.web_agent and not managed and intent.skill == Skill.WEB

@@ -11,6 +11,7 @@ import re
 import secrets
 import stat
 import time
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -40,8 +41,99 @@ ALPHA_MISSIONS_PATH = '/api/alpha/missions'
 _ALPHA_ROUTE = re.compile(ALPHA_MISSIONS_PATH +
                           r'/(cpl-[a-f0-9]{32})(?:/(start|stop|events|artifacts|artifacts/read-evidence))?')
 _CAPABILITIES = frozenset({Capability.READ, Capability.PROPOSE, Capability.OWNER_APPROVAL})
+_QUESTION_SCOPE = OwnerScope('local', 'operator', 'question', 'assistant')
 _SESSION_SECONDS = 1800
 _OPERATOR_TOKEN = 'AIOA_QUESTION_TOKEN'
+
+
+def _question_operator_token(root):
+    if (not root.is_absolute() or not root.is_dir() or root.resolve() != root
+            or root.is_relative_to(Path(__file__).resolve().parents[2])):
+        raise ExactCallError('PRIVATE_QUESTION_STATE_REQUIRED')
+    info = root.stat()
+    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise ExactCallError('PRIVATE_QUESTION_STATE_REQUIRED')
+    token = _read_api_file(root / 'operator.env', frozenset({_OPERATOR_TOKEN})).get(_OPERATOR_TOKEN, '')
+    if not re.fullmatch(r'[0-9a-f]{64}', token):
+        raise ExactCallError('PRIVATE_QUESTION_OPERATOR_REQUIRED')
+    return token
+
+
+@contextmanager
+def modular_read_question(state_root):
+    """Own the private local READ composition for webapp or an in-process runner."""
+    from providers.openrouter_catalog import EXACT_MODEL_DENIED, MODEL_ID
+    from runtime.browser_agent.public_navigation import PublicNavigationBroker
+    from runtime.memory_patch.errors import MemoryPatchError
+    from runtime.memory_patch.persistence.ports import LocalCoreRecordFactory, TransactionRunner
+    from runtime.meta_hackathon.runtime_adapter import _desktop_operator_uid
+    from runtime.mission.governor import CoreDualGovernor, GovernorPolicy, Limits as GovernorLimits
+    from runtime.mission.intent import CoreIntentJournal
+    from runtime.mission.warrant import CoreWarrantLedger
+    from runtime.red_hat.native_stop_gate import NativeStopCasGate, StopGateUnavailable, bind_transaction_runner
+    from runtime.secret_redaction import contains_sensitive_material
+
+    root = Path(state_root)
+    _question_operator_token(root)
+    risk_keys = ('TASK_RISK_UNITS', 'PROVIDER_RISK_UNITS', 'GLOBAL_RISK_UNITS')
+    keys = frozenset(('MODEL_ID', *risk_keys))
+    enrollment = _read_api_file(root / 'read-host.env', keys, reject_duplicates=True)
+    model = enrollment.get('MODEL_ID', '')
+    if (set(enrollment) != keys or len(model) > 180 or not MODEL_ID.fullmatch(model)
+            or model.startswith('~') or model.lower() in EXACT_MODEL_DENIED
+            or contains_sensitive_material(model)
+            or any(not re.fullmatch(r'[1-9][0-9]{0,18}', enrollment[key]) for key in risk_keys)
+            or os.environ.get('AIOA_AGENT_LOOP') != '1'):
+        raise ExactCallError('READ_HOST_ENROLLMENT_REQUIRED')
+    scope = _QUESTION_SCOPE
+    try:
+        # READ journal reservations carry risk. Model and Brave ceilings stay in AgentUsage.
+        policy = GovernorPolicy(scope, 'question-read', *(GovernorLimits(0, int(enrollment[key]))
+                                                          for key in risk_keys))
+    except MemoryPatchError:
+        raise ExactCallError('READ_HOST_ENROLLMENT_REQUIRED') from None
+    try:
+        uid, authentication = _desktop_operator_uid()
+        admitted = uid == os.getuid() == os.geteuid() and authentication['uid'] == uid
+        if not admitted:
+            raise AdmissionError()
+    except AdmissionError:
+        raise ExactCallError('READ_OWNER_ADMISSION_REQUIRED') from None
+
+    # COMMIT is the journal's internal purpose. MANAGE is used for the authenticated epoch takeover.
+    capabilities = {Capability.READ, Capability.PROPOSE, Capability.OWNER_APPROVAL,
+                    Capability.COMMIT, Capability.MANAGE}
+    with ExitStack() as resources:
+        try:
+            gate = NativeStopCasGate(str(root))
+            resources.callback(gate.close)
+            with ExitStack() as unbound:
+                core = CoreAdmission(LocalOwnerAssignment(scope, capabilities, {'research'}, {model},
+                                                           operator_approved=admitted))
+                unbound.callback(core.close)
+                runner = TransactionRunner(core, LocalCoreRecordFactory(root / 'modular-read.sqlite3', core))
+                resources.callback(runner.close)
+                bind_transaction_runner(runner, gate)
+                governor = CoreDualGovernor(core, runner, policy)
+                journal = CoreIntentJournal(CoreWarrantLedger(core, runner, scope), governor)
+                broker = PublicNavigationBroker()
+                question = QuestionMission(root, modular='LIVE', modular_web_agent=True,
+                                           modular_browser_broker=broker, modular_read_journal=journal,
+                                           modular_read_only=True)
+                resources.callback(question.close)
+                unbound.pop_all()  # QuestionMission now owns Core close.
+            host = question.modular.read_host
+            host.current()
+            if broker._source != (host.source['head'], host.source['seal']):
+                raise ExactCallError('READ_SOURCE_CHANGED')
+            # The ModularChat state writer is already held. Preserve a stopped governor.
+            with gate.hold():
+                if governor.inspect(core.local_operator(Capability.READ))['kill']:
+                    raise ExactCallError('READ_EPOCH_CHANGED')
+                governor.start_epoch(core.local_operator(Capability.MANAGE))
+        except (MemoryPatchError, OSError, StopGateUnavailable):
+            raise ExactCallError('READ_HOST_START_HELD') from None
+        yield question
 
 
 def _exact_manager(root, *, free_openrouter):
@@ -86,10 +178,12 @@ class QuestionMission:
                  owner_model_control=False, protected_direct=None, modular=None, modular_web_agent=False,
                  modular_coding_workspace=None, modular_git_factory=None, modular_host_github_app=False,
                  modular_native_host=None, modular_browser_broker=None, spark_p1_site_sha256=None,
-                 modular_read_journal=None):
+                 modular_read_journal=None, modular_read_only=False):
         from main import create_runtime
 
         read_host = None
+        if modular_read_only and (modular_read_journal is None or spark_p1_site_sha256 is not None):
+            raise ExactCallError('READ_PROFILE_DENIED')
         if modular_read_journal is not None:
             from runtime.mission.modular_read import ReadHost
             if (modular != 'LIVE' or not modular_web_agent or modular_native_host is not None
@@ -97,7 +191,7 @@ class QuestionMission:
                     or modular_coding_workspace is not None or protected_direct is not None):
                 raise ExactCallError('READ_PROFILE_DENIED')
             read_host = ReadHost(modular_read_journal)
-            if read_host.ledger.scope != OwnerScope('local', 'operator', 'question', 'assistant'):
+            if read_host.ledger.scope != _QUESTION_SCOPE:
                 raise ExactCallError('READ_PROFILE_DENIED')
         if modular_native_host is not None:
             from runtime.meta_hackathon.runtime_adapter import NativeMobileComposition
@@ -124,15 +218,7 @@ class QuestionMission:
             protected_direct._check_store()
         self._direct_host = protected_direct
         root = Path(state_root)
-        if (not root.is_absolute() or not root.is_dir() or root.resolve() != root
-                or root.is_relative_to(Path(__file__).resolve().parents[2])):
-            raise ExactCallError('PRIVATE_QUESTION_STATE_REQUIRED')
-        info = root.stat()
-        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
-            raise ExactCallError('PRIVATE_QUESTION_STATE_REQUIRED')
-        token = _read_api_file(root / 'operator.env', frozenset({_OPERATOR_TOKEN})).get(_OPERATOR_TOKEN, '')
-        if not re.fullmatch(r'[0-9a-f]{64}', token):
-            raise ExactCallError('PRIVATE_QUESTION_OPERATOR_REQUIRED')
+        token = _question_operator_token(root)
         self._authorization = b'Basic ' + base64.b64encode(b'operator:' + token.encode('ascii'))
         self._browser_sessions = {}
         self.modular = None
@@ -177,8 +263,7 @@ class QuestionMission:
             self._lock, self._sessions, self._closed = RLock(), {}, False
             self.alpha = self.agent = None
             self.private_chat_readiness = False
-            self.scope = (OwnerScope('local', 'operator', 'question', 'assistant') if modular_native_host is None
-                          else modular_native_host.ledger.scope)
+            self.scope = _QUESTION_SCOPE if modular_native_host is None else modular_native_host.ledger.scope
             manager = _exact_manager(root, free_openrouter=True) if modular == 'FREE' else None
             capabilities = {Capability.READ, Capability.PROPOSE, Capability.OWNER_APPROVAL}
             self._modular_effect_approval = modular_coding_workspace is not None or live_coding is not None
@@ -203,11 +288,12 @@ class QuestionMission:
                                            live=ModularOpenRouter() if modular == 'LIVE' else None,
                                            operator_secret=token, web_agent=modular_web_agent,
                                            coding=True if managed else None,
-                                           nosana=ModularNosana(state) if modular == 'LIVE' and not managed else None,
+                                           nosana=ModularNosana(state)
+                                           if modular == 'LIVE' and not (managed or modular_read_only) else None,
                                            github_app=GitHubAppReadProvider(github_root, mode='LIVE')
-                                           if modular_web_agent else None,
+                                           if modular_web_agent and not modular_read_only else None,
                                            browser_broker=modular_browser_broker,
-                                           spark_p1_site_sha256=spark_p1_site_sha256)
+                                           spark_p1_site_sha256=spark_p1_site_sha256, read_only=modular_read_only)
                 self.modular.read_host = read_host
                 self.runtime = (create_runtime(inspection_only=True, borrowed_admission=self.core)
                                 if modular_native_host is None else modular_native_host.runtime)
@@ -942,6 +1028,14 @@ class QuestionMission:
                     raise AdmissionError()
                 principal = self.core.local_operator(capability)
                 self.core.require(principal, capability, scope=self.scope)
+            if self.modular.read_only and path == CHAT:
+                host = self.modular.read_host
+                if host is None:
+                    raise ExactCallError('READ_HOST_REQUIRED')
+                model = payload.get('model') if type(payload) is dict else None
+                if type(model) is not str or model not in principal.model_binding_ids:
+                    raise ExactCallError('READ_MODEL_DENIED')
+                host.current()
 
             reader = None
 
@@ -1129,11 +1223,20 @@ class QuestionMission:
                                         'sha256': hashlib.sha256(data).hexdigest()}]}
         raise ExactCallError('RUN_NOT_FOUND')
 
-    def close(self):
+    def _stop_accepting(self):
         with self._lock:
             self._closed = True
             self._sessions.clear()
             self._browser_sessions.clear()
+
+    def stop_read_requests(self):
+        self._stop_accepting()
+        with self.modular.lock:
+            for cancel in self.modular.pending.values():
+                cancel.cancel()
+
+    def close(self):
+        self._stop_accepting()
         if self.modular is not None:
             self.modular.close()
             if self.modular_native_host is not None:
