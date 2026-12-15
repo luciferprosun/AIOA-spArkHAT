@@ -17300,8 +17300,8 @@
     },
     "runtime/meta_hackathon/runtime_adapter.py": {
       "path": "runtime/meta_hackathon/runtime_adapter.py",
-      "git_blob": "c92de1c0d84762ebc8e62f12476bef09e6789788",
-      "sha256": "adad99b79b861ac883a75b92d66a4e089cbba73045529d2035d467ba9b3aaebc",
+      "git_blob": "6fc87855d6b18efcf5c721400b2b84ab2018e3c5",
+      "sha256": "38c12d38fcdcf9e792556876c6c72d23e15477e0f3f31f1a8bf32d954b027dfb",
       "definitions": [
         {
           "name": "__getattr__",
@@ -17309,131 +17309,131 @@
         },
         {
           "name": "sealed_source_path",
-          "line": 270
+          "line": 269
         },
         {
           "name": "current_source",
-          "line": 284
+          "line": 283
         },
         {
           "name": "OfflineMetaComposition",
-          "line": 302
+          "line": 301
         },
         {
           "name": "_desktop_operator_uid",
-          "line": 389
+          "line": 388
         },
         {
           "name": "NativeMobileComposition",
-          "line": 419
+          "line": 418
         },
         {
           "name": "__init__",
-          "line": 303
+          "line": 302
         },
         {
           "name": "enable_unified",
-          "line": 344
+          "line": 343
         },
         {
           "name": "close",
-          "line": 380
+          "line": 379
         },
         {
           "name": "__init__",
-          "line": 426
+          "line": 425
         },
         {
           "name": "_initialize",
-          "line": 539
+          "line": 538
         },
         {
           "name": "_record_initial_admission",
-          "line": 667
+          "line": 666
         },
         {
           "name": "readiness",
-          "line": 678
+          "line": 677
         },
         {
           "name": "operator_principal",
-          "line": 682
+          "line": 681
         },
         {
           "name": "_chat_authority",
-          "line": 697
+          "line": 696
         },
         {
           "name": "_chat_credit_authority",
-          "line": 717
+          "line": 716
         },
         {
           "name": "qualify_tls",
-          "line": 739
+          "line": 738
         },
         {
           "name": "_require_qualified_operator",
-          "line": 786
+          "line": 785
         },
         {
           "name": "public_settings",
-          "line": 792
+          "line": 791
         },
         {
           "name": "model_calls",
-          "line": 798
+          "line": 797
         },
         {
           "name": "operator_auth_status",
-          "line": 804
+          "line": 803
         },
         {
           "name": "renew_operator",
-          "line": 819
+          "line": 818
         },
         {
           "name": "_renew_foundation",
-          "line": 892
+          "line": 891
         },
         {
           "name": "operator_request",
-          "line": 968
+          "line": 967
         },
         {
           "name": "_operator_request",
-          "line": 977
+          "line": 976
         },
         {
           "name": "_close_native",
-          "line": 1053
+          "line": 1052
         },
         {
           "name": "close",
-          "line": 1111
+          "line": 1110
         },
         {
           "name": "fixture",
-          "line": 325
+          "line": 324
         },
         {
           "name": "record",
-          "line": 670
+          "line": 669
         },
         {
           "name": "inspect",
-          "line": 1040
+          "line": 1039
         },
         {
           "name": "record",
-          "line": 942
+          "line": 941
         },
         {
           "name": "revoke",
-          "line": 1032
+          "line": 1031
         },
         {
           "name": "record",
-          "line": 866
+          "line": 865
         }
       ],
       "symbolic_callees": [
@@ -17672,7 +17672,7 @@
         "x509.load_der_x509_certificate"
       ],
       "call_site_count": 568,
-      "call_sites_sha256": "a174bf19841360c875f27a4e9eb06a838ca5ad03bed575fd608ebcbfaa6637cc"
+      "call_sites_sha256": "9fe191d51d3befa194629d4349fe2ef2067ef051d6ac63afc41d7938859adb60"
     },
     "runtime/mission/dependency_lock.py": {
       "path": "runtime/mission/dependency_lock.py",
