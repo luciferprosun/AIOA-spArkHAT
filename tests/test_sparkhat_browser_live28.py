@@ -9,6 +9,7 @@ from unittest.mock import Mock
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from providers.exact import ExactCallError as PublicWebError
 from runtime.browser_agent.sparkhat_browser.allowlist import Allowlist, BlockedUrl
 from runtime.browser_agent.sparkhat_browser.core import OwnerBrowserSession, read_owner_consent
 from runtime.browser_agent.sparkhat_browser.download_sink import DownloadRejected, DownloadSink
@@ -22,6 +23,7 @@ from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.mobile_gateway.owner_delegation import ApprovalBinding
 from runtime.mobile_gateway.wire import Identity, MobileError
 from runtime.providers.exact import CancellationToken, ExactCallError
+from runtime.tools import public_web
 
 ORIGIN = "http://127.0.0.1:18080"
 APP = ORIGIN + "/app"
@@ -341,6 +343,50 @@ def test_review_changes_stop_expiry_and_cancel(owner):
         execute(later, GOTO, fields, approval.sign(new_review.payload()))
 
 
+def test_owner_effect_with_lost_observation_cannot_replay_its_review(owner, monkeypatch):
+    core, principal, binding, approval, _, _ = owner
+    fixture = FixtureBrowserTools(core, principal, binding, enrollment_generation=1)
+    fixture.enroll(approval.sign(fixture.challenge.payload()))
+    fields = {"url": APP, "selector": "#preview"}
+    review = fixture.prepare(principal, CLICK, fields)
+    signature = approval.sign(review.payload())
+    cancel = CancellationToken()
+    apply = fixture._apply
+    effects = []
+
+    def lose_observation(operation):
+        effects.append(apply(operation))
+        cancel.cancel()
+        return effects[-1]
+
+    with monkeypatch.context() as fault:
+        fault.setattr(fixture, "_apply", lose_observation)
+        with pytest.raises(ExactCallError, match="^CANCELLED$"):
+            execute(fixture, CLICK, fields, signature, cancel=cancel)
+        with pytest.raises(ValueError, match="OWNER_BROWSER_REPLAY_OR_NO_REVIEW"):
+            execute(fixture, CLICK, fields, signature)
+    observed, = effects
+    assert observed == {"url": APP, "preview_clicked": True}
+
+    read = fixture.prepare(principal, INSPECT, {"url": APP})
+    receipt = execute(fixture, INSPECT, {"url": APP}, approval.sign(read.payload()))
+    assert receipt["observation"] == observed and receipt["automatic_retry"] is False
+    assert receipt["review_sha256"] == canonical_sha256(read.payload())
+
+
+def test_google_manual_only_has_no_search_transport(monkeypatch):
+    monkeypatch.setenv("AIOA_SEARCH_PROVIDER", "google")
+    transfer = Mock(side_effect=AssertionError("Manual-only Google reached automated search transport"))
+    monkeypatch.setattr(public_web, "_get", transfer)
+    backends = public_web.search_backends()
+    assert backends["Google"] == "MANUAL_ONLY"
+    assert backends["WWW"] == "SEARCH_PROVIDER_UNAVAILABLE"
+    with pytest.raises(PublicWebError, match="^SEARCH_PROVIDER_UNAVAILABLE$"):
+        public_web.search_pages("offline fixture", CancellationToken(), time.monotonic() + 5,
+                                protected=lambda *_: False)
+    transfer.assert_not_called()
+
+
 def test_commander_projects_hold_without_model_registration():
     from providers.exact import ExactCallError as CommanderError
     from runtime.mission.modular_commander import CommanderTurn, inventory
@@ -369,3 +415,35 @@ def test_manual_handover_releases_browser_without_agent_consent(tmp_path, monkey
     assert result.ok and browser.profile.read_status()["state"] == "resume_required"
     assert read_owner_consent(profile) is None and not session.agent_ready()
     browser.stop.assert_called_once()
+
+
+def test_handover_done_signal_never_authorizes_agent_control(tmp_path, monkeypatch):
+    profile = ProfileManager(tmp_path / "profile")
+    session = OwnerBrowserSession(profile_dir=profile.profile_dir,
+                                  allowlist=Allowlist.from_strings(["127.0.0.1:18080"]))
+    browser = Mock(is_running=True, profile=profile, allowlist=session.allowlist)
+    browser.current_url.return_value = APP
+    new_browser = Mock(return_value=browser)
+    monkeypatch.setattr(session, "_new_browser", new_browser)
+
+    def handover(url):
+        assert url == APP
+        assert not session.agent_ready()
+        profile.signal_done()
+
+    browser.goto.side_effect = handover
+    result = session.begin_owner_login(APP, timeout_s=1)
+    assert result.ok and result.method == "done_file"
+    new_browser.assert_called_once_with(owner_handover=True)
+    browser.goto.assert_called_once_with(APP)
+    browser.stop.assert_called_once()
+    assert profile.read_status()["state"] == "resume_required"
+    assert read_owner_consent(profile.profile_dir) is None
+    for action, args in (
+        (session.inspect, ()), (session.click, ("#preview",)), (session.type_text, ("#preview", "fixture")),
+    ):
+        with pytest.raises(RuntimeError, match="OWNER_CONSENT_REQUIRED"):
+            action(*args)
+    browser.inspect.assert_not_called()
+    browser.click.assert_not_called()
+    browser.type_text.assert_not_called()

@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from providers.exact import CancellationToken
+from providers.exact import CancellationToken, ExactCallError
 from runtime.browser_agent.chrome_process_read import ChromiumLifecycle
 from runtime.browser_agent.sparkhat_browser import p1_broker, p1_launch, p1_worker
 from runtime.browser_agent.sparkhat_browser.allowlist import BlockedUrl
@@ -120,6 +120,53 @@ class ConnectPolicyTests(unittest.TestCase):
         self.assertEqual(budget.receipt()["attempts"], 1)
         self.assertEqual(budget.receipt()["wire_bytes"],
                          len(_HEADER + payload + answer + p1_broker._TUNNEL_ACK))
+
+    def test_denied_resolution_changed_binding_or_peer_never_acknowledges_tunnel(self):
+        granted = scope()
+        address = ("93.184.216.34", 443)
+        for fault, error, reason in (
+            ("resolver", ExactCallError, "WEB_DNS_DENIED"),
+            ("binding", BlockedUrl, "SYSTEM_EGRESS_UNVERIFIED"),
+            ("peer", BlockedUrl, "P1_PUBLIC_PEER_CHANGED"),
+        ):
+            with self.subTest(fault=fault):
+                client = Mock()
+                client.getsockopt.return_value = struct.pack("3i", 99, os.getuid(), os.getgid())
+                client.recv.return_value = _HEADER
+                answer = ("192.0.2.1", 443) if fault == "resolver" else address
+                with patch.object(p1_broker, "memory_readback", return_value=(800 * 1024, 0)), \
+                        patch.object(socket, "getaddrinfo", return_value=[
+                            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", answer),
+                        ]) as resolve, \
+                        patch.object(socket, "socket") as dial, \
+                        patch.object(PublicProcessBinding, "admit_relay", return_value=True), \
+                        patch.object(PublicProcessBinding, "_active", return_value=fault != "binding"):
+                    budget = p1_broker.QualificationBudget(CancellationToken(), granted.expires)
+                    broker = p1_broker.ConnectBroker(granted, budget, object.__new__(PublicProcessBinding))
+                    peer = dial.return_value.__enter__.return_value
+                    peer.getpeername.return_value = ("93.184.216.35", 443)
+                    broker.reserve_attempt()
+                    with self.assertRaisesRegex(error, reason):
+                        broker.serve(client)
+                    with self.assertRaisesRegex(BlockedUrl, "P1_BROKER_SPENT"):
+                        broker.serve(client)
+                    resolve.assert_called_once_with("www.iana.org.", 443, type=socket.SOCK_STREAM)
+                    if fault == "resolver":
+                        dial.assert_not_called()
+                    else:
+                        dial.assert_called_once_with(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
+                        dial.return_value.__exit__.assert_called_once()
+                    if fault == "peer":
+                        peer.connect.assert_called_once_with(address)
+                        peer.getpeername.assert_called_once_with()
+                    else:
+                        peer.connect.assert_not_called()
+                    client.sendall.assert_not_called()
+                    peer.sendall.assert_not_called()
+                    with self.assertRaisesRegex(BlockedUrl, "P1_PUBLIC_PEER_UNVERIFIED"):
+                        _ = broker.peer_readback
+                    self.assertEqual(budget.receipt()["attempts"], 1)
+                    self.assertEqual(budget.receipt()["wire_bytes"], len(_HEADER))
 
 
 class CompositionTests(unittest.TestCase):

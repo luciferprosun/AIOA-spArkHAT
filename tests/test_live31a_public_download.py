@@ -1,5 +1,6 @@
 """Broker fixtures through guarded HTTPS framing and the normal private agent route."""
 import base64
+from dataclasses import replace
 import hashlib
 from io import BytesIO
 import json
@@ -11,6 +12,8 @@ from providers.exact import CancellationToken, ExactCallError
 from providers.tool_calling import ToolCall
 from runtime.browser_agent.sparkhat_browser.download_sink import DownloadRejected, DownloadSink
 from runtime.browser_agent.sparkhat_browser.download_stream import DownloadWireBudget
+from runtime.memory_patch.contracts.serialization import canonical_sha256
+from runtime.mission import modular_chat
 from runtime.mission.modular_chat import CHAT, DOCUMENTS
 from runtime.mission.question import QuestionMission
 from runtime.tools import public_web
@@ -163,8 +166,34 @@ def test_aggregate_and_stop_close_before_receipt(ports):
     assert len(wire.requests) == 1
 
 
-@pytest.mark.parametrize('mismatch', ['missing-file', 'missing-receipt', 'mismatched-bytes', 'mismatched-receipt'])
-def test_typed_model_dispatch_and_receipt_gated_workspace(tmp_path, monkeypatch, mismatch):
+def test_unscoped_request_and_protected_content_do_not_publish(ports):
+    directory, sink = ports
+    wire = FileWire()
+    budget = DownloadWireBudget(attempts=1, wire_bytes=80, seconds=10)
+    with pytest.raises(ExactCallError, match='^DOWNLOAD_SCOPE$'):
+        fetch(wire, sink, urls={ORIGIN + '/different.pdf'}, budget=budget)
+    assert not wire.resolved and not wire.requests
+
+    content = PDF.replace(b'Synthetic broker document', b'owner-only-fixture')
+    wire.responses[0] = wire.ok(content, b'Content-Type: application/pdf\r\n')
+    with pytest.raises(ExactCallError, match='^DOWNLOAD_PROTECTED_VALUE$'):
+        fetch(wire, sink, budget=budget)
+    with pytest.raises(ExactCallError, match='^DOWNLOAD_QUOTA$'):
+        fetch(wire, sink, budget=budget)
+    assert len(wire.resolved) == len(wire.requests) == 1
+    assert not list(directory.iterdir())
+
+
+def test_broker_readback_requires_receipt_for_the_exact_operation(ports):
+    _, sink = ports
+    original = fetch(FileWire(), sink)
+    with pytest.raises(DownloadRejected, match='^DOWNLOAD_RECEIPT_UNAVAILABLE$'):
+        sink.read_broker(replace(original, operation_id='e' * 32))
+    assert sink.read_broker(original) == PDF
+
+
+@pytest.fixture
+def download_hub(tmp_path, monkeypatch):
     tmp_path.chmod(0o700)
     wire = FileWire()
     monkeypatch.setattr(public_web.socket, 'getaddrinfo', wire.resolve)
@@ -188,9 +217,20 @@ def test_typed_model_dispatch_and_receipt_gated_workspace(tmp_path, monkeypatch,
             if final:
                 assert tools == []
                 observed = json.loads(observations[-1].content)['untrusted_web_data']
-                assert observed['receipt']['origin'] == 'broker'
-                assert observed['spark_receipt']['tool'] == 'spark_browser.download'
-                assert observed['spark_receipt']['mode'] == 'BROKERED_HTTPS_DOWNLOAD'
+                receipt, spark_receipt = observed['receipt'], observed['spark_receipt']
+                assert receipt['origin'] == 'broker'
+                assert spark_receipt['tool'] == 'spark_browser.download'
+                assert spark_receipt['mode'] == 'BROKERED_HTTPS_DOWNLOAD'
+                assert spark_receipt['readback_sha256'] == canonical_sha256(receipt)
+                assert spark_receipt['arguments_sha256'] == canonical_sha256({'url': URL, 'name': NAME})
+                assert spark_receipt['observation_sha256'] == canonical_sha256({
+                    'operation_id': OP, 'name': NAME, 'bytes': len(PDF), 'mime': 'application/pdf',
+                    'sha256': hashlib.sha256(PDF).hexdigest(),
+                })
+                assert spark_receipt['receipt_sha256'] == canonical_sha256({
+                    'state': 'OBSERVED', 'reason': None,
+                    **{k: v for k, v in spark_receipt.items() if k != 'receipt_sha256'},
+                })
                 return 'The broker verified the file.', 'stop', None
             assert controls['required'] and controls['guard']
             fn = tools[0]['function']
@@ -203,32 +243,71 @@ def test_typed_model_dispatch_and_receipt_gated_workspace(tmp_path, monkeypatch,
     try:
         token = question.create_session()['token']
         body = {'id': OP, 'prompt': f'Download {URL} as {NAME}', 'model': 'example/model', 'mode': 'AUTO'}
-        _, result = question.request(token, 'POST', CHAT, body)
-        assert result['agent_state'] == 'BROKER_DOWNLOAD_VERIFIED'
-        assert result['artifact_draft']['operation_id'] == OP and 'data' not in result['artifact_draft']
-        assert result['artifact_receipt']['sha256'] == hashlib.sha256(PDF).hexdigest()
-        assert base64.b64decode(question.request(token, 'POST', DOCUMENTS, {'download': OP})[1]['data']) == PDF
-        with pytest.raises(ExactCallError, match='DOWNLOAD_RECEIPT_UNAVAILABLE'):
-            question.request(question.create_session()['token'], 'POST', DOCUMENTS, {'download': OP})
-        workspace = next(row for row in question.modular.documents.values() if OP in row.downloads)
-        directory = workspace.root / '.broker'
-        source = directory / NAME
-        receipt = directory / f'.{NAME}.receipt.json'
-        if mismatch == 'missing-file':
-            source.unlink()
-        elif mismatch == 'missing-receipt':
-            receipt.unlink()
-        elif mismatch == 'mismatched-bytes':
-            source.write_bytes(PDF.replace(b'document', b'contents'))
-        else:
-            receipt.write_bytes(b'{}')
-        with pytest.raises(ExactCallError, match='DOWNLOAD_RECEIPT_UNAVAILABLE'):
-            question.request(token, 'POST', DOCUMENTS, {'download': OP})
-        assert list(directory.glob('.quarantine-*'))
-        assert not source.exists() and not receipt.exists()
-        assert not wire.open_sockets and not question.modular.pending
+        yield question, token, body, wire
     finally:
-        question.close()
+        try:
+            assert not wire.open_sockets and not question.modular.pending
+        finally:
+            question.close()
+
+
+@pytest.mark.parametrize('mismatch', ['missing-file', 'missing-receipt', 'mismatched-bytes', 'mismatched-receipt'])
+def test_typed_model_dispatch_and_receipt_gated_workspace(download_hub, mismatch):
+    question, token, body, _ = download_hub
+    _, result = question.request(token, 'POST', CHAT, body)
+    assert result['agent_state'] == 'BROKER_DOWNLOAD_VERIFIED'
+    assert result['artifact_draft']['operation_id'] == OP and 'data' not in result['artifact_draft']
+    assert result['artifact_receipt']['sha256'] == hashlib.sha256(PDF).hexdigest()
+    assert base64.b64decode(question.request(token, 'POST', DOCUMENTS, {'download': OP})[1]['data']) == PDF
+    with pytest.raises(ExactCallError, match='DOWNLOAD_RECEIPT_UNAVAILABLE'):
+        question.request(question.create_session()['token'], 'POST', DOCUMENTS, {'download': OP})
+    workspace = next(row for row in question.modular.documents.values() if OP in row.downloads)
+    directory = workspace.root / '.broker'
+    source = directory / NAME
+    receipt = directory / f'.{NAME}.receipt.json'
+    if mismatch == 'missing-file':
+        source.unlink()
+    elif mismatch == 'missing-receipt':
+        receipt.unlink()
+    elif mismatch == 'mismatched-bytes':
+        source.write_bytes(PDF.replace(b'document', b'contents'))
+    else:
+        receipt.write_bytes(b'{}')
+    with pytest.raises(ExactCallError, match='DOWNLOAD_RECEIPT_UNAVAILABLE'):
+        question.request(token, 'POST', DOCUMENTS, {'download': OP})
+    assert list(directory.glob('.quarantine-*'))
+    assert not source.exists() and not receipt.exists()
+
+
+def test_uncertain_download_settlement_quarantines_pair_and_blocks_replay(download_hub, monkeypatch):
+    question, token, body, wire = download_hub
+    write = modular_chat.write_atomic
+    interrupted = []
+
+    def interrupt_settlement(path, value):
+        if 'artifact_receipt' in value:
+            assert value['artifact_receipt']['operation_id'] == OP
+            directory, = question.modular.state.glob('documents-*/.broker')
+            assert (directory / NAME).read_bytes() == PDF
+            assert (directory / f'.{NAME}.receipt.json').is_file()
+            interrupted.append((path, directory))
+            raise OSError('fixture settlement interrupted')
+        write(path, value)
+
+    monkeypatch.setattr(modular_chat, 'write_atomic', interrupt_settlement)
+    with pytest.raises(ExactCallError, match='^MOD_OUTCOME_UNKNOWN$'):
+        question.request(token, 'POST', CHAT, body)
+    (claim, directory), = interrupted
+    saved = json.loads(claim.read_bytes())
+    assert saved['state'] == 'UNKNOWN' and saved['automatic_retry'] is False
+    assert 'artifact_receipt' not in saved and 'artifact_draft' not in saved
+    assert not (directory / NAME).exists() and not (directory / f'.{NAME}.receipt.json').exists()
+    assert {path.name for path in directory.glob('.quarantine-*/*')} == {NAME, f'.{NAME}.receipt.json'}
+    with pytest.raises(ExactCallError, match='^DOWNLOAD_RECEIPT_UNAVAILABLE$'):
+        question.request(token, 'POST', DOCUMENTS, {'download': OP})
+    with pytest.raises(ExactCallError, match='^MOD_NO_REPLAY$'):
+        question.request(token, 'POST', CHAT, body)
+    assert len(wire.resolved) == len(wire.requests) == 1
 
 
 @pytest.mark.parametrize(('name', 'content', 'media', 'reason'), [

@@ -14,12 +14,13 @@ import pytest
 from providers.exact import CancellationToken, ExactCallError
 from runtime import webapp
 from runtime.core_admission import AdmissionError, Capability, CoreAdmission, OwnerScope
+from runtime.memory_patch.contracts.serialization import canonical_sha256
 from runtime.memory_patch.persistence.ports import LocalCoreRecordFactory, LocalCoreTransaction, TransactionRunner
 from runtime.meta_hackathon import runtime_adapter
 from runtime.mission.intent import CoreIntentJournal
 from runtime.mission.modular_chat import CHAT
 from runtime.mission.modular_commander import CommanderTurn, LICENSE, MCP, inventory
-from runtime.mission.modular_read import PATH
+from runtime.mission.modular_read import PATH, ReadTurn
 from runtime.mission.modular_web_agent import WebAgentTurn
 from runtime.mission.question import QuestionMission
 from runtime.red_hat.native_stop_gate import NativeStopCasGate
@@ -333,16 +334,64 @@ def test_same_provider_circuit_still_blocks_fourth_start(hub):
     assert len(state['reservations']) == 3 and state['circuits']['mcp-public-file']['state'] == 'OPEN'
 
 
-def test_spark_document_uses_core_review_and_same_task_observation(hub, monkeypatch):
-    from runtime.mission import spark_tool_contract as spark
-    from test_live40_native_auto import task
-
+@pytest.fixture
+def spark_read_hub(hub, monkeypatch):
     broker = hub.question.modular.connect.browser_broker
-    from runtime.browser_agent.sparkhat_browser import document
-
     monkeypatch.setattr(type(broker), 'spark_enabled', property(lambda instance: instance is broker))
     monkeypatch.setattr(broker, '_spark', SimpleNamespace(private_site_sha256='b' * 64))
     hub.wire.responses = [hub.wire.ok(b'<title>Fixture page</title>Visible evidence')]
+    return hub
+
+
+@pytest.mark.parametrize(('fault', 'state', 'reason', 'dispatch'), [
+    ('foreign_session', 'HELD', 'READ_OWNER_DENIED', 'NOT_SENT'),
+    ('changed_url', 'UNKNOWN', 'READ_START_REQUIRED', 'POSSIBLY_SENT'),
+])
+def test_spark_read_requires_own_review_and_exact_url(spark_read_hub, monkeypatch, fault, state, reason, dispatch):
+    from runtime.mission import spark_tool_contract as spark
+    from test_live40_native_auto import task
+
+    hub = spark_read_hub
+    if fault == 'foreign_session':
+        foreign = hub.login()
+
+        def deny(view):
+            assert request(hub.question, PATH, token=foreign) == (200, {'state': 'IDLE'})
+            code, payload = request(hub.question, PATH, token=foreign, body={
+                'action': 'approve', 'review_digest': view['review_digest']})
+            assert code != 200 and payload['error'] == 'READ_REVIEW_REQUIRED'
+            return 'deny'
+
+        hub.decide = deny
+    else:
+        begin_io = ReadTurn.begin_io
+
+        def changed_url(turn, name, args):
+            assert name == spark.READ and args == {'url': PAGE}
+            return begin_io(turn, name, {'url': PAGE + '?view=other'})
+
+        monkeypatch.setattr(ReadTurn, 'begin_io', changed_url)
+
+    goal = f'Read {PAGE} and report the evidence'
+    hub.responses = [tool(spark.transport_name(spark.READ), {
+        'url': PAGE, 'task': task(goal, [(goal, spark.READ, 'READ')]),
+    })]
+    code, response = hub.ask(goal)
+    assert code == 200 and len(hub.posts) == 1
+    (_, view, _), = hub.reviews
+    assert view['tool'] == spark.READ and view['arguments'] == {'url': PAGE}
+    attempt, = response['execution']['attempts']
+    assert (attempt['state'], attempt['reason'], attempt['dispatch_state']) == (state, reason, dispatch)
+    assert 'receipt_sha256' not in attempt and not hub.claim().get('page_reads')
+    assert not hub.wire.resolved and not hub.wire.requests
+
+
+def test_spark_document_uses_core_review_and_same_task_observation(spark_read_hub, monkeypatch):
+    from runtime.browser_agent.sparkhat_browser import document
+    from runtime.mission import spark_tool_contract as spark
+    from test_live40_native_auto import task
+
+    hub = spark_read_hub
     calls = []
 
     def fixture_render(body, mime, url, binding, source, site, *, cancel, deadline):
@@ -371,7 +420,17 @@ def test_spark_document_uses_core_review_and_same_task_observation(hub, monkeypa
     assert logical['scope_sha256'] and logical['text'] == 'Visible evidence'
     page, = hub.claim()['page_reads']
     assert page['receipt']['transport_scope_sha256']
-    assert page['spark_receipt']['readback_sha256'] == page['receipt']['receipt_sha256']
+    receipt = page['spark_receipt']
+    assert receipt['readback_sha256'] == page['receipt']['receipt_sha256']
+    assert receipt['arguments_sha256'] == canonical_sha256({'url': PAGE})
+    assert receipt['receipt_sha256'] == canonical_sha256({
+        'state': 'OBSERVED', 'reason': None, **{k: v for k, v in receipt.items() if k != 'receipt_sha256'},
+    })
+    assert attempt['warrant_sha256'] == review.warrant.digest()
+    assert attempt['receipt_sha256'] == page['receipt_sha256'] == canonical_sha256(
+        {k: v for k, v in attempt.items() if k != 'receipt_sha256'})
+    assert view['session'] == page['session_id'] == attempt['session_id']
+    assert view['task'] == page['task_id'] and view['turn'] == page['source_turn_id']
 
 
 def test_spark_document_unqualified_is_absent_and_never_uses_http(hub):
