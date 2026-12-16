@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from threading import Event, Thread
+from uuid import uuid4
 
 import pytest
 
@@ -13,7 +14,8 @@ from runtime.browser_agent import agent_preview_worker as worker
 from runtime.browser_agent import chrome_process_read as chrome
 from runtime.browser_agent import public_navigation as navigation
 from runtime.memory_patch.contracts.serialization import canonical_sha256
-from runtime.mission.modular_connect import PATH
+from runtime.mission import spark_tool_contract as spark
+from runtime.mission.modular_connect import PATH, Service
 from runtime.mission.question import QuestionMission
 from runtime.tools import public_web
 from test_spark_public_navigation import ORIGIN, PUBLIC_IP, REQUEST_ID, WireFixture, saved
@@ -116,6 +118,176 @@ def request(question, token, *, operation=navigation.CHROMIUM_OPERATION, **field
     payload = {'service': 'browser_document', 'id': REQUEST_ID, 'action': 'read',
                'operation': operation, 'arguments': {'url': ORIGIN + '/start', 'origin': ORIGIN}, **fields}
     return question.request(token, 'POST', PATH, payload)[1]
+
+
+def open_spark_document(question, token, wire):
+    wire.responses[0] = wire.ok(b'<main><a href="/guide/../details"><b>Read</b> details</a>'
+                                b'<a href="/other" target="_blank">Popup</a>'
+                                b'<form action="/submit"><a href="/submit">Submit</a></form>'
+                                b'<button role="link">Fake link</button></main>')
+    result = request(question, token, id=uuid4().hex, navigation='open')
+    return result['spark_snapshot']
+
+
+def approve_spark_click(question, token, snapshot, **overrides):
+    args = {'reference': snapshot['elements'][0]['reference'], 'observation_sha256': snapshot['snapshot_sha256']}
+    return question.request(token, 'POST', PATH, {
+        'service': 'browser_document', 'id': uuid4().hex, 'action': 'approve', 'operation': spark.CLICK,
+        'arguments': args, 'scope': {'method': 'GET', 'url': ORIGIN + '/details'}, **overrides,
+    })[1]
+
+
+def test_spark_link_click_settles_exact_owner_get_and_replaces_snapshot(offline_hub):
+    from runtime.memory_patch.contracts.serialization import canonical_json_bytes
+    from runtime.mission.dom_outline import MAX_OBSERVATION_BYTES
+
+    question, token, _, wire, process = offline_hub
+    before = open_spark_document(question, token, wire)
+    element, = before['elements']
+    assert element == {'role': 'link', 'operation': 'click', 'label': 'Read details', 'reference': element['reference']}
+    assert len(element['reference']) == 32 and '/details' not in json.dumps(before)
+    wire.answers.append((PUBLIC_IP,))
+    wire.responses = [wire.ok(b'<main><a href="/start">Back</a></main>')]
+    result = approve_spark_click(question, token, before, id='a' * 32)
+    after = result['observation']
+    assert result['state'] == 'OBSERVED' and result['receipt']['mode'] == 'OFFLINE_FIXTURE'
+    assert result['readback']['receipt_sha256'] == result['receipt']['readback_sha256']
+    assert after['url'] == ORIGIN + '/details' and after['generation'] == before['generation'] + 1
+    assert after['tab'] == before['tab'] and after['elements'][0]['label'] == 'Back'
+    assert result['receipt']['observation_sha256'] == canonical_sha256(after)
+    assert after['snapshot_sha256'] == canonical_sha256(after, exclude_fields={'snapshot_sha256'})
+    assert len(canonical_json_bytes(after)) <= MAX_OBSERVATION_BYTES
+    assert [row.split(b'\r\n', 1)[0] for row in wire.requests] == [b'GET /start HTTP/1.1', b'GET /details HTTP/1.1']
+    assert len(process.fds) == 2
+    saved = json.loads((question.modular.state / ('connect-' + 'a' * 32 + '.json')).read_bytes())['receipt']
+    assert saved['state'] == 'OBSERVED' and saved['automatic_retry'] is False
+    assert saved['spark_receipt_sha256'] == result['receipt']['receipt_sha256']
+    assert '/details' not in json.dumps(saved)
+    with pytest.raises(ExactCallError, match='SPARK_REFERENCE_DENIED'):
+        approve_spark_click(question, token, before)
+    with pytest.raises(ExactCallError, match='CONNECT_NO_REPLAY'):
+        approve_spark_click(question, token, after, id='a' * 32, scope={'method': 'GET', 'url': ORIGIN + '/start'})
+    assert len(wire.requests) == 2
+
+
+@pytest.mark.parametrize(('fault', 'reason'), [
+    ('foreign-session', 'SPARK_REFERENCE_DENIED'),
+    ('old-tab', 'SPARK_REFERENCE_DENIED'),
+    ('forged-reference', 'SPARK_REFERENCE_DENIED'),
+    ('changed-digest', 'SPARK_REFERENCE_DENIED'),
+    ('wrong-target', 'SPARK_LINK_SCOPE_DENIED'),
+    ('post', 'SPARK_LINK_SCOPE_DENIED'),
+    ('type', 'CONNECT_INVALID_REQUEST'),
+    ('stop', 'SPARK_REFERENCE_DENIED'),
+    ('disconnect', 'SPARK_REFERENCE_DENIED'),
+    ('non-fixture', navigation.LINK_QUALIFICATION_REQUIRED),
+])
+def test_spark_link_denials_do_not_claim_or_reach_transport(offline_hub, fault, reason):
+    question, token, _, wire, process = offline_hub
+    before = open_spark_document(question, token, wire)
+    if fault == 'foreign-session':
+        token = question.create_session()['token']
+    if fault == 'old-tab':
+        wire.answers.append((PUBLIC_IP,))
+        wire.responses.append(wire.ok())
+        assert open_spark_document(question, token, wire)['tab'] != before['tab']
+    if fault == 'forged-reference':
+        reference = before['elements'][0]['reference']
+        before['elements'][0]['reference'] = ('1' if reference.startswith('0') else '0') + reference[1:]
+    if fault == 'changed-digest':
+        before['snapshot_sha256'] = '0' * 64
+    if fault == 'stop':
+        question.request(token, 'POST', '/api/mod/stop', {})
+    if fault == 'disconnect':
+        question.request(token, 'POST', PATH, {'service': 'browser_document', 'action': 'disconnect'})
+    if fault == 'non-fixture':
+        question.modular.connect.browser_broker = navigation.PublicNavigationBroker(offline_wire=wire)
+    kwargs = {
+        'wrong-target': {'scope': {'method': 'GET', 'url': ORIGIN + '/other'}},
+        'post': {'scope': {'method': 'POST', 'url': ORIGIN + '/details'}},
+        'type': {'operation': spark.TYPE},
+    }.get(fault, {})
+    counts = len(wire.resolved), len(wire.requests), len(process.fds)
+    with pytest.raises(ExactCallError, match=reason):
+        approve_spark_click(question, token, before, id='a' * 32, **kwargs)
+    assert counts == (len(wire.resolved), len(wire.requests), len(process.fds))
+    assert not (question.modular.state / ('connect-' + 'a' * 32 + '.json')).exists()
+
+
+@pytest.mark.parametrize(('fault', 'reason', 'requests'), [
+    ('same-origin-redirect', 'WEB_REDIRECT_DENIED', 2),
+    ('cross-origin-redirect', 'WEB_REDIRECT_DENIED', 2),
+    ('changed-source-digest', 'SPARK_SNAPSHOT_SOURCE_UNVERIFIED', 2),
+    ('changed-readback-target', 'BROWSER_READBACK_DENIED', 2),
+    ('late-stop', 'CANCELLED', 2),
+    ('late-grant-revocation', 'SPARK_LINK_GRANT_REVOKED', 1),
+])
+def test_spark_link_unknown_consumes_snapshot_and_prevents_replay(offline_hub, monkeypatch, fault, reason, requests):
+    question, token, _, wire, process = offline_hub
+    before = open_spark_document(question, token, wire)
+    wire.answers.append((PUBLIC_IP,))
+    wire.responses.append(wire.ok())
+    if fault.endswith('redirect'):
+        location = b'/other' if fault == 'same-origin-redirect' else b'https://www.example.net/other'
+        wire.responses[0] = wire.redirect(location)
+    if fault == 'changed-source-digest':
+        observe = public_web.DocumentLinkStep.observe
+
+        def altered_capture(step, *args):
+            observe(step, *args)
+            step.body_sha256 = '0' * 64
+
+        monkeypatch.setattr(public_web.DocumentLinkStep, 'observe', altered_capture)
+    if fault == 'changed-readback-target':
+        render = navigation.PublicNavigationBroker.render
+
+        def altered_readback(broker, *args, **kwargs):
+            result = render(broker, *args, **kwargs)
+            return replace(result, document=replace(result.document, final_url=ORIGIN + '/other'))
+
+        monkeypatch.setattr(navigation.PublicNavigationBroker, 'render', altered_readback)
+    if fault == 'late-stop':
+        process.before_ack = lambda _: question.request(token, 'POST', '/api/mod/stop', {})
+    if fault == 'late-grant-revocation':
+        wrap = wire.wrap_socket
+
+        def revoke(*args, **kwargs):
+            registry = question.modular.connect
+            with registry.chat.lock:
+                session = question._sessions[token].identity_sha256
+                registry.sessions[session][Service.BROWSER_DOCUMENT].grant = None
+            return wrap(*args, **kwargs)
+
+        wire.wrap_socket = revoke
+    with pytest.raises(ExactCallError, match=reason):
+        approve_spark_click(question, token, before, id='a' * 32)
+    claim = json.loads((question.modular.state / ('connect-' + 'a' * 32 + '.json')).read_bytes())['receipt']
+    assert (claim['state'], claim['reason'], claim['automatic_retry']) == ('UNKNOWN', reason, False)
+    assert len(wire.requests) == requests and len(wire.resolved) == 2
+    with pytest.raises(ExactCallError, match='SPARK_REFERENCE_DENIED'):
+        approve_spark_click(question, token, before, id='a' * 32)
+    with pytest.raises(ExactCallError, match='SPARK_REFERENCE_DENIED'):
+        approve_spark_click(question, token, before)
+    assert len(wire.requests) == requests and not wire.open_sockets and not question.modular.pending
+
+
+def test_spark_snapshot_bounds_labels_and_omits_protected_or_ambiguous_links(offline_hub):
+    from runtime.memory_patch.contracts.serialization import canonical_json_bytes
+
+    question, token, _, wire, _ = offline_hub
+    label = ('🙂&quot;' * 40).encode()
+    wire.responses[0] = wire.ok(
+        b'<a href="/secret" aria-label="' + b'f' * 64 + b'">Private label</a>'
+        b'<a href="/%2e%2e/path">Ambiguous target</a>'
+        b'<a href="/first" href="/second">Duplicate href</a>'
+        + b''.join(b'<a href="/page-%d">' % index + label + b'</a>' for index in range(20)))
+    result = request(question, token, navigation='open')['spark_snapshot']
+    assert result['truncated'] and 0 < len(result['elements']) < 16
+    assert len(canonical_json_bytes(result)) <= spark.MAX_OBSERVATION_BYTES
+    for element in result['elements']:
+        assert len(element['label'].encode()) <= spark.MAX_LABEL_BYTES
+        assert element['label'].startswith('🙂"')
+    assert len(wire.requests) == 1
 
 
 def test_broker_fed_document_is_bound_passive_and_fixture_labelled(offline_hub):

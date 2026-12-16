@@ -1,6 +1,6 @@
 """Anonymous HTTPS document and public index reads for the private agent."""
 import http.client
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date
@@ -182,7 +182,7 @@ class _DownloadHTTPResponse(_SettlementHTTPResponse):
 
 def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, origin=None,
          offline_wire=None, origin_pins=None, file_response=None, allowed_urls=None, exact_query=False,
-         request_admission=None):
+         request_admission=None, send_fence=None):
     def check():
         cancel.check(deadline)
 
@@ -249,10 +249,11 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
                     if parsed.path != _SEARCH_ENDPOINTS[_SEARCH_HOST] or offline_wire is not None:
                         raise ExactCallError('WEB_URL_DENIED')
                     headers['X-Subscription-Token'] = _brave_key()
-                check()
-                if request_admission is not None:
-                    request_admission('GET', url)
-                connection.request('GET', target, headers=headers)
+                with send_fence if send_fence is not None else nullcontext():
+                    check()
+                    if request_admission is not None:
+                        request_admission('GET', url)
+                    connection.request('GET', target, headers=headers)
                 with connection.getresponse() as response:
                     check()
                     if response.status in (301, 302, 303, 307, 308):
@@ -406,24 +407,35 @@ class _PageLinks(HTMLParser):
     _VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta',
              'param', 'source', 'track', 'wbr'}
 
-    def __init__(self, base, origin, protected):
+    def __init__(self, base, origin, protected, *, semantic=False):
         super().__init__(convert_charrefs=True)
         self.base, self.origin, self.protected = base, origin, protected
         self.links = []
         self.has_base = False
         self.suppressed = []
+        self.semantic = semantic
+        self.anchors = {}
+        self.anchor_text = None
+        self.truncated = False
 
     def handle_starttag(self, tag, attrs):
+        if tag == 'a':
+            self.anchor_text = None
         if tag == 'base' and any(name == 'href' for name, _ in attrs):
             self.has_base = True
         if tag in self._VOID:
+            if tag == 'br':
+                self.handle_data(' ')
             return
         if self.suppressed or tag in self._INERT or any(
                 name in ('style', 'hidden', 'inert') or name == 'aria-hidden' and value == 'true'
                 for name, value in attrs):
             self.suppressed.append(tag)
             return
-        if tag != 'a' or len(self.links) >= 16 or self.has_base:
+        if tag != 'a' or self.has_base:
+            return
+        if len(self.links) >= 16:
+            self.truncated = True
             return
         if any(name in ('download', 'ping', 'target') or name.startswith('on')
                for name, _ in attrs):
@@ -444,20 +456,46 @@ class _PageLinks(HTMLParser):
             return
         if destination != self.base and destination not in self.links and not self.protected(unquote(destination)):
             self.links.append(destination)
+            if self.semantic:
+                self._retain_anchor(destination, attrs)
+
+    def _retain_anchor(self, destination, attrs):
+        from runtime.browser_agent.sparkhat_browser.session_urls import _parse_url
+
+        attributes = dict(attrs)
+        if len(attributes) != len(attrs) or (attributes.get('aria-hidden') or '').strip().lower() == 'true':
+            return
+        try:
+            target, _, _ = _parse_url(destination)
+        except ValueError:
+            return
+        if target != self.base and target not in self.anchors:
+            self.anchor_text = []
+            self.anchors[target] = (attributes.get('aria-label'), self.anchor_text, attributes.get('title'))
 
     def handle_endtag(self, tag):
+        if tag == 'a':
+            self.anchor_text = None
         if self.suppressed and self.suppressed[-1] == tag:
             self.suppressed.pop()
+
+    def handle_data(self, data):
+        if self.anchor_text is not None and not self.suppressed:
+            self.anchor_text.append(data)
 
 
 class DocumentLinkStep:
     """Capture one existing broker GET and carry its DNS pins to the next owner click."""
-    def __init__(self, url, origin, pins=()):
+    def __init__(self, url, origin, pins=(), *, semantic=False, send_fence=None):
         self.url, self.origin = url, origin
         self.pins = set(pins)
+        self.semantic = semantic
+        self.send_fence = send_fence
         self.used = False
         self.final_url = self.body_sha256 = None
         self.links = ()
+        self.anchors = ()
+        self.anchors_truncated = False
 
     @contextmanager
     def capture(self):
@@ -471,10 +509,25 @@ class DocumentLinkStep:
 
     def observe(self, final_url, content_type, body, protected):
         if content_type == 'text/html':
-            parser = _PageLinks(final_url, self.origin, protected)
-            parser.feed(body.decode('utf-8', 'replace'))
-            parser.close()
-            self.links = () if parser.has_base else tuple(parser.links)
+            labeled = False
+            if self.semantic:
+                from runtime.mission.spark_tool_contract import MAX_SOURCE_BYTES
+
+                labeled = len(body) <= MAX_SOURCE_BYTES
+            parser = _PageLinks(final_url, self.origin, protected, semantic=labeled)
+            try:
+                parser.feed(body.decode('utf-8', 'replace'))
+                parser.close()
+            except AssertionError:
+                if not self.semantic:
+                    raise
+                self.anchors_truncated = True
+            else:
+                if not parser.has_base:
+                    self.links = tuple(parser.links)
+                    self.anchors = tuple((target, explicit, ''.join(parts), title)
+                                         for target, (explicit, parts, title) in parser.anchors.items())
+                    self.anchors_truncated = self.semantic and (not labeled or parser.truncated)
         self.final_url = final_url
         self.body_sha256 = hashlib.sha256(body).hexdigest()
 
@@ -492,6 +545,7 @@ def fetch_origin_document(url, origin, cancel, deadline, *, protected, offline_w
                                            origin=origin, offline_wire=offline_wire,
                                            origin_pins=step.pins if step is not None else None,
                                            **({'exact_query': True} if exact_query else {}),
+                                           **({'send_fence': step.send_fence} if step and step.send_fence else {}),
                                            **({'request_admission': request_admission} if request_admission else {}))
     if step is not None:
         step.observe(final_url, content_type, body, protected)

@@ -22,6 +22,7 @@ TRANSPORT = 'MEDIATED_HTTPS_DOCUMENT'
 CHROMIUM_OPERATION = 'browser_chromium_document_read'
 CHROMIUM_TRANSPORT = 'BROKER_FED_CHROMIUM_DOCUMENT'
 LIVE_BLOCKER = 'CHROME_LIVE_BLOCKED_CONTAINMENT'
+LINK_QUALIFICATION_REQUIRED = 'SPARK_LINK_QUALIFICATION_REQUIRED'
 _MAX_TITLE = 180
 _MAX_TEXT = 4500
 
@@ -274,6 +275,11 @@ class PublicNavigationBroker:
         return self._chromium or self.spark_enabled
 
     @property
+    def offline_chromium(self):
+        return (self._offline_fixture is not None and self._wire is self._offline_fixture.wire
+                and self._render_mode == 'OFFLINE_FIXTURE')
+
+    @property
     def _render_mode(self):
         if self.spark_enabled:
             return 'SPARK_BROKERED_DOM'
@@ -332,14 +338,17 @@ class PublicNavigationBroker:
             raise ExactCallError('BROWSER_READBACK_DENIED')
         return readback
 
-    def render(self, request, cancel, deadline, *, protected, require_spark=False):
+    def render(self, request, cancel, deadline, *, protected, require_spark=False, exact_fixture=False):
         qualification = self._spark
+        fixture = self._offline_fixture
         mode = self._render_mode
         spark_mode = mode == 'SPARK_BROKERED_DOM'
+        if exact_fixture and (require_spark or not self.offline_chromium):
+            raise ExactCallError(LINK_QUALIFICATION_REQUIRED)
         if (require_spark and not spark_mode) or (not spark_mode and not self._chromium):
             raise ExactCallError(LIVE_BLOCKER)
         transport_scope = None
-        if spark_mode:
+        if spark_mode or exact_fixture:
             cancel.check(deadline)
             try:
                 transport_scope = PublicHttpsScope(request.owner_session_sha256, request.request_id,
@@ -347,11 +356,15 @@ class PublicNavigationBroker:
             except BlockedUrl:
                 raise ExactCallError('SPARK_REQUEST_SCOPE_DENIED') from None
 
+            def available():
+                if exact_fixture:
+                    return fixture is self._offline_fixture and self.offline_chromium
+                return qualification is self._spark and self.spark_enabled
+
             def admit(method, url):
                 cancel.check(deadline)
                 try:
-                    transport_scope.admit_request(
-                        method, url, allowed=lambda: qualification is self._spark and self.spark_enabled)
+                    transport_scope.admit_request(method, url, allowed=available)
                 except BlockedUrl:
                     raise ExactCallError('SPARK_REQUEST_SCOPE_DENIED') from None
 
@@ -362,7 +375,6 @@ class PublicNavigationBroker:
         body_sha256 = hashlib.sha256(body).hexdigest()
         binding = _render_binding(request, final_url, content_type, body_sha256, self._source, mode,
                                   transport_scope=transport_scope)
-        fixture = self._offline_fixture
         try:
             if mode == 'SPARK_BROKERED_DOM':
                 from runtime.browser_agent.sparkhat_browser.document import render
@@ -399,16 +411,19 @@ class PublicNavigationBroker:
         cancel.check(deadline)
         return ChromiumReadback(doc, content_type, receipt, transport_scope)
 
-    def verify_render(self, request, readback, *, protected, require_spark=False):
+    def verify_render(self, request, readback, *, protected, require_spark=False, exact_fixture=False):
         self._check_source()
+        if exact_fixture and (require_spark or not self.offline_chromium):
+            raise ExactCallError(LINK_QUALIFICATION_REQUIRED)
         if type(readback) is not ChromiumReadback or type(readback.document) is not DocumentObservation:
             raise ExactCallError('BROWSER_READBACK_DENIED')
         doc = readback.document
         public_web.origin_page_url(doc.final_url, request.origin)
         scope = readback.transport_scope
         mode = self._render_mode
-        if require_spark or scope is not None or mode == 'SPARK_BROKERED_DOM':
-            if (mode != 'SPARK_BROKERED_DOM' or type(scope) is not PublicHttpsScope or time.monotonic() >= scope.expires
+        if require_spark or exact_fixture or scope is not None or mode == 'SPARK_BROKERED_DOM':
+            expected_mode = 'OFFLINE_FIXTURE' if exact_fixture else 'SPARK_BROKERED_DOM'
+            if (mode != expected_mode or type(scope) is not PublicHttpsScope or time.monotonic() >= scope.expires
                     or (scope.owner_session, scope.grant, scope.urls) != (
                         request.owner_session_sha256, request.request_id, (request.url,))
                     or doc.final_url != request.url):

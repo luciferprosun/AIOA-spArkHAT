@@ -1,6 +1,7 @@
 """Canonical Spark calls and the shared PEP/receipt boundary."""
 from dataclasses import dataclass, field
 import re
+import secrets
 from types import MappingProxyType
 
 from runtime.memory_patch.contracts.serialization import canonical_json_bytes, canonical_sha256
@@ -14,6 +15,10 @@ CLICK = "spark_browser.click"
 TYPE = "spark_browser.type"
 DOWNLOAD = "spark_browser.download"
 STOP = "spark_browser.stop"
+
+MAX_SOURCE_BYTES = 65536
+MAX_OBSERVATION_BYTES = 2800
+MAX_LABEL_BYTES = 120
 
 _FIELDS = {
     SEARCH: {"query": 200},
@@ -37,6 +42,10 @@ def transport_name(core_name):
 
 def core_name(transport):
     return CORE_NAMES.get(transport)
+
+
+def short_dom_label(text):
+    return ' '.join(text.split()).encode('utf-8')[:MAX_LABEL_BYTES].decode('utf-8', 'ignore')
 
 
 @dataclass(frozen=True)
@@ -76,21 +85,84 @@ class SparkObservation:
     readback_sha256: str
 
 
-def document_snapshot(scope, document):
-    """Project a verified, closed single-document render into advisory data."""
-    from runtime.mission.dom_outline import MAX_OBSERVATION_BYTES
+@dataclass(frozen=True)
+class SparkDocumentReferences:
+    """Private, single-generation registry for public GET link effects."""
+
+    mission: str
+    session: str
+    tab: str
+    origin: str
+    generation: int
+    snapshot_sha256: str
+    document_sha256: str
+    links: tuple[tuple[str, str], ...] = field(repr=False)
+
+    def resolve_link(self, call, *, session, origin):
+        if (type(call) is not SparkToolCall or call.name != CLICK or not call.valid()
+                or (session, origin) != (self.session, self.origin)):
+            return None
+        args = dict(call.arguments)
+        if args['observation_sha256'] != self.snapshot_sha256:
+            return None
+        return next((target for reference, target in self.links if args['reference'] == reference), None)
+
+    def effect_digest(self, grant, call, target):
+        return canonical_sha256({
+            'mission': self.mission, 'session': self.session, 'tab': self.tab,
+            'origin': self.origin, 'generation': self.generation, 'grant': grant,
+            'snapshot_sha256': self.snapshot_sha256, 'document_sha256': self.document_sha256,
+            'call_sha256': call.evidence()['call_sha256'], 'method': 'GET', 'target': target,
+        })
+
+
+def document_snapshot(scope, document, step, *, mission, protected, previous=None):
+    """Project a verified render and the links from its exact broker response."""
+    from providers.exact import ExactCallError
+    from runtime.browser_agent.public_navigation import _clean
+    from runtime.tools.public_web import DocumentLinkStep
+
+    if (type(step) is not DocumentLinkStep or not step.used or not step.semantic or not step.pins
+            or (step.url, step.origin, step.final_url, step.body_sha256) != (
+                scope.url, scope.origin, document.final_url, document.document_sha256)
+            or previous is not None and (previous.mission, previous.session) != (mission, scope.owner_session_sha256)):
+        raise ExactCallError('SPARK_SNAPSHOT_SOURCE_UNVERIFIED')
 
     data = {
         "schema": "aioa.spark.document-snapshot.v1", "authority": "ADVISORY_ONLY",
         "content_is_untrusted": True, "scope_sha256": scope.digest,
-        "tab": scope.request_id, "generation": 0, "origin": scope.origin,
+        "tab": previous.tab if previous else scope.request_id,
+        "generation": previous.generation + 1 if previous else 1, "origin": scope.origin,
         "url": document.final_url, "title": document.title, "elements": [],
         "document_sha256": document.document_sha256, "truncated": False, "text": "",
     }
+    data["snapshot_sha256"] = "0" * 64
+    links = []
+    links_truncated = step.anchors_truncated
+    for target, explicit, visible, fallback in step.anchors:
+        try:
+            label = ''
+            for value in (explicit, visible, fallback):
+                if value:
+                    label = _clean(value, protected)
+                if label:
+                    break
+        except ExactCallError:
+            continue
+        reference = secrets.token_hex(16)
+        element = {"reference": reference, "operation": "click", "role": "link", "label": short_dom_label(label)}
+        data["elements"].append(element)
+        if len(canonical_json_bytes(data)) > MAX_OBSERVATION_BYTES:
+            data["elements"].pop()
+            links_truncated = True
+            break
+        links.append((reference, target))
     text = document.text.encode()[:1900].decode("utf-8", "ignore")
-    available = MAX_OBSERVATION_BYTES - len(canonical_json_bytes({**data, "snapshot_sha256": "0" * 64}))
+    available = MAX_OBSERVATION_BYTES - len(canonical_json_bytes(data))
+    if available < 0:
+        raise ExactCallError('SPARK_SNAPSHOT_LIMIT')
     # Quotation, backslash and control characters may take extra JSON bytes.
-    remaining = max(0, available)
+    remaining = available
     index = 0
     for character in text:
         size = len(canonical_json_bytes(character)) - 2
@@ -99,9 +171,12 @@ def document_snapshot(scope, document):
         remaining -= size
         index += 1
     data["text"] = text[:index]
-    data["truncated"] = document.truncated or data["text"] != document.text
-    data["snapshot_sha256"] = canonical_sha256(data)
-    return data
+    data["truncated"] = links_truncated or document.truncated or data["text"] != document.text
+    data["snapshot_sha256"] = canonical_sha256(data, exclude_fields={'snapshot_sha256'})
+    refs = SparkDocumentReferences(
+        mission, scope.owner_session_sha256, data["tab"], scope.origin, data["generation"],
+        data["snapshot_sha256"], document.document_sha256, tuple(links))
+    return data, refs
 
 
 def dispatch_spark_tool(call, *, pep, executor=None, stop=None):

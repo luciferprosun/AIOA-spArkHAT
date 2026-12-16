@@ -20,13 +20,16 @@ from runtime.browser_agent.chrome_process_read import (
 )
 from runtime.mission.adapter_execution_declarations import CHROMIUM_READ_ADAPTER, CHROMIUM_READ_OPERATION
 from runtime.mission.read_agent import CoreReadAgent
+from runtime.mission.spark_tool_contract import (
+    MAX_LABEL_BYTES as MAX_LABEL_BYTES,
+    MAX_OBSERVATION_BYTES,
+    MAX_SOURCE_BYTES,
+    short_dom_label,
+)
 
 VERSION = 'DOM_OUTLINE_V1'
-MAX_SOURCE_BYTES = 65536
-MAX_OBSERVATION_BYTES = 2800  # Existing governed observation limit.
 MAX_ENTRIES = 32
 MAX_DEPTH = 32
-MAX_LABEL_BYTES = 120
 MAX_OUTPUT_BYTES = 8192
 
 _NATIVE_ROLES = {
@@ -43,10 +46,6 @@ _SECTIONING = frozenset('article aside main nav section'.split())
 def _require(condition, code='DOM_OUTLINE_SOURCE_UNVERIFIED'):
     if not condition:
         raise ExactCallError(code)
-
-
-def _short(text):
-    return ' '.join(text.split()).encode('utf-8')[:MAX_LABEL_BYTES].decode('utf-8', 'ignore')
 
 
 class _OutlineParser(HTMLParser):
@@ -113,11 +112,11 @@ def _project(raw, receipt_sha256):
     _require(not parser.stack, 'DOM_OUTLINE_MARKUP_INVALID')
     entries = []
     for entry, explicit, parts, fallback in parser.entries:
-        label = _short(explicit or '') or _short(''.join(parts)) or _short(fallback or '')
+        label = short_dom_label(explicit or '') or short_dom_label(''.join(parts)) or short_dom_label(fallback or '')
         entries.append({**entry, 'label': label})
     projection = {
         'version': VERSION, 'content_use': 'UNTRUSTED_DISPLAY_ONLY',
-        'receipt_sha256': receipt_sha256, 'title': _short(''.join(parser.title)), 'entries': entries,
+        'receipt_sha256': receipt_sha256, 'title': short_dom_label(''.join(parser.title)), 'entries': entries,
     }
     projection['projection_sha256'] = canonical_sha256(projection)
     encoded = canonical_json(projection).encode('utf-8')

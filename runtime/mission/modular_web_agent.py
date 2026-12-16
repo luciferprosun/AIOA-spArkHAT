@@ -108,6 +108,7 @@ class WebAgentTurn:
         self.download_receipt = None
         self.download_error = None
         self.download_excerpt_sha256 = None
+        self._spark_references = None
         self.summary_error = None
         self.native = native
         self.read_turn = read_turn
@@ -1309,6 +1310,8 @@ class WebAgentTurn:
 
     def _native_spark_read(self, url, cancel, deadline, protected):
         call = spark.SparkToolCall(spark.READ, (('url', url),))
+        previous, self._spark_references = self._spark_references, None
+        references = None
 
         def admit(proposed):
             self.read_turn.begin_io(proposed.name, dict(proposed.arguments))
@@ -1316,14 +1319,18 @@ class WebAgentTurn:
             return True
 
         def read_document(_):
+            nonlocal references
             scope, read = self.native.spark_document(url, len(self.execution['attempts']))
-            readback = read(cancel, deadline, protected)
+            step = public_web.DocumentLinkStep(scope.url, scope.origin, semantic=True)
+            with step.capture():
+                readback = read(cancel, deadline, protected)
             require(type(readback) is ChromiumReadback
                     and readback.receipt.get('render_mode') == 'SPARK_BROKERED_DOM',
                     'SPARK_READBACK_UNVERIFIED')
             doc = readback.document
             require(self.native.allows_url(doc.final_url), 'MOD_AGENT_FETCH_SCOPE_DENIED')
-            data = spark.document_snapshot(scope, doc)
+            data, references = spark.document_snapshot(
+                scope, doc, step, mission=self.task.task_id, protected=protected, previous=previous)
             self.page_reads.append({
                 'requested_url': scope.url, 'url': doc.final_url, 'title': doc.title, 'http_status': 200,
                 'truncated': data['truncated'], 'receipt': readback.receipt,
@@ -1338,6 +1345,7 @@ class WebAgentTurn:
         self.page_reads[-1]['spark_receipt'] = outcome['receipt']
         cancel.check(deadline)
         self.read_turn.observe(result, self.page_reads[-1])
+        self._spark_references = references
         return result
 
     def _native_status(self, state, reason, finish, persist):

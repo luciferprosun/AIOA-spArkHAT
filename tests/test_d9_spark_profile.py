@@ -266,7 +266,8 @@ def test_named_spark_uses_native_warrant_after_offline_fixture(combined, p1_fixt
     monkeypatch.setattr(broker, '_spark', q.modular.spark_p1)
     monkeypatch.setattr(broker, '_wire', combined.wire)
     monkeypatch.setattr(PublicNavigationBroker, 'spark_enabled', property(lambda instance: instance is broker))
-    combined.wire.responses = [combined.wire.ok(f'<title>{MARKER}</title>Visible fixture evidence'.encode())]
+    combined.wire.responses = [combined.wire.ok(
+        f'<title>{MARKER}</title>Visible fixture evidence <a href="/details">Details</a>'.encode())]
 
     def fixture_render(body, mime, url, binding, source, site, *, cancel, deadline):
         cancel.check(deadline)
@@ -293,7 +294,10 @@ def test_named_spark_uses_native_warrant_after_offline_fixture(combined, p1_fixt
     principal = host.core.local_operator(Capability.READ)
     assert host.journal.inspect(principal, review.warrant)['outcome']['contract_type'] == 'Applied'
     logical = json.loads(combined.posts[1]['messages'][-1]['content'])['untrusted_web_data']
-    assert logical['title'] == MARKER and logical['content_is_untrusted'] is True and logical['elements'] == []
+    assert logical['title'] == MARKER and logical['content_is_untrusted'] is True and logical['generation'] == 1
+    element, = logical['elements']
+    assert element == {'role': 'link', 'operation': 'click', 'label': 'Details', 'reference': element['reference']}
+    assert len(element['reference']) == 32 and '/details' not in json.dumps(logical)
     page, = combined.claim()['page_reads']
     assert page['receipt']['transport_scope_sha256']
     assert page['spark_receipt']['readback_sha256'] == page['receipt']['receipt_sha256']
