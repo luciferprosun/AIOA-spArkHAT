@@ -40,6 +40,7 @@ _COMPONENTS = (
     *(f"sparkhat_browser/{name}" for name in (
         "_h2_broker.py", "_h2_cases.json", "_h2_child.py", "_h2_fixture.py", "_h2_http.py",
         "_h2_host.py", "_h2_issuer.py", "_h2_kernel.py", "_h2_launch.py", "_h2_linux.py", "_h2_native_evidence.py",
+        "_h2_authority.py", "_h2_transport.py", "_h2_observation.py",
         "allowlist.py", "browser.py", "egress.py",
         "p1_launch.py", "profile.py", "session_urls.py",
     )),
@@ -109,8 +110,9 @@ def _reviewed_host(stack: ExitStack) -> _ReviewedHost:
 
 def _component_seal(root):
     records = {}
-    for name in _COMPONENTS:
-        path = root / "runtime/browser_agent" / name
+    for name in (*_COMPONENTS, "host_authority_platform/launch_channel.py"):
+        parent = root / "runtime"
+        path = (parent if name.startswith("host_authority_platform/") else parent / "browser_agent") / name
         if path.resolve(strict=True) != path:
             raise _Held("H2_COMPONENT_PATH_CHANGED")
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
@@ -418,12 +420,13 @@ def _drive_isolated(host, grant, plan, receiver_argv, browser_argv):
         "reason": disposition or ("H2_CLEANUP_UNVERIFIED" if cleanup != "VERIFIED" else None),
         "cleanup": cleanup, "browser_cleanup": browser_lifecycle.cleanup,
         "receiver_cleanup": receiver_lifecycle.cleanup, "cases": records,
+        "kernel_records": tuple(getattr(getattr(host, "_session", None), "records", ())),
         "first_unsettled_case": ordered[len(records)]["id"] if len(records) < len(ordered) else None,
     }
 
 
 def _run_h2():
-    """Private entry point. The unavailable authority gate precedes all effects."""
+    """Private entry point. Enrolled authority and live observer precede effects."""
     try:
         with ExitStack() as stack:
             host = _reviewed_host(stack)
@@ -444,3 +447,5 @@ def _run_h2():
         return {"state": "HELD", "reason": str(error)}
     except OSError:
         return {"state": "HELD", "reason": "H2_MARKER_OR_CONTEXT_UNAVAILABLE"}
+    except Exception:
+        return {"state": "HELD", "reason": "H2_NATIVE_BINDING_UNVERIFIED"}

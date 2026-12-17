@@ -5,12 +5,27 @@ import socket
 import struct
 import time
 import unittest
+from unittest.mock import Mock, patch
 
 from runtime.browser_agent.sparkhat_browser import _h2_kernel as kernel
 from runtime.browser_agent.sparkhat_browser._h2_http import _Held
 
 
 class KernelWitnessTests(unittest.TestCase):
+    def test_one_fin_waits_for_observed_ack_without_retry_or_deadline_extension(self):
+        peer = Mock()
+        with patch.object(kernel.time, "sleep"):
+            peer.getsockopt.side_effect = [bytes([4]), bytes([5])]
+            self.assertEqual(kernel._observe_fin_ack(peer, lambda: .05), 4)
+            for states in ([4, 7], [7], [1], [4, 8]):
+                peer.getsockopt.side_effect = [bytes([state]) for state in states]
+                with self.assertRaises(_Held):
+                    kernel._observe_fin_ack(peer, lambda: .05)
+            peer.getsockopt.side_effect = [bytes([4]), bytes([5])]
+            with self.assertRaises(_Held):
+                kernel._observe_fin_ack(peer, lambda: 0)
+        peer.shutdown.assert_not_called()
+
     def test_child_keeps_original_tree_after_parent_exits(self):
         tasks = kernel._TaskTree((101, 201), {"/approved/chromium"})
         tasks.accept(101, "sched_process_fork", "comm=browser pid=101 child_comm=browser child_pid=102")

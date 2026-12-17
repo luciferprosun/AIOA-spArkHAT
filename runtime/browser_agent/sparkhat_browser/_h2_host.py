@@ -1,8 +1,8 @@
-"""Private H2 host admission. The native Owner service is currently unavailable."""
+"""Private H2 admission through protected, enrolled host roles only."""
 from __future__ import annotations
 
 from contextlib import ExitStack
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import fcntl
 from hashlib import sha256
 import json
@@ -11,11 +11,11 @@ from pathlib import Path
 import re
 import stat
 import time
-from typing import NoReturn, Protocol
+from typing import Protocol
 
 from runtime.memory_patch.contracts.serialization import canonical_json_bytes, canonical_sha256
 
-from ._h2_broker import ACTIVE_NS, CLEANUP_NS, _AcceptedH1, _AuthorizedStart, _hex
+from ._h2_broker import ACTIVE_NS, CLEANUP_NS, ENGINE, TRANSPORT, _AcceptedH1, _AuthorizedStart, _hex
 from ._h2_http import CASES_SHA256, FIXTURE_SHA256, _Held
 from ._h2_linux import _Pin, _identity, _private_directory
 
@@ -166,6 +166,15 @@ class _Review:
 
 
 @dataclass(frozen=True, slots=True)
+class _H1Transfer:
+    """Review of a historical observation for exactly one different release."""
+
+    target: _Release
+    prior_adoption_sha256: str
+    scope: str
+
+
+@dataclass(frozen=True, slots=True)
 class _AdoptedH1:
     evidence: _H1Evidence
     sol: _Review
@@ -175,6 +184,7 @@ class _AdoptedH1:
     decision: str
     issued_ns: int
     expires_ns: int
+    transfer: _H1Transfer | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +207,7 @@ class _NativeApproval:
     usd: int
     issued_ns: int
     expires_ns: int
+    write_close_mode: str = ENGINE
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,10 +231,10 @@ class _NativeAuthority(Protocol):
         """
 
 
-def _native_authority() -> _NativeAuthority:
-    # The installed launcher proves dispatch and lock ownership. No supported native
-    # Owner/platform approval and verified session readback is wired to this entry.
-    raise _Held("H2_REVIEWED_OWNER_HOST_ENTRY_UNAVAILABLE")
+def _native_authority(stack=None) -> _NativeAuthority:
+    from ._h2_authority import _installed
+    _require(type(stack) is ExitStack, "H2_REVIEWED_OWNER_HOST_ENTRY_UNAVAILABLE")
+    return _installed(stack)
 
 
 def _require(condition, reason):
@@ -384,7 +395,42 @@ def _check_release_files(layout, release):
              "H2_REQUIRED_CI_MISMATCH")
 
 
-def _check_h1_files(layout, evidence):
+def _historical_cleanup(layout, evidence, cleanup, transfer):
+    """Cross-check historical references. Native authentication remains separate."""
+    origin = layout.h1_control
+    _check_release_files(replace(layout, publication=origin / "github-readback.json",
+                                 ci=origin / "ci-final.json", manifest=origin / "MANIFEST.sha256"),
+                         evidence.release)
+    original = layout.center / "LIVE44-H2-NATIVE-EXECUTION-FINAL.run/control/H1-OWNER-ADOPTION.json"
+    adoption = _json_row(_file_bytes(original, transfer.prior_adoption_sha256))
+    refs = adoption.get("evidence_sha256", {})
+    sol = cleanup.get("independent_host_cleanup_source", {})
+    row = cleanup.get("h1", {})
+    reviews = adoption.get("reviews", {})
+    _require(adoption.get("schema") == "live44.h1-owner-adoption.report.v1"
+             and adoption.get("adoption") == "OWNER_ACCEPTED_H1_HOST_PASS"
+             and adoption.get("h1_replayed") is False
+             and adoption.get("head") == evidence.release.head and adoption.get("tree") == evidence.release.tree
+             and cleanup.get("release", {}).get("head") == evidence.release.head
+             and cleanup.get("release", {}).get("tree") == evidence.release.tree
+             and refs.get("readback") == evidence.cleanup_sha256
+             and row.get("status") == "H1_HOST_PASS" and row.get("route") == "XFCE_OPERATOR"
+             and row.get("slot_consumed") is True and row.get("approval_id") == evidence.attempt_id
+             and row.get("approval_text_sha256") == evidence.approval_text_sha256
+             and row.get("probe_sha256") == evidence.probe_sha256 and row.get("card_sha256") == evidence.card_sha256
+             and all(refs.get(name) == row.get(name + "_sha256") == getattr(evidence, name + "_sha256")
+                     for name in ("result", "port", "attempt"))
+             and sol.get("role") == "SOL" and layout.sol_sha256 == evidence.cleanup_observer_sha256
+             and type(sol.get("review")) is str and sol.get("review") == reviews["SOL"]["url"]
+             and sol.get("body_sha256") == reviews["SOL"]["body_sha256"]
+             and _digests(sol.get("body_sha256"), reviews["MUSE"]["body_sha256"])
+             and reviews["MUSE"]["body_sha256"] != sol.get("body_sha256")
+             and sol.get("observations_reported") == ["probe process exited", "no probe listener",
+                                                     "protected ports preserved", "writer free"],
+             "H2_H1_HISTORICAL_READBACK_UNVERIFIED")
+
+
+def _check_h1_files(layout, evidence, transfer=None):
     control = layout.h1_control
     for directory in dict.fromkeys((control, *(layout.center / name for name in _H1_HISTORY))):
         _private_directory(directory)
@@ -430,6 +476,12 @@ def _check_h1_files(layout, evidence):
              and all(_uint(count) for count in protected.values())
              and result.get("protected_listeners_before") == protected,
              "H2_H1_RESULT_INCOMPLETE")
+    if transfer is not None:
+        try:
+            _historical_cleanup(layout, evidence, cleanup, transfer)
+        except (KeyError, AttributeError, TypeError):
+            raise _Held("H2_H1_HISTORICAL_READBACK_UNVERIFIED") from None
+        return
     _require(cleanup.get("attempt_sha256") == evidence.attempt_sha256
              and cleanup.get("result_sha256") == evidence.result_sha256
              and cleanup.get("observer_sha256") == evidence.cleanup_observer_sha256
@@ -438,6 +490,12 @@ def _check_h1_files(layout, evidence):
              and all(cleanup.get(field) is True for field in (
                  "process_gone", "loopback_closed", "protected_ports_match", "writer_released",
              )), "H2_H1_INDEPENDENT_CLEANUP_REQUIRED")
+
+
+def _h1_review_subject(evidence, transfer):
+    if transfer is None:
+        return _binding_hash(evidence)
+    return sha256(_json_bytes(["live44.h1.transfer.v1", asdict(evidence), asdict(transfer)])).hexdigest()
 
 
 def _validate(readback, root, component_sha256, receiver_argv, browser_argv, now):
@@ -461,36 +519,51 @@ def _validate(readback, root, component_sha256, receiver_argv, browser_argv, now
     _require(str(root) == execution.invocation.cwd, "H2_SOURCE_ROOT_CHANGED")
     _check_layout(layout)
     evidence = h1.evidence
-    _require(type(evidence) is _H1Evidence and evidence.release == release and evidence.host == host
+    transfer = h1.transfer
+    _require(type(evidence) is _H1Evidence and type(evidence.release) is _Release and evidence.host == host
+             and ((transfer is None and evidence.release == release)
+                  or (type(transfer) is _H1Transfer and transfer.target == release
+                      and transfer.scope == "H1_QUALIFICATION_ONLY_NO_REPLAY"
+                      and _hex(transfer.prior_adoption_sha256) and _hex(evidence.release.head, 40)
+                      and _hex(evidence.release.tree, 40) and evidence.release.head != release.head
+                      and _digests(evidence.release.publication_sha256, evidence.release.ci_sha256,
+                                   evidence.release.manifest_sha256)))
              and type(evidence.attempt_id) is str and _UUID.fullmatch(evidence.attempt_id)
              and _digests(evidence.probe_sha256, evidence.card_sha256, evidence.approval_text_sha256,
                           evidence.native_approval_sha256, evidence.attempt_sha256, evidence.result_sha256,
                           evidence.port_sha256, evidence.cleanup_sha256, evidence.cleanup_observer_sha256),
              "H2_H1_EXACT_RELEASE_REQUIRED")
-    _require(h1.owner_sha256 == execution.owner_sha256 and h1.decision == "ADOPTED_H1_HOST_PASS"
+    owner_choice = "ADOPTED_H1_HOST_PASS" if transfer is None else "ADOPTED_H1_FOR_EXACT_TARGET_ONLY"
+    review_choice = "EXACT_PASS" if transfer is None else "EXACT_TRANSFER_PASS"
+    _require(h1.owner_sha256 == execution.owner_sha256 and h1.decision == owner_choice
              and _hex(h1.decision_sha256) and _window(h1.issued_ns, h1.expires_ns, now)
              and len({layout.sol_sha256, layout.muse_sha256, h1.owner_sha256}) == 3
              and evidence.cleanup_observer_sha256 != h1.owner_sha256, "H2_H1_OWNER_ADOPTION_REQUIRED")
-    evidence_sha256 = _binding_hash(evidence)
+    evidence_sha256 = _h1_review_subject(evidence, transfer)
     for review, reviewer in ((h1.sol, layout.sol_sha256), (h1.muse, layout.muse_sha256)):
         _require(type(review) is _Review and review.reviewer_sha256 == reviewer
                  and review.evidence_sha256 == evidence_sha256 and _hex(review.decision_sha256)
-                 and review.decision == "EXACT_PASS" and _uint(review.expires_ns, 1) and now < review.expires_ns,
+                 and review.decision == review_choice and _uint(review.expires_ns, 1) and now < review.expires_ns,
                  "H2_H1_EXACT_REVIEW_REQUIRED")
     _require(h1.sol.decision_sha256 != h1.muse.decision_sha256, "H2_H1_EXACT_REVIEW_REQUIRED")
+    if transfer is not None:
+        _require(len({transfer.prior_adoption_sha256, h1.sol.decision_sha256, h1.muse.decision_sha256,
+                      h1.decision_sha256, approval.receipt_sha256, evidence.native_approval_sha256,
+                      evidence.approval_text_sha256}) == 7, "H2_H1_DECISIONS_NOT_SEPARATE")
     _require(type(approval.execution) is _Execution and _binding_hash(approval.execution) == _binding_hash(execution)
              and approval.layout_sha256 == _binding_hash(layout) and approval.h1_adoption_sha256 == _binding_hash(h1)
              and _hex(approval.receipt_sha256) and approval.receipt_sha256 not in (
                  h1.decision_sha256, evidence.native_approval_sha256, evidence.approval_text_sha256,
              ) and _hex(approval.attempt_id, 32) and approval.attempt_id != evidence.attempt_id.replace("-", "")
              and approval.decision == "AUTHORIZE_ONCE" and approval.scope == _SCOPE
+             and approval.write_close_mode in (ENGINE, TRANSPORT)
              and _window(approval.issued_ns, approval.expires_ns, now), "H2_EXACT_NATIVE_APPROVAL_REQUIRED")
     caps = (approval.uses, approval.chromium, approval.writers, approval.gets, approval.active_ns,
             approval.total_ns, approval.retries, approval.fallbacks, approval.usd)
     _require(all(type(cap) is int for cap in caps) and caps == (1, 1, 1, 3, ACTIVE_NS, CLEANUP_NS, 0, 0, 0),
              "H2_APPROVED_SCOPE_CHANGED")
     _check_release_files(layout, release)
-    _check_h1_files(layout, evidence)
+    _check_h1_files(layout, evidence, transfer)
 
 
 def _check_flock(rows, device, inode, pid):
@@ -611,15 +684,19 @@ class _AttemptSlot:
         self.check()
 
 
-def _require_effect_boundary() -> NoReturn:
-    raise _Held("H2_REVIEWED_EXECUTION_AND_OBSERVATION_UNAVAILABLE")
+def _require_effect_boundary(entry=None):
+    from ._h2_authority import _InstalledAuthority
+    authority = getattr(entry, "_authority", None)
+    _require(type(entry) is _HostBinding and type(authority) is _InstalledAuthority,
+             "H2_REVIEWED_EXECUTION_AND_OBSERVATION_UNAVAILABLE")
+    return authority
 
 
 class _HostBinding:
     """Production composition. It only opens the installed native authority path."""
 
     def __init__(self, root, component_seal, stack: ExitStack):
-        self._authority = _native_authority()
+        self._authority = _native_authority(stack)
         self._initial = _read(self._authority)
         self._root, self._component_seal = root, component_seal
         layout = self._initial.layout
@@ -660,7 +737,8 @@ class _HostBinding:
             release.manifest_sha256, _binding_hash(execution),
             _AcceptedH1(release.head, release.tree, evidence.attempt_sha256, evidence.result_sha256,
                         evidence.cleanup_sha256, h1.sol.decision_sha256, h1.muse.decision_sha256, _binding_hash(h1)),
-            expires,
+            expires, h1_observed_release=(evidence.release.head, evidence.release.tree),
+            write_close_mode=approval.write_close_mode,
         )
 
     def claim_attempt(self, authorization, digest, started_ns):
@@ -668,6 +746,8 @@ class _HostBinding:
         _require(self.authorize() == authorization and canonical_sha256(authorization) == digest,
                  "H2_AUTHORIZATION_CHANGED")
         self._slot.claim(authorization, digest, started_ns, self._initial.execution)
+        self._writer.check()
+        self._authority.consume(digest, started_ns)
 
     def verify_namespace_launch(self, role, argv, inherited):
         """Check the command and pass_fds actually realized by the launcher."""
@@ -683,20 +763,28 @@ class _HostBinding:
                  "H2_REALIZED_NAMESPACE_PIPE_INVALID")
         _file_bytes(Path(argv[0]), command.executable_sha256)
 
-    def require_effect_boundary(self) -> NoReturn:
-        _require_effect_boundary()
+    def require_effect_boundary(self):
+        _require_effect_boundary(self).prepare()
 
-    def arm_observation(self, grant) -> NoReturn:
-        _require_effect_boundary()
+    def arm_observation(self, grant):
+        from ._h2_observation import _ObserverSession
+        authority = _require_effect_boundary(self)
+        _require(not hasattr(self, "_session"), "H2_KERNEL_ALREADY_ARMED")
+        self._session = _ObserverSession(authority, grant)
+        self._session.arm()
 
-    def before_chromium(self, grant, relay, receiver, browser_lifecycle, receiver_lifecycle) -> NoReturn:
-        _require_effect_boundary()
+    def before_chromium(self, grant, relay, receiver, browser_lifecycle, receiver_lifecycle):
+        _require_effect_boundary(self)
+        return self._session.before_chromium(grant, relay, receiver, browser_lifecycle, receiver_lifecycle)
 
-    def observe(self, grant, topology, counts, receiver_sha256, case_id, phase, revoked) -> NoReturn:
-        _require_effect_boundary()
+    def observe(self, grant, topology, counts, receiver_sha256, case_id, phase, revoked):
+        _require_effect_boundary(self)
+        return self._session.observe(grant, topology, counts, receiver_sha256, case_id, phase, revoked)
 
-    def read_closed_ingress(self, grant, topology, relay_fd, case_id, deadline_ns) -> NoReturn:
-        _require_effect_boundary()
+    def read_closed_ingress(self, grant, topology, relay_fd, case_id, deadline_ns):
+        _require_effect_boundary(self)
+        return self._session.ingress(grant, topology, relay_fd, case_id, deadline_ns)
 
-    def departure(self, grant, browser_lifecycle, receiver_lifecycle) -> NoReturn:
-        _require_effect_boundary()
+    def departure(self, grant, browser_lifecycle, receiver_lifecycle):
+        _require_effect_boundary(self)
+        return self._session.departure(grant, browser_lifecycle, receiver_lifecycle)

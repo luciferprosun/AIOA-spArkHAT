@@ -272,6 +272,66 @@ class HostBindingTests(unittest.TestCase):
             with self.subTest(changed=changed), self.assertRaisesRegex(_Held, "H1_EXACT_RELEASE_REQUIRED"):
                 self._validate(replace(self.readback, execution=changed))
 
+    def test_historical_readback_requires_new_target_bound_decisions_without_replay(self):
+        layout, prior = self.layout, self.readback.h1
+        control = layout.h1_control
+        for path, name in ((layout.publication, "github-readback.json"), (layout.ci, "ci-final.json"),
+                           (layout.manifest, "MANIFEST.sha256")):
+            (control / name).write_bytes(path.read_bytes())
+        old = prior.evidence
+        original = old.release
+        head, tree = "a" * 40, "b" * 40
+        publication = json.loads(layout.publication.read_bytes())
+        publication["pr"]["head_sha"] = head
+        publication["commit"].update(sha=head, tree=tree, parents=[original.head])
+        target = replace(original, head=head, tree=tree,
+                         publication_sha256=_write(layout.publication, publication),
+                         ci_sha256=_write(layout.ci, dict(self.ci, head=head, tree=tree, parent=original.head)))
+        reviews = {"SOL": {"url": "offline-only", "body_sha256": _digest("old SOL")},
+                   "MUSE": {"body_sha256": _digest("old MUSE")}}
+        hashes = {k: getattr(old, k + "_sha256") for k in ("result", "port", "attempt")}
+        report = {"release": {"head": original.head, "tree": original.tree},
+                  "h1": {"status": "H1_HOST_PASS", "route": "XFCE_OPERATOR", "slot_consumed": True,
+                         "approval_id": old.attempt_id, "approval_text_sha256": old.approval_text_sha256,
+                         "probe_sha256": old.probe_sha256, "card_sha256": old.card_sha256,
+                         **{k + "_sha256": v for k, v in hashes.items()}},
+                  "independent_host_cleanup_source": {
+                      "role": "SOL", "review": reviews["SOL"]["url"], "body_sha256": reviews["SOL"]["body_sha256"],
+                      "observations_reported": ["probe process exited", "no probe listener",
+                                                "protected ports preserved", "writer free"]}}
+        evidence = replace(old, cleanup_observer_sha256=layout.sol_sha256,
+                           cleanup_sha256=_write(layout.h1_cleanup, report))
+        adoption = self.center / "LIVE44-H2-NATIVE-EXECUTION-FINAL.run/control/H1-OWNER-ADOPTION.json"
+        adoption.parent.mkdir(parents=True)
+        accepted = _write(adoption, {"schema": "live44.h1-owner-adoption.report.v1",
+                                     "adoption": "OWNER_ACCEPTED_H1_HOST_PASS", "h1_replayed": False,
+                                     "head": original.head, "tree": original.tree, "reviews": reviews,
+                                     "evidence_sha256": dict(hashes, readback=evidence.cleanup_sha256)})
+        transfer = host._H1Transfer(target, accepted, "H1_QUALIFICATION_ONLY_NO_REPLAY")
+        subject = host._h1_review_subject(evidence, transfer)
+        def review(role, name):
+            return replace(role, evidence_sha256=subject, decision_sha256=_digest(name),
+                           decision="EXACT_TRANSFER_PASS")
+        h1 = replace(prior, evidence=evidence, transfer=transfer, sol=review(prior.sol, "new SOL"),
+                     muse=review(prior.muse, "new MUSE"), decision_sha256=_digest("new Owner"),
+                     decision="ADOPTED_H1_FOR_EXACT_TARGET_ONLY")
+        execution = replace(self.readback.execution, release=target)
+        def validate(candidate):
+            approval = replace(self.readback.approval, h1_adoption_sha256=host._binding_hash(candidate),
+                               execution=execution)
+            self._validate(replace(self.readback, execution=execution, h1=candidate, approval=approval))
+        validate(h1)
+        for bad in (replace(h1, transfer=None), replace(h1, transfer=replace(transfer, target=original)),
+                    replace(h1, sol=prior.sol), replace(h1, muse=prior.muse),
+                    replace(h1, decision=prior.decision), replace(h1, decision_sha256=accepted),
+                    replace(h1, transfer=replace(transfer, scope="REPLAY"))):
+            with self.assertRaises(_Held):
+                validate(bad)
+        adoption.write_bytes(b"{}")
+        with self.assertRaisesRegex(_Held, "EVIDENCE_FILE_CHANGED"):
+            validate(h1)
+        self.assertFalse(self.marker.exists())
+
     def test_saved_ci_for_another_head_is_rejected_even_with_matching_hash(self):
         digest = _write(self.layout.ci, {**self.ci, "head": "a" * 40})
         release = replace(self.readback.execution.release, ci_sha256=digest)

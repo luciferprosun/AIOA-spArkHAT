@@ -15,7 +15,7 @@ from runtime.host_authority_platform.wire import (
     MAX_PACKET_BYTES, canonical_bytes, digest, fields, reject_number, uint, unique_object,
 )
 
-from ._h2_broker import ACTIVE_NS, CLEANUP_NS, SECOND, _hex
+from ._h2_broker import ACTIVE_NS, CLEANUP_NS, ENGINE, SECOND, TRANSPORT, _hex
 from ._h2_host import _SCOPE, _UUID, _binding_hash, _require
 from ._h2_http import FRAME_LIMIT, _Held
 
@@ -23,6 +23,8 @@ from ._h2_http import FRAME_LIMIT, _Held
 _OWNER = "aioa.live44.h2.owner-platform.v1"
 _ISSUER = "aioa.live44.h2.guardian-claim.v1"
 _KERNEL = "aioa.live44.h2.kernel-event.v1"
+_FIN_REQUEST = "aioa.live44.h2.transport-request.v1"
+_FIN_ACK = "aioa.live44.h2.transport-ack.v1"
 _CAPS = (1, 1, 1, 3, ACTIVE_NS, CLEANUP_NS, 0, 0, 0)
 _ZERO = "0" * 64
 
@@ -75,6 +77,7 @@ class _Offer:
     policy_epoch: int
     issued_ns: int
     expires_ns: int
+    write_close_mode: str = ENGINE
 
     @classmethod
     def from_readback(cls, readback, keys, qualification_sha256, challenge_sha256, policy_epoch):
@@ -84,10 +87,11 @@ class _Offer:
                    keys.enrollment_sha256, qualification_sha256, release.head, release.tree,
                    _binding_hash(readback.execution),
                    _binding_hash(readback.layout), _binding_hash(readback.h1), policy_epoch,
-                   approval.issued_ns, approval.expires_ns)
+                   approval.issued_ns, approval.expires_ns, approval.write_close_mode)
 
     def __post_init__(self):
         _require(type(self.boot) is str and _UUID.fullmatch(self.boot)
+                 and self.write_close_mode in (ENGINE, TRANSPORT)
                  and _hex(self.attempt, 32) and self.attempt != "0" * 32
                  and _hex(self.head, 40) and _hex(self.tree, 40)
                  and _nonzero(self.challenge_sha256, self.enrollment_sha256, self.qualification_sha256,
@@ -155,14 +159,30 @@ def _verify_claim(verifier, keys, offer, warrant, owner_packet, issuer_packet, n
     return issuer_sha
 
 
+def _verify_fin_ack(verifier, issuer, grant_sha256, proof, latest, *, request=None):
+    """A transport ACK is an extra precondition. Only the kernel role can prove EOF."""
+    envelope = proof["transport_ack"]
+    _require(type(envelope) is dict, "H2_TRANSPORT_ACK_MISSING")
+    ack, _ = _signed(verifier, issuer, _FIN_ACK, canonical_bytes(envelope))
+    _require(ack.keys() == {"schema", "grant_sha256", "case", "flow_sha256", "frame_sha256",
+                            "bytes", "request_sha256", "shutdown_ns", "how"}
+             and ack["grant_sha256"] == grant_sha256 and ack["how"] == "SHUT_WR"
+             and _nonzero(ack["request_sha256"]) and (request is None or ack["request_sha256"] == request)
+             and all(ack[k] == proof[k] for k in ("case", "flow_sha256", "frame_sha256", "bytes"))
+             and uint(ack["bytes"], 1, FRAME_LIMIT)
+             and uint(ack["shutdown_ns"], proof["last_payload_ns"], latest),
+             "H2_TRANSPORT_ACK_UNVERIFIED")
+
+
 class _KernelEvidence:
     """Fail closed on any gap in a signed stream from the enrolled observer."""
 
-    def __init__(self, verifier, keys, grant_sha256, boot, setup_sha256, armed_ns):
+    def __init__(self, verifier, keys, grant_sha256, boot, setup_sha256, armed_ns, *, mode=ENGINE):
         _require(type(keys) is _EnrolledKeys and _nonzero(grant_sha256, setup_sha256)
                  and type(boot) is str and _UUID.fullmatch(boot)
-                 and uint(armed_ns, 1), "H2_KERNEL_OBSERVER_BINDING")
+                 and mode in (ENGINE, TRANSPORT) and uint(armed_ns, 1), "H2_KERNEL_OBSERVER_BINDING")
         self._verifier = verifier
+        self._mode, self._issuer = mode, keys.guardian_issuer
         self._key = keys.kernel_witness
         self._binding = (grant_sha256, boot, setup_sha256, armed_ns)
         self._previous = _ZERO
@@ -232,7 +252,10 @@ class _KernelEvidence:
             p = body["payload"]
             _require(self._sequence > 0 and p.keys() == {
                 "case", "flow_sha256", "frame_sha256", "bytes", "last_payload_ns", "recv_eof_ns", "fin_confirmed_ns",
+                "write_close_mode", "transport_ack", "peer_state_at_eof",
             } and type(case) is str and case and _nonzero(flow_sha256)
+                     and p["write_close_mode"] == self._mode
+                     and uint(p["peer_state_at_eof"], 4, 5)
                      and p["case"] == case and p["flow_sha256"] == flow_sha256
                      and flow_sha256 not in self._seen_flows
                      and type(frame) is bytes and 0 < len(frame) <= FRAME_LIMIT
@@ -243,6 +266,10 @@ class _KernelEvidence:
                      and uint(p["recv_eof_ns"], p["last_payload_ns"], body["observed_ns"])
                      and uint(p["fin_confirmed_ns"], p["recv_eof_ns"], body["observed_ns"]),
                      "H2_KERNEL_WRITE_EOF_UNVERIFIED")
+            if self._mode == TRANSPORT:
+                _verify_fin_ack(self._verifier, self._issuer, self._binding[0], p, p["recv_eof_ns"])
+            else:
+                _require(p["transport_ack"] is None, "H2_ENGINE_ORIGIN_UNVERIFIED")
             self._seen_flows.add(flow_sha256)
             return self._accept(body, seal)
         except _Held:

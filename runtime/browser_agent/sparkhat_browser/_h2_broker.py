@@ -19,6 +19,8 @@ ACTIVE_NS = 80 * SECOND
 CLEANUP_NS = 90 * SECOND
 CASE_NS = 4 * SECOND
 INBOUND_LIMIT = 32
+ENGINE = "ENGINE_OBSERVED"
+TRANSPORT = "TRANSPORT_ENFORCED"
 
 
 def _hex(value, length=64):
@@ -53,8 +55,18 @@ class _AuthorizedStart:
     expires_ns: int
     cases_sha256: str = CASES_SHA256
     fixture_sha256: str = FIXTURE_SHA256
+    # Keep the actual observation separate from its reviewed acceptance target.
+    h1_observed_release: tuple[str, str] | None = None
+    write_close_mode: str = ENGINE
 
     def __post_init__(self):
+        if self.write_close_mode not in (ENGINE, TRANSPORT):
+            raise _Held("H2_WRITE_CLOSE_MODE_REQUIRED")
+        if self.h1_observed_release is not None and (
+            type(self.h1_observed_release) is not tuple or len(self.h1_observed_release) != 2
+            or not all(_hex(v, 40) for v in self.h1_observed_release)
+        ):
+            raise _Held("H2_H1_OBSERVED_RELEASE_INVALID")
         if (not _hex(self.source_head, 40) or not _hex(self.source_tree, 40)
                 or not _hex(self.attempt_id, 32)
                 or any(not _hex(value) for value in (

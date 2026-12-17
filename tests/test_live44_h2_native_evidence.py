@@ -303,7 +303,8 @@ class NativeEvidenceTests(unittest.TestCase):
                   "frame": frame, "case_started_ns": 108, "now_ns": 121}
         body = {"case": kwargs["case"], "flow_sha256": kwargs["flow_sha256"], "bytes": len(frame),
                 "frame_sha256": sha256(frame).hexdigest(), "last_payload_ns": 112, "recv_eof_ns": 114,
-                "fin_confirmed_ns": 115}
+                "fin_confirmed_ns": 115, "write_close_mode": native.ENGINE, "transport_ack": None,
+                "peer_state_at_eof": 5}
         return kwargs, body
 
     def _stop_args(self):

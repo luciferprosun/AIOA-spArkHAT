@@ -2,6 +2,7 @@
 
 import fcntl
 import os
+import re
 import select
 import socket
 import struct
@@ -43,7 +44,7 @@ def validate_socket(sock):
     return identity
 
 
-def _ancillary(controls, flags, address, peer, count, received):
+def _ancillary(controls, flags, address, peer, count, received, *, sender=None):
     """Keep ownership of all installed rights until the caller accepts the complete frame."""
     credentials, rights_rows = [], 0
     valid = True
@@ -58,7 +59,8 @@ def _ancillary(controls, flags, address, peer, count, received):
         else:
             valid = False
     require(valid and credentials == [peer] and rights_rows == int(count != 0) and len(received) == count
-            and not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) and address in ('', None),
+            and not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC)
+            and (address in ('', None) if sender is None else sender(address)),
             'HOST_CONTROL_PEER_OR_DESCRIPTORS_CHANGED')
 
 
@@ -66,6 +68,20 @@ class ControlLink:
     def __init__(self, sock, peer, pidfd):
         self.sock, self.peer, self.pidfd = sock, peer, pidfd
         self.identity = validate_socket(sock)
+        self._autobound_peer = None
+
+    def _sender(self, address):
+        # validate_socket established a connected, initially unnamed pair.
+        # With SO_PASSCRED Linux may autobind a sender on its first sendmsg.
+        # Require the kernel's current peer address and pin the transition.
+        current = self.sock.getpeername()
+        if address in ('', None):
+            return self._autobound_peer is None and current == ''
+        if (type(address) is not bytes or re.fullmatch(rb'\x00[0-9a-f]{5}', address) is None
+                or address != current or self._autobound_peer not in (None, address)):
+            return False
+        self._autobound_peer = address
+        return True
 
     def _check(self, deadline):
         require(boottime_ns() < deadline, 'HOST_CONTROL_DEADLINE')
@@ -96,7 +112,7 @@ class ControlLink:
                 except BlockingIOError:
                     wait_fd(self.sock.fileno(), select.POLLIN, deadline)
                     continue
-                _ancillary(ancillary, flags, address, self.peer, count, received)
+                _ancillary(ancillary, flags, address, self.peer, count, received, sender=self._sender)
                 for fd in received:
                     inherited_fd(fd)
                 actual, body = decode_control(raw)

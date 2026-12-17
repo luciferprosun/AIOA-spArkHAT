@@ -16,7 +16,7 @@ from runtime.host_authority_platform.supervisor import _root_directory
 from runtime.host_authority_platform.linux import boot_id
 from runtime.host_authority_platform.wire import digest
 
-from ._h2_broker import _Grant
+from ._h2_broker import ENGINE, TRANSPORT, _Grant
 from ._h2_host import _require
 from ._h2_http import FIXTURE_PORT, FRAME_LIMIT, IP, RELAY_PORT, _Held, _read_closed_input
 from ._h2_issuer import _RoleSigner
@@ -36,7 +36,7 @@ _FORK = re.compile(r"comm=.*? pid=(\d+) child_comm=.*? child_pid=(\d+)")
 _EXEC = re.compile(r"filename=(\S+) pid=(\d+) old_pid=(\d+)")
 _EXIT = re.compile(r"comm=.*? pid=(\d+) prio=-?\d+")
 _SO_COOKIE, _SO_NETNS_COOKIE = 57, 71
-_TCP_CLOSE_WAIT, _TCP_FIN_WAIT2 = 8, 5
+_TCP_CLOSE_WAIT, _TCP_FIN_WAIT1, _TCP_FIN_WAIT2 = 8, 4, 5
 _BYTES_RECEIVED_OFFSET = 128
 _SOL_PACKET, _PACKET_STATISTICS, _ETH_P_ALL = 263, 6, 3
 _PACKET_IGNORE_OUTGOING = 23
@@ -365,8 +365,10 @@ def _chromium_peer(trace, chrome, relay, check):
 
 
 class _MeteredRead:
-    def __init__(self, sock):
+    def __init__(self, sock, close=None, peer=None):
         self.sock, self.received_ns, self.eof_ns = sock, None, None
+        self.close, self.peer, self.ack = close, peer, None
+        self.frame = bytearray()
 
     def settimeout(self, seconds):
         self.timeout = seconds
@@ -377,28 +379,59 @@ class _MeteredRead:
         data = self.sock.recv(size, socket.MSG_DONTWAIT)
         if data:
             self.received_ns = time.monotonic_ns()
+            if self.close is not None:
+                _require(self.ack is None, "H2_TRANSPORT_LATE_DATA")
+                self.frame.extend(data)
+                if b"\r\n\r\n" in self.frame:
+                    self.ack = self.close.send(self.sock, self.peer, bytes(self.frame), self.received_ns)
+                    _require(type(self.ack) is dict, "H2_TRANSPORT_ACK_MISSING")
         else:
             self.eof_ns = time.monotonic_ns()
+            _require(self.close is None or self.ack is not None, "H2_TRANSPORT_FRAME_INCOMPLETE")
         return data
 
 
-def _read_tcp_eof(relay, peer, *, flow_sha256, case, check):
+def _observe_fin_ack(peer, check):
+    """Observe one FIN through its ACK. Do not send, re-close or extend the case."""
+    first = peer.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1)
+    state = first
+    while state == bytes([_TCP_FIN_WAIT1]):
+        remaining = check()
+        _require(remaining > 0, "H2_KERNEL_FIN_ACK_MISSING")
+        time.sleep(min(.005, remaining))
+        check()
+        state = peer.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1)
+    _require(state == bytes([_TCP_FIN_WAIT2]), "H2_KERNEL_FIN_ACK_MISSING")
+    return first[0]
+
+
+def _read_tcp_eof(relay, peer, *, flow_sha256, case, check, close=None):
     """Read the real relay FD through kernel EOF and pin both ends of the same flow."""
     relay_pin, peer_pin = _tcp_pin(relay), _tcp_pin(peer)
     cookie, netns, local, remote = relay_pin
     _require(local == (IP, RELAY_PORT) and remote[0] == IP and remote[1] != RELAY_PORT
              and peer_pin[0] != cookie and peer_pin[1:] == (netns, remote, local)
              and digest([relay_pin, peer_pin]) == flow_sha256, "H2_KERNEL_INGRESS_FLOW_CHANGED")
-    reader = _MeteredRead(relay)
+    if close is not None:
+        from ._h2_transport import _CloseRequest
+        _require(type(close) is _CloseRequest and close.flow == flow_sha256 and close.case == case,
+                 "H2_TRANSPORT_FLOW_CHANGED")
+    reader = _MeteredRead(relay, close, peer)
     frame = _read_closed_input(reader, check, FRAME_LIMIT)
     _require(frame and reader.eof_ns is not None and reader.received_ns is not None
-             and _tcp_pin(relay) == relay_pin and _tcp_pin(peer) == peer_pin
+             and (close is None or reader.ack is not None and frame == bytes(reader.frame))
+             and _fin_covers_frame(relay.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 136), len(frame)),
+             "H2_KERNEL_WRITE_EOF_MISSING")
+    initial = _observe_fin_ack(peer, check)
+    _require(_tcp_pin(relay) == relay_pin and _tcp_pin(peer) == peer_pin
              and _fin_covers_frame(relay.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 136), len(frame))
              and peer.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1) == bytes([_TCP_FIN_WAIT2])
              and relay.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b"",
              "H2_KERNEL_WRITE_EOF_MISSING")
     check()
     return frame, {"case": case, "flow_sha256": flow_sha256, "frame_sha256": sha256(frame).hexdigest(),
+                   "peer_state_at_eof": initial,
+                   "write_close_mode": ENGINE if close is None else TRANSPORT, "transport_ack": reader.ack,
                    "bytes": len(frame), "last_payload_ns": reader.received_ns,
                    "recv_eof_ns": reader.eof_ns, "fin_confirmed_ns": time.monotonic_ns()}
 
@@ -487,11 +520,19 @@ def _protected_ports():
 class _KernelWitness:
     """Produce the signed chain from live kernel objects in the independent host role."""
 
-    def __init__(self, signer, trace, packets, grant, setup_sha256):
+    def __init__(self, signer, trace, packets, grant, setup_sha256, *, transport_link=None, offer=None):
+        from runtime.host_authority_platform.launch_channel import ControlLink
+        from ._h2_native_evidence import _Offer
         _require(type(signer) is _RoleSigner and signer.domain == _KERNEL and type(trace) is _TraceTree
                  and type(packets) is _ReceiverPackets and type(grant) is _Grant
                  and _nonzero(setup_sha256), "H2_PROTECTED_KERNEL_WITNESS_REQUIRED")
         self._signer, self._trace, self._packets, self._grant = signer, trace, packets, grant
+        self._link, self._offer, self._window = transport_link, offer, None
+        mode = grant.authorization.write_close_mode
+        _require((mode == ENGINE and transport_link is None) or
+                 (mode == TRANSPORT and type(transport_link) is ControlLink and type(offer) is _Offer
+                  and offer.write_close_mode == mode and offer.attempt == grant.authorization.attempt_id),
+                 "H2_TRANSPORT_NOT_ADMITTED")
         self._setup, self._boot, self.armed_ns = setup_sha256, boot_id(), time.monotonic_ns()
         self._ports = _protected_ports()
         self._sequence, self._previous = 0, "0" * 64
@@ -506,6 +547,10 @@ class _KernelWitness:
         _, self._previous = _signed(self._signer.verifier, self._signer.keys.kernel_witness, _KERNEL, packet)
         self._sequence += 1
         return packet
+
+    def groups_sha256(self):
+        return digest([(group.directory.as_posix(), group.leader, os.fstat(fd).st_ino,
+                        group.net_namespace, group.mount_namespace) for group, fd in self._trace._groups])
 
     def arm(self):
         with self._grant.fence:
@@ -526,6 +571,10 @@ class _KernelWitness:
             network, forbidden = self._packets.read(deadline_ns)
             topology.check(revoked)
             self._grant.remaining(deadline_ns)
+            if phase == "case-start" and not revoked:
+                self._window = (case, time.monotonic_ns())
+            elif revoked or phase == "case-end":
+                self._window = None
             return self._emit("BOUNDARY", {"case": case, "phase": phase, "revoked": revoked,
                                            "topology_sha256": topology.digest, "receiver_sha256": receiver_sha256,
                                            "process_sha256": process, "network_sha256": network}, forbidden)
@@ -536,20 +585,29 @@ class _KernelWitness:
             self._grant.remaining(deadline_ns)
             topology.check(False)
             self._trace.read(deadline_ns)
+            window = self._window
+            _require(window is not None and window[0] == case, "H2_INGRESS_WINDOW_REQUIRED")
 
         def remaining():
             return self._grant.remaining(deadline_ns)
 
         with socket.socket(fileno=os.dup(relay_fd)) as relay, _chromium_peer(self._trace, topology._chrome, relay, remaining) as peer:
-            flow_sha256 = digest([_tcp_pin(relay), _tcp_pin(peer)])
-            frame, proof = _read_tcp_eof(relay, peer, flow_sha256=flow_sha256, case=case, check=remaining)
+            peer_pin = _tcp_pin(peer)
+            flow_sha256 = digest([_tcp_pin(relay), peer_pin])
+            close = None
+            if self._link is not None:
+                from ._h2_transport import _CloseRequest
+                close = _CloseRequest(self._signer, self._link, self._offer, self._grant,
+                                      case, flow_sha256, window[1], deadline_ns)
+            frame, proof = _read_tcp_eof(relay, peer, flow_sha256=flow_sha256, case=case, check=remaining, close=close)
         with self._grant.fence:
+            _require(window == self._window, "H2_INGRESS_WINDOW_CHANGED")
             self._grant.remaining(deadline_ns)
             topology.check(False)
             self._trace.read(deadline_ns)
             _, forbidden = self._packets.read(deadline_ns)
             self._grant.remaining(deadline_ns)
-            return frame, flow_sha256, self._emit("WRITE_EOF", proof, forbidden)
+            return frame, peer_pin, self._emit("WRITE_EOF", proof, forbidden)
 
     def fence_stop(self, relay, relay_listener):
         with self._grant.fence:
@@ -577,11 +635,8 @@ class _KernelWitness:
                  "H2_KERNEL_STOP_LISTENERS_OPEN")
         _require(not os.path.lexists(PROFILE) and _protected_ports() == self._ports and empty < deadline,
                  "H2_KERNEL_STOP_RESIDUE")
-        groups = [(group.directory.as_posix(), group.leader, os.fstat(fd).st_ino,
-                   group.net_namespace, group.mount_namespace)
-                  for group, fd in self._trace._groups]
         return self._emit("STOP", {"stop_ns": requested, "fenced_ns": fenced, "relay_closed_ns": closed,
-                                   "groups_empty_ns": empty, "groups_sha256": digest(groups), "exits_sha256": proof,
+                                   "groups_empty_ns": empty, "groups_sha256": self.groups_sha256(), "exits_sha256": proof,
                                    "remaining_owned_tasks": 0, "remaining_owned_listeners": 0, "profile_gone": True,
                                    "protected_ports_sha256": self._ports,
                                    "effects_after_fence": self._packets.payload_bytes - payload_before}, forbidden)
