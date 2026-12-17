@@ -1,6 +1,7 @@
 """Private Linux descriptor and namespace plumbing for H2."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import os
@@ -33,6 +34,10 @@ CHROMIUM_FLAGS = (
     "--disable-background-networking", "--disable-component-update",
 )
 _LOSS = select.POLLERR | select.POLLHUP | select.POLLNVAL | select.POLLRDHUP
+_FD = struct.Struct("=i")
+_FRAME_SIZE = struct.Struct("!H")
+_RIGHTS = (socket.SOL_SOCKET, socket.SCM_RIGHTS)
+_RELAY_REPLY_LIMIT = 1 + _FRAME_SIZE.size + FRAME_LIMIT + RESPONSE_LIMIT
 
 
 def _peer_credentials(sock):
@@ -59,6 +64,55 @@ def _send(sock, data):
     _live_channel(sock)
     if sock.send(data, socket.MSG_DONTWAIT | socket.MSG_NOSIGNAL) != len(data):
         raise _Held("H2_TRANSMISSION_INCOMPLETE")
+
+
+def _send_ingress_fd(channel, accepted):
+    _live_channel(channel)
+    if channel.sendmsg([b"I"], [(*_RIGHTS, _FD.pack(accepted.fileno()))],
+                       socket.MSG_DONTWAIT | socket.MSG_NOSIGNAL) != 1:
+        raise _Held("H2_INGRESS_FD_TRANSMISSION_INCOMPLETE")
+
+
+@contextmanager
+def _receive_ingress_fd(channel, timeout):
+    channel.settimeout(timeout)
+    data, controls, flags, address = channel.recvmsg(1, socket.CMSG_SPACE(2 * _FD.size), socket.MSG_CMSG_CLOEXEC)
+    rights = []
+    try:
+        for level, kind, value in controls:
+            if (level, kind) == _RIGHTS:
+                complete = len(value) // _FD.size * _FD.size
+                rights.extend(fd for (fd,) in _FD.iter_unpack(value[:complete]))
+        if (data != b"I" or len(controls) != 1 or controls[0][:2] != _RIGHTS
+                or len(controls[0][2]) != _FD.size or len(rights) != 1 or address not in (None, "")
+                or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC)):
+            raise _Held("H2_INGRESS_FD_UNVERIFIED")
+        fd, = rights
+        if os.get_inheritable(fd) or not stat.S_ISSOCK(os.fstat(fd).st_mode):
+            raise _Held("H2_INGRESS_FD_UNVERIFIED")
+        _live_channel(channel)
+        yield fd
+    finally:
+        for fd in rights:
+            os.close(fd)
+
+
+def _relay_reply(frame, response):
+    if not (type(frame) is bytes and 0 < len(frame) <= FRAME_LIMIT
+            and type(response) is bytes and 0 < len(response) <= RESPONSE_LIMIT):
+        raise _Held("H2_RELAY_REPLY_UNEXPECTED")
+    return b"R" + _FRAME_SIZE.pack(len(frame)) + frame + response
+
+
+def _unpack_relay_reply(packet):
+    if len(packet) <= 1 + _FRAME_SIZE.size or not packet.startswith(b"R"):
+        raise _Held("H2_RELAY_REPLY_UNEXPECTED")
+    size, = _FRAME_SIZE.unpack_from(packet, 1)
+    start = 1 + _FRAME_SIZE.size
+    frame, response = packet[start:start + size], packet[start + size:]
+    if not 0 < size == len(frame) <= FRAME_LIMIT or not 0 < len(response) <= RESPONSE_LIMIT:
+        raise _Held("H2_RELAY_REPLY_UNEXPECTED")
+    return frame, response
 
 
 def _shutdown(sock):
@@ -100,14 +154,20 @@ def _receiver_ports(proc):
         raise _Held("H2_RECEIVER_PORTS_UNVERIFIED")
 
 
+def _require_no_privilege(proc):
+    status = (proc / "status").read_text(encoding="ascii")
+    if (not re.search(r"^CapEff:[\t ]+0+$", status, re.M)
+            or not re.search(r"^NoNewPrivs:[\t ]+1$", status, re.M)):
+        raise _Held("H2_CHILD_ISOLATION_REQUIRED")
+
+
 def _child_context(host_net, host_pidns, host_mount):
     proc = Path("/proc/self")
-    status = (proc / "status").read_text(encoding="ascii")
-    if (os.geteuid() == 0 or not re.search(r"^CapEff:[\t ]+0+$", status, re.M)
-            or not re.search(r"^NoNewPrivs:[\t ]+1$", status, re.M)
+    if (os.geteuid() == 0
             or any(os.readlink(proc / "ns" / kind) == host or not re.fullmatch(rf"{kind}:\[[0-9]+\]", host)
                    for kind, host in (("net", host_net), ("pid", host_pidns), ("mnt", host_mount)))):
         raise _Held("H2_CHILD_ISOLATION_REQUIRED")
+    _require_no_privilege(proc)
     _isolated_loopback(proc)
 
 
@@ -300,13 +360,66 @@ class _ReceiverLease:
         self.channel.close()
 
 
+def _namespace_tree(init_pid, worker, *peers):
+    init = _identity(init_pid)
+    if (init.net, init.pid_ns) != (worker.net, worker.pid_ns):
+        raise _Held("H2_PROCESS_TREE_MISMATCH")
+    members = _process_tree(init_pid)
+    if any(identity.pid not in members or _identity(identity.pid) != identity for identity in (worker, *peers)):
+        raise _Held("H2_PROCESS_TREE_MISMATCH")
+    if any(os.readlink(f"/proc/{pid}/ns/net") != init.net for pid in members):
+        raise _Held("H2_PROCESS_TREE_NAMESPACE_MISMATCH")
+    if _identity(init_pid) != init:
+        raise _Held("H2_PROCESS_TREE_MISMATCH")
+    return init
+
+
+def _profile_identity(proc, *, empty=False):
+    path = (proc / "root").joinpath(*PROFILE.parts[1:])
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o700 or (empty and any(path.iterdir()))):
+        raise _Held("H2_PROFILE_UNVERIFIED")
+    return info.st_dev, info.st_ino
+
+
+@dataclass(frozen=True)
+class _PrelaunchReadback:
+    browser_init: _Identity
+    receiver_init: _Identity
+    listener: str
+    profile: tuple[int, int]
+
+
+def _prelaunch_readback(relay, receiver, browser_lifecycle, receiver_lifecycle):
+    """Observe the two owned namespaces from the parent before Chromium starts."""
+    relay.check()
+    receiver.check()
+    browser, fixture = relay.binding[0], receiver.binding[0]
+    for kind, attribute in (("net", "net"), ("pid", "pid_ns"), ("mnt", "mount")):
+        if len({getattr(browser, attribute), getattr(fixture, attribute),
+                os.readlink(f"/proc/self/ns/{kind}")}) != 3:
+            raise _Held("H2_PRELAUNCH_NAMESPACE_MISMATCH")
+    browser_proc = Path(f"/proc/{browser.pid}")
+    fixture_proc = Path(f"/proc/{fixture.pid}")
+    for proc in (browser_proc, fixture_proc):
+        _require_no_privilege(proc)
+        _isolated_loopback(proc)
+    _receiver_ports(fixture_proc)
+    listener = _private_net(browser_proc, RELAY_PORT, browser_proc)
+    profile = _profile_identity(browser_proc, empty=True)
+    browser_init = _namespace_tree(browser_lifecycle.proof["init_pid"], browser)
+    receiver_init = _namespace_tree(receiver_lifecycle.proof["init_pid"], fixture)
+    return _PrelaunchReadback(browser_init, receiver_init, listener, profile)
+
+
 class _Topology:
     """Live proc/PIDFD/channel checks. Continuous observation is a separate input."""
-    def __init__(self, browser_lifecycle, browser_ready, relay, receiver):
+    def __init__(self, prelaunch, browser_ready, relay, receiver):
         self.relay = relay
         self.receiver = receiver
-        self._init = browser_lifecycle.proof["init_pid"]
-        self._chrome = _Pin(_host_pid(self._init, browser_ready["chromium_pid"]))
+        self._prelaunch = prelaunch
+        self._chrome = _Pin(_host_pid(prelaunch.browser_init.pid, browser_ready["chromium_pid"]))
         try:
             self._fixed = self._measure(False)
             self.digest = canonical_sha256(self._fixed)
@@ -330,8 +443,9 @@ class _Topology:
         _isolated_loopback(chrome_proc)
         _isolated_loopback(receiver_proc)
         _receiver_ports(receiver_proc)
-        proc_path = (chrome_proc / "root").joinpath(*PROFILE.parts[1:])
-        profile = proc_path.lstat()
+        profile = _profile_identity(chrome_proc)
+        if profile != self._prelaunch.profile:
+            raise _Held("H2_LIVE_PROFILE_CHANGED")
         with (chrome_proc / "cmdline").open("rb") as stream:
             raw = stream.read(16385)
         args = raw.split(b"\0")
@@ -343,18 +457,17 @@ class _Topology:
         )}
         names = [arg.split(b"=", 1)[0] for arg in args]
         if (len(raw) > 16384 or os.readlink(chrome_proc / "exe") != CHROME
-                or not stat.S_ISDIR(profile.st_mode) or profile.st_uid != os.getuid()
-                or stat.S_IMODE(profile.st_mode) != 0o700 or not required <= set(args)
+                or not required <= set(args)
                 or denied.intersection(names) or any(names.count(arg.split(b"=", 1)[0]) != 1 for arg in required)):
             raise _Held("H2_CHROMIUM_COMMAND_UNVERIFIED")
-        members = _process_tree(self._init)
-        if chrome.pid not in members or relay.pid not in members:
-            raise _Held("H2_PROCESS_TREE_MISMATCH")
-        for pid in members:
-            if os.readlink(f"/proc/{pid}/ns/net") != chrome.net:
-                raise _Held("H2_PROCESS_TREE_NAMESPACE_MISMATCH")
+        browser_init = _namespace_tree(self._prelaunch.browser_init.pid, relay, chrome)
+        receiver_init = _namespace_tree(self._prelaunch.receiver_init.pid, receiver)
+        if (browser_init, receiver_init) != (self._prelaunch.browser_init, self._prelaunch.receiver_init):
+            raise _Held("H2_LIVE_NAMESPACE_CHANGED")
         if not revoked:
             listener = _private_net(chrome_proc, RELAY_PORT, Path(f"/proc/{relay.pid}"))
+            if listener != self._prelaunch.listener:
+                raise _Held("H2_LIVE_RELAY_LISTENER_CHANGED")
         else:
             for table in ("tcp", "tcp6"):
                 rows = (chrome_proc / "net" / table).read_text(encoding="ascii").splitlines()[1:]
@@ -362,8 +475,9 @@ class _Topology:
                     raise _Held("H2_RELAY_LISTENER_STILL_OPEN")
             listener = self._fixed["listener"]
         return {"chrome": chrome, "relay": self.relay.binding, "receiver": self.receiver.binding,
-                "listener": listener, "profile": (profile.st_dev, profile.st_ino),
-                "init_pid": self._init, "argv_sha256": canonical_sha256(raw.hex())}
+                "listener": listener, "profile": profile,
+                "browser_init": browser_init, "receiver_init": receiver_init,
+                "argv_sha256": canonical_sha256(raw.hex())}
 
     def check(self, revoked):
         # The relay pin must remain recorded after revocation. Its socket and

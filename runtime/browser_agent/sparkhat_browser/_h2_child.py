@@ -24,7 +24,8 @@ from ._h2_http import (
 )
 from ._h2_linux import (
     CHROME, CHROMIUM_FLAGS, IPC_MOUNT, PROFILE, _child_context, _hello, _live_channel,
-    _packet, _peer_credentials, _private_directory, _receiver_ports, _remaining, _send,
+    _packet, _peer_credentials, _private_directory, _receiver_ports, _remaining, _send, _send_ingress_fd,
+    _unpack_relay_reply, _RELAY_REPLY_LIMIT,
 )
 
 
@@ -177,17 +178,15 @@ def _relay(listener, parent, deadline, plan):
                 _live_channel(parent)
                 return _remaining(limit)
 
-            frame = _read_closed_input(client, remaining, FRAME_LIMIT)
             remaining()
-            _send(parent, b"I" + frame)
-            packet = _packet(parent, RESPONSE_LIMIT + 1, remaining())
+            _send_ingress_fd(parent, client)
+            packet = _packet(parent, _RELAY_REPLY_LIMIT, remaining())
             if packet == b"D":
                 continue
-            if not packet.startswith(b"R"):
-                raise _Held("H2_RELAY_REPLY_UNEXPECTED")
+            frame, wire = _unpack_relay_reply(packet)
             url = _ingress(frame, policy)
             route = next(route for route in routes if route.url == url)
-            decision = _response(packet[1:], route, policy)
+            decision = _response(wire, route, policy)
             if decision.downstream is None:
                 raise _Held("H2_RELAY_REDIRECT_DENIED")
             remaining()

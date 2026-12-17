@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass
+import fcntl
 from hashlib import sha256
 import json
 import os
@@ -40,6 +41,19 @@ _H1_PHASES = (
 )
 _REPOSITORY = "luciferprosun/AIOA-spArkHAT"
 _PR_BRANCH = "integration/one-aioa-core-muse-mobile-20261101"
+_REQUIRED_CI = frozenset({
+    ("Core and native NonZero", "certify (3.11)"),
+    ("Core and native NonZero", "certify (3.12)"),
+    ("Core and native NonZero", "Installed packaging (3.11)"),
+    ("Core and native NonZero", "Installed packaging (3.12)"),
+    ("AIOA MCP Bridge", "MCP contract (3.11)"),
+    ("AIOA MCP Bridge", "MCP contract (3.12)"),
+    ("CodeQL", "Analyze (actions)"),
+    ("CodeQL", "Analyze (c-cpp)"),
+    ("CodeQL", "Analyze (javascript-typescript)"),
+    ("CodeQL", "Analyze (python)"),
+    ("", "CodeQL"),
+})
 _SCOPE = "LIVE44-H2-SYNTHETIC-HTTP-ONCE"
 _BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 _UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
@@ -354,16 +368,20 @@ def _check_release_files(layout, release):
     pr, commit = publication.get("pr"), publication.get("commit")
     _require(publication.get("match") is True and type(pr) is dict and type(commit) is dict
              and pr.get("head") == _PR_BRANCH and pr.get("base") == "main" and pr.get("state") == "open"
-             and pr.get("head_sha") == commit.get("sha") == release.head and commit.get("tree") == release.tree
+             and pr.get("draft") is True and pr.get("head_sha") == commit.get("sha") == release.head and commit.get("tree") == release.tree
              and _hex(ci.get("parent"), 40) and commit.get("parents") == [ci["parent"]],
              "H2_PUBLICATION_RECORD_MISMATCH")
     checks = ci.get("required")
     passed, total = ci.get("required_passed"), ci.get("required_total")
     _require(ci.get("repository") == _REPOSITORY and ci.get("pr") == 95 and ci.get("result") == "SUCCESS"
-             and ci.get("head") == release.head and ci.get("tree") == release.tree
-             and type(checks) is list and _uint(passed, 1) and _uint(total, 1) and passed == total == len(checks)
-             and all(type(check) is dict and check.get("status") == "COMPLETED"
-                     and check.get("conclusion") == "SUCCESS" for check in checks), "H2_REQUIRED_CI_MISMATCH")
+             and ci.get("draft") is True and ci.get("head") == release.head and ci.get("tree") == release.tree
+             and type(checks) is list and _uint(passed, 1) and _uint(total, 1)
+             and passed == total == len(checks) == len(_REQUIRED_CI)
+             and all(type(check) is dict and type(check.get("workflowName")) is str
+                     and type(check.get("name")) is str and check.get("status") == "COMPLETED"
+                     and check.get("conclusion") == "SUCCESS" for check in checks)
+             and {(check["workflowName"], check["name"]) for check in checks} == _REQUIRED_CI,
+             "H2_REQUIRED_CI_MISMATCH")
 
 
 def _check_h1_files(layout, evidence):
@@ -651,6 +669,20 @@ class _HostBinding:
                  "H2_AUTHORIZATION_CHANGED")
         self._slot.claim(authorization, digest, started_ns, self._initial.execution)
 
+    def verify_namespace_launch(self, role, argv, inherited):
+        """Check the command and pass_fds actually realized by the launcher."""
+        _require(role in ("receiver", "browser"), "H2_NAMESPACE_ROLE_INVALID")
+        command = getattr(self._initial.execution.invocation, role)
+        info = _role_fds(command, "bwrap-info")
+        planned = tuple(number for number, _, _ in command.fds if number > 2)
+        _require(argv == command.argv and len(info) == 1 and inherited == planned == info,
+                 "H2_REALIZED_NAMESPACE_PLAN_MISMATCH")
+        fd, = inherited
+        _require(stat.S_ISFIFO(os.fstat(fd).st_mode) and not os.get_inheritable(fd)
+                 and (fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE) == os.O_WRONLY,
+                 "H2_REALIZED_NAMESPACE_PIPE_INVALID")
+        _file_bytes(Path(argv[0]), command.executable_sha256)
+
     def require_effect_boundary(self) -> NoReturn:
         _require_effect_boundary()
 
@@ -661,6 +693,9 @@ class _HostBinding:
         _require_effect_boundary()
 
     def observe(self, grant, topology, counts, receiver_sha256, case_id, phase, revoked) -> NoReturn:
+        _require_effect_boundary()
+
+    def read_closed_ingress(self, grant, topology, relay_fd, case_id, deadline_ns) -> NoReturn:
         _require_effect_boundary()
 
     def departure(self, grant, browser_lifecycle, receiver_lifecycle) -> NoReturn:

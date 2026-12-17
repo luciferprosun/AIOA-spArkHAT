@@ -61,12 +61,15 @@ class HostBindingTests(unittest.TestCase):
         parent = "0" * 40
         self.ci = {
             "repository": host._REPOSITORY, "pr": 95, "result": "SUCCESS", "parent": parent,
-            "head": "1" * 40, "tree": "2" * 40, "required_passed": 1, "required_total": 1,
-            "required": [{"status": "COMPLETED", "conclusion": "SUCCESS"}],
+            "head": "1" * 40, "tree": "2" * 40, "draft": True,
+            "required_passed": 11, "required_total": 11,
+            "required": [{"workflowName": workflow, "name": name, "status": "COMPLETED", "conclusion": "SUCCESS"}
+                         for workflow, name in sorted(host._REQUIRED_CI)],
         }
         release = host._Release(
             self.ci["head"], self.ci["tree"], _write(layout.publication, {
-                "match": True, "pr": {"state": "open", "head": host._PR_BRANCH, "base": "main", "head_sha": self.ci["head"]},
+                "match": True, "pr": {"state": "open", "draft": True, "head": host._PR_BRANCH,
+                                      "base": "main", "head_sha": self.ci["head"]},
                 "commit": {"sha": self.ci["head"], "tree": self.ci["tree"], "parents": [parent]},
             }), _write(layout.ci, self.ci), _write(layout.manifest, "NOT_LIVE manifest"),
         )
@@ -204,6 +207,62 @@ class HostBindingTests(unittest.TestCase):
         bad_plan = replace(invocation.browser, fds=(*invocation.browser.fds[:-1], (13, "bwrap-info", _digest("pipe"))))
         with self.assertRaisesRegex(_Held, "INVOCATION_BINDING_CHANGED"):
             self._validate(replace(self.readback, execution=replace(execution, invocation=replace(invocation, browser=bad_plan))))
+
+    def test_realized_bwrap_argv_inheritance_and_binary_must_match(self):
+        executable = self.center / "offline-bwrap"
+        executable.write_bytes(b"offline executable bytes")
+        execution = self.readback.execution
+        with ExitStack() as stack:
+            read_fd, write_fd = os.pipe()
+            for fd in (read_fd, write_fd):
+                stack.callback(os.close, fd)
+
+            def command(fd):
+                return replace(execution.invocation.receiver,
+                               argv=(str(executable), "--info-fd", str(fd), "--"),
+                               executable_sha256=_digest("offline executable bytes"),
+                               fds=(*execution.invocation.receiver.fds[:3], (fd, "bwrap-info", _digest("pipe"))))
+
+            entry = object.__new__(host._HostBinding)
+
+            def bind(receiver):
+                entry._initial = replace(self.readback, execution=replace(
+                    execution, invocation=replace(execution.invocation, receiver=receiver)))
+
+            approved = command(write_fd)
+            bind(approved)
+            entry.verify_namespace_launch("receiver", approved.argv, (write_fd,))
+            for argv, inherited in ((command(read_fd).argv, (read_fd,)), (approved.argv, (write_fd, read_fd))):
+                with self.subTest(argv=argv, inherited=inherited), self.assertRaisesRegex(_Held, "PLAN_MISMATCH"):
+                    entry.verify_namespace_launch("receiver", argv, inherited)
+
+            read_only = command(read_fd)
+            bind(read_only)
+            with self.assertRaisesRegex(_Held, "PIPE_INVALID"):
+                entry.verify_namespace_launch("receiver", read_only.argv, (read_fd,))
+
+            bind(approved)
+            executable.write_bytes(b"changed")
+            with self.assertRaisesRegex(_Held, "EVIDENCE_FILE_CHANGED"):
+                entry.verify_namespace_launch("receiver", approved.argv, (write_fd,))
+
+    def test_published_release_needs_open_draft_and_every_distinct_required_check(self):
+        release = self.readback.execution.release
+        publication = json.loads(self.layout.publication.read_bytes())
+        publication["pr"]["draft"] = False
+        digest = _write(self.layout.publication, publication)
+        with self.assertRaisesRegex(_Held, "PUBLICATION_RECORD_MISMATCH"):
+            host._check_release_files(self.layout, replace(release, publication_sha256=digest))
+
+        publication["pr"]["draft"] = True
+        digest = _write(self.layout.publication, publication)
+        release = replace(release, publication_sha256=digest)
+        required = self.ci["required"]
+        for checks in ([required[0]], [required[0], *required[:-1]]):
+            ci = {**self.ci, "required": checks, "required_passed": len(checks), "required_total": len(checks)}
+            digest = _write(self.layout.ci, ci)
+            with self.subTest(checks=len(checks)), self.assertRaisesRegex(_Held, "REQUIRED_CI_MISMATCH"):
+                host._check_release_files(self.layout, replace(release, ci_sha256=digest))
 
     def test_h1_binding_requires_same_release_and_boot(self):
         execution = self.readback.execution

@@ -284,12 +284,21 @@ class _Broker:
                 self.abort()
                 raise
 
-    def ingest(self, frame, deliver):
+    def ingress_window(self):
+        with self.grant.fence:
+            if self._case is None or self._revoked or self._deadline is None:
+                raise _Held("H2_INGRESS_WINDOW_REQUIRED")
+            self.grant.remaining(self._deadline)
+            return self._case["id"], self.deadline_ns
+
+    def ingest(self, frame, deliver, *, window=None):
         """Handle a single sealed ingress record. Only the canonical frame reaches upstream."""
         try:
             with self.grant.fence:
                 if self._revoked:
                     return
+                if window is not None and window != self.ingress_window():
+                    raise _Held("H2_INGRESS_WINDOW_CHANGED")
                 self._ingresses += 1
                 if self._ingresses > INBOUND_LIMIT:
                     raise _Held("H2_INGRESS_LIMIT")

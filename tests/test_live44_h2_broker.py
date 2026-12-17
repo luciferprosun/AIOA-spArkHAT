@@ -1,7 +1,11 @@
 """Offline LIVE44 H2 tests. Every transport and observation is synthetic."""
+from contextlib import nullcontext
 from dataclasses import replace
+from hashlib import sha256
+import os
 from pathlib import Path
 import socket
+import struct
 import threading
 from types import SimpleNamespace
 import unittest
@@ -407,11 +411,11 @@ class RelayTests(unittest.TestCase):
         self.h.begin(index)
         return self.h.cases[index]
 
-    def serve(self, request, *, after_ingest=None):
+    def serve(self, request, *, after_ingest=None, fd_error=None, read_error=None):
         ingest = self.h.transport.ingest
 
-        def ingest_once(frame_bytes, deliver):
-            ingest(frame_bytes, deliver)
+        def ingest_once(frame_bytes, deliver, **kwargs):
+            ingest(frame_bytes, deliver, **kwargs)
             if after_ingest is not None:
                 after_ingest()
 
@@ -422,12 +426,17 @@ class RelayTests(unittest.TestCase):
 
         with (
             patch.object(launch.select, "select", side_effect=readiness()) as poll,
-            patch.object(launch, "_packet", return_value=b"I" + request) as packet,
+            patch.object(launch, "_receive_ingress_fd", return_value=nullcontext(13), side_effect=fd_error) as received,
             patch.object(launch, "_send", self.send),
             patch.object(self.h.transport, "ingest", side_effect=ingest_once),
         ):
-            launch._serve_relay(self.relay, self.h.transport, self.h.grant, self.stop, self.errors)
-        packet.assert_called_once()
+            witness = Mock(return_value=request, side_effect=read_error)
+            launch._serve_relay(self.relay, self.h.transport, self.h.grant, witness, self.stop, self.errors)
+        received.assert_called_once()
+        if fd_error is None:
+            witness.assert_called_once()
+        else:
+            witness.assert_not_called()
         self.assertLessEqual(poll.call_count, 2)
 
     def assert_relay_open(self):
@@ -470,8 +479,18 @@ class RelayTests(unittest.TestCase):
         _, response = fixture.handle_request(route.frame)
         self.serve(frame(route.url))
         self.assert_relay_open()
-        self.send.assert_called_once_with(self.relay.sock, b"R" + response)
+        self.send.assert_called_once_with(self.relay.sock, linux._relay_reply(frame(route.url), response))
         self.assertEqual(self.h.upstream.frames, [route.frame])
+
+    def test_missing_descriptor_aborts_before_forward(self):
+        self.h.begin(0)
+        self.serve(frame(), fd_error=http._Held("H2_INGRESS_FD_UNVERIFIED"))
+        self.assert_relay_aborted("H2_INGRESS_FD_UNVERIFIED")
+
+    def test_missing_kernel_eof_aborts_before_forward(self):
+        self.h.begin(0)
+        self.serve(frame(), read_error=http._Held("H2_KERNEL_WRITE_EOF_MISSING"))
+        self.assert_relay_aborted("H2_KERNEL_WRITE_EOF_MISSING")
 
     def test_stop_after_ingest_suppresses_denial_frame(self):
         self.h.begin(0)
@@ -507,7 +526,7 @@ class RelayTests(unittest.TestCase):
 
 class IntegrationTests(unittest.TestCase):
     def test_default_and_proposed_dispatch_held_before_any_effect(self):
-        with patch.object(launch, "_run_isolated_chromium") as isolate, patch.object(
+        with patch.object(launch, "_run_h2_namespace") as isolate, patch.object(
             launch._HostBinding, "claim_attempt"
         ) as claim, patch.object(socket, "socket", side_effect=AssertionError("socket forbidden")):
             self.assertEqual(launch._run_h2(), {"state": "HELD", "reason": "H2_REVIEWED_OWNER_HOST_ENTRY_UNAVAILABLE"})
@@ -516,6 +535,78 @@ class IntegrationTests(unittest.TestCase):
                 self.assertEqual(launch._run_h2()["state"], "HELD")
             isolate.assert_not_called()
             claim.assert_not_called()
+
+    def test_actual_spawn_is_held_on_plan_mismatch_or_revocation_after_readback(self):
+        for revoked in (False, True):
+            with self.subTest(revoked=revoked), patch.object(launch, "_launch_process") as spawn:
+                parent = Mock(active_ns=10 * broker.SECOND, fence=threading.RLock())
+                parent.check.side_effect = ((None, http._Held("revoked")) if revoked else (None,))
+                lifecycle = launch.ChromiumLifecycle(parent)
+                expected = "revoked" if revoked else "mismatch"
+
+                def check_launch(role, argv, inherited):
+                    self.assertEqual(role, "browser")
+                    self.assertEqual(len(inherited), 1)
+                    self.assertEqual(argv, ("/usr/bin/bwrap", "--info-fd", str(inherited[0]), "--"))
+                    if not revoked:
+                        raise http._Held("mismatch")
+
+                with self.assertRaisesRegex(http._Held, expected):
+                    launch._run_h2_namespace(SimpleNamespace(verify_namespace_launch=check_launch), parent,
+                                              "browser", ("/usr/bin/bwrap", "--"), lifecycle, Mock())
+                spawn.assert_not_called()
+                self.assertEqual(lifecycle.cleanup, "NOT_LAUNCHED")
+
+    def test_h2_keeps_reviewed_chromium_read_source_seal(self):
+        from runtime.mission.adapter_execution_declarations import CHROMIUM_READ_ADAPTER, EXECUTION_DECLARATIONS
+
+        declaration = next(entry for entry in EXECUTION_DECLARATIONS if entry["adapter_id"] == CHROMIUM_READ_ADAPTER)
+        files = {name: sha256((launch.ROOT / name).read_bytes()).hexdigest() for name in declaration["source_files"]}
+        fingerprint = canonical_sha256({"schema": "aioa.acr-adapter-source.v1", "files": files})
+        self.assertEqual(fingerprint, declaration["implementation_sha256"])
+
+    def test_namespace_readback_covers_reparented_members(self):
+        init = linux._Identity(10, 100, 1000, 1000, "net:[7]", "pid:[8]", "mnt:[9]")
+        worker = replace(init, pid=11)
+        chrome = replace(init, pid=12)
+        with (
+            patch.object(linux, "_identity", side_effect={10: init, 11: worker, 12: chrome}.__getitem__),
+            patch.object(linux, "_process_tree", return_value=(10, 11, 12, 13)) as tree,
+            patch.object(linux.os, "readlink", return_value=init.net) as readlink,
+        ):
+            self.assertEqual(linux._namespace_tree(init.pid, worker, chrome), init)
+            tree.assert_called_once_with(init.pid)
+            readlink.assert_any_call("/proc/13/ns/net")
+            readlink.side_effect = lambda path: "net:[6]" if path == "/proc/13/ns/net" else init.net
+            with self.assertRaisesRegex(http._Held, "PROCESS_TREE_NAMESPACE_MISMATCH"):
+                linux._namespace_tree(init.pid, worker, chrome)
+
+    def test_prelaunch_requires_two_isolated_trees_and_empty_profile(self):
+        browser = linux._Identity(11, 100, 1000, 1000, "net:[7]", "pid:[8]", "mnt:[9]")
+        fixture_worker = replace(browser, pid=21, net="net:[17]", pid_ns="pid:[18]", mount="mnt:[19]")
+        browser_init, fixture_init = replace(browser, pid=10), replace(fixture_worker, pid=20)
+        relay, receiver = Mock(binding=(browser,)), Mock(binding=(fixture_worker,))
+        with (
+            patch.object(linux.os, "readlink", side_effect=lambda path: Path(path).name + ":[1]"),
+            patch.object(linux, "_require_no_privilege") as privileges,
+            patch.object(linux, "_isolated_loopback") as loopback,
+            patch.object(linux, "_receiver_ports") as receiver_ports,
+            patch.object(linux, "_private_net", return_value="socket:[30]"),
+            patch.object(linux, "_profile_identity", return_value=(1, 2)) as profile,
+            patch.object(linux, "_namespace_tree", side_effect=(browser_init, fixture_init)) as trees,
+        ):
+            browser_lifecycle = SimpleNamespace(proof={"init_pid": 10})
+            fixture_lifecycle = SimpleNamespace(proof={"init_pid": 20})
+            observed = linux._prelaunch_readback(relay, receiver, browser_lifecycle, fixture_lifecycle)
+            self.assertEqual(observed, linux._PrelaunchReadback(browser_init, fixture_init, "socket:[30]", (1, 2)))
+            self.assertEqual(privileges.call_count, 2)
+            self.assertEqual(loopback.call_count, 2)
+            receiver_ports.assert_called_once_with(Path("/proc/21"))
+            profile.assert_called_once_with(Path("/proc/11"), empty=True)
+            self.assertEqual([call.args for call in trees.call_args_list], [(10, browser), (20, fixture_worker)])
+            receiver.binding = (replace(fixture_worker, net=browser.net),)
+            with self.assertRaisesRegex(http._Held, "PRELAUNCH_NAMESPACE_MISMATCH"):
+                linux._prelaunch_readback(relay, receiver, browser_lifecycle, fixture_lifecycle)
 
     def test_draft_roles_reuse_networkless_lifecycle_bootstrap(self):
         with patch.object(launch, "_networkless_browser_argv", return_value=["/usr/bin/bwrap", "--unshare-all"]):
@@ -562,17 +653,31 @@ class IntegrationTests(unittest.TestCase):
         listener, parent, client = MagicMock(), Mock(), MagicMock()
         listener.accept.return_value = (client, None)
         client.__enter__.return_value = client
-        client.recv.side_effect = [frame(), b""]
         with (
             patch.object(child.select, "select", return_value=([listener], [], [])),
             patch.object(child, "_remaining", return_value=.2),
-            patch.object(child, "_packet", side_effect=[b"A", b"R" + fixture_wire]),
-            patch.object(child, "_live_channel", side_effect=[None] * 5 + [http._Held("H2_IPC_CHANNEL_LOST")]),
+            patch.object(child, "_packet", side_effect=[b"A", linux._relay_reply(frame(), fixture_wire)]),
+            patch.object(child, "_live_channel", side_effect=[None, None, http._Held("H2_IPC_CHANNEL_LOST")]),
+            patch.object(child, "_send_ingress_fd") as send_fd,
             patch.object(child, "_send") as send,
         ):
             with self.assertRaisesRegex(http._Held, "CHANNEL_LOST"):
                 child._relay(listener, parent, 1000000000, http._load_cases())
-        send.assert_called_once_with(parent, b"I" + frame())
+        send_fd.assert_called_once_with(parent, client)
+        send.assert_not_called()
+
+    def test_fd_decoder_closes_every_extra_received_right(self):
+        stream = Mock()
+        with socket.socket(socket.AF_UNIX) as original:
+            first, second = os.dup(original.fileno()), os.dup(original.fileno())
+            controls = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("=ii", first, second))]
+            stream.recvmsg.return_value = (b"I", controls, socket.MSG_CTRUNC, None)
+            with self.assertRaisesRegex(http._Held, "INGRESS_FD_UNVERIFIED"):
+                with linux._receive_ingress_fd(stream, .1):
+                    self.fail("Unexpected descriptor")
+            for fd in (first, second):
+                with self.assertRaises(OSError):
+                    os.fstat(fd)
 
     def test_cleanup_requires_both_lifecycles_and_independent_departure(self):
         h = Harness()

@@ -15,7 +15,8 @@ import time
 from typing import Protocol
 
 from runtime.browser_agent.chrome_process_read import (
-    ROOT, ChromiumLifecycle, _LAB_ENTRY, _networkless_browser_argv, _run_isolated_chromium,
+    ROOT, ChromiumLifecycle, _LAB_ENTRY, _cleanup_chromium, _collect_output, _lab_conversation,
+    _launch_process, _launcher_info, _namespace_identity, _networkless_browser_argv, _pipe,
 )
 from runtime.memory_patch.contracts.serialization import canonical_json_bytes, canonical_sha256
 
@@ -24,13 +25,12 @@ from ._h2_broker import (
     _ZERO, _dispatch_ordered, _hex,
 )
 from ._h2_host import _HostBinding
-from ._h2_http import FRAME_LIMIT, RELAY_PORT, _Held, _load_cases
+from ._h2_http import FRAME_LIMIT, _Held, _load_cases
 from ._h2_linux import (
     IPC_MOUNT, PROFILE, _PrivateListener, _ReceiverLease, _Topology, _private_directory,
-    _packet, _send,
+    _prelaunch_readback, _receive_ingress_fd, _relay_reply, _send,
 )
 from .allowlist import BlockedUrl
-from .egress import _private_net
 from .p1_launch import PRIVATE_SITE_MOUNT, reviewed_private_site
 
 
@@ -39,7 +39,8 @@ _COMPONENTS = (
     "chrome_process_read.py",
     *(f"sparkhat_browser/{name}" for name in (
         "_h2_broker.py", "_h2_cases.json", "_h2_child.py", "_h2_fixture.py", "_h2_http.py",
-        "_h2_host.py", "_h2_launch.py", "_h2_linux.py", "allowlist.py", "browser.py", "egress.py",
+        "_h2_host.py", "_h2_issuer.py", "_h2_kernel.py", "_h2_launch.py", "_h2_linux.py", "_h2_native_evidence.py",
+        "allowlist.py", "browser.py", "egress.py",
         "p1_launch.py", "profile.py", "session_urls.py",
     )),
 )
@@ -79,6 +80,9 @@ class _ReviewedHost(Protocol):
     def require_effect_boundary(self) -> None:
         """Require the supported exact FD and independent observation/release boundary."""
 
+    def verify_namespace_launch(self, role, argv, inherited) -> None:
+        """Check the realized command and descriptor inheritance before spawning."""
+
     def claim_attempt(self, authorization: _AuthorizedStart, digest: str, started_ns: int) -> None:
         """Durably consume the canonical one-shot slot under the reviewed writer."""
 
@@ -91,6 +95,9 @@ class _ReviewedHost(Protocol):
     def observe(self, grant, topology, counts: _ReceiverCounts, receiver_sha256: str,
                 case_id: str | None, phase: str, revoked: bool) -> _Observation:
         """Read independent whole-tree, receiver and continuous kernel evidence."""
+
+    def read_closed_ingress(self, grant, topology, relay_fd, case_id, deadline_ns) -> bytes:
+        """Return bytes read by the authenticated witness after independently proving write EOF."""
 
     def departure(self, grant, browser_lifecycle, receiver_lifecycle) -> _Departure:
         """Independently verify owned processes, listeners, profile and protected ports."""
@@ -174,24 +181,26 @@ def _check_departure(sample, grant, lifecycles, threads=()):
         raise _Held("H2_CLEANUP_UNVERIFIED")
 
 
-def _serve_relay(relay, broker, grant, stop, errors):
+def _serve_relay(relay, broker, grant, read_closed_ingress, stop, errors):
     try:
         while not stop.is_set():
             if not select.select((relay.sock,), (), (), min(.05, grant.remaining()))[0]:
                 continue
             relay.check()
-            record = _packet(relay.sock, FRAME_LIMIT + 1, min(.25, grant.remaining()))
-            if not record.startswith(b"I"):
-                raise _Held("H2_RELAY_INGRESS_INVALID")
+            window = broker.ingress_window()
+            with _receive_ingress_fd(relay.sock, min(.25, grant.remaining(window[1]))) as fd:
+                frame = read_closed_ingress(fd, *window)
+            if type(frame) is not bytes or not 0 < len(frame) <= FRAME_LIMIT:
+                raise _Held("H2_WITNESSED_INGRESS_REQUIRED")
             sent = False
 
             def deliver(response):
                 nonlocal sent
                 relay.check()
-                _send(relay.sock, b"R" + response)
+                _send(relay.sock, _relay_reply(frame, response))
                 sent = True
 
-            broker.ingest(record[1:], deliver)
+            broker.ingest(frame, deliver, window=window)
             if not sent:
                 with grant.fence:
                     if not stop.is_set():
@@ -202,6 +211,52 @@ def _serve_relay(relay, broker, grant, stop, errors):
         if not stop.is_set():
             errors.append(error)
             broker.abort()
+
+
+def _run_h2_namespace(host, grant, role, argv, lifecycle, converse):
+    """Start one reviewed H2 namespace using the shared isolation primitives."""
+    deadline = grant.active_ns / SECOND
+    with ExitStack() as stack:
+        info, info_write = _pipe(stack)
+        gate_read, gate = _pipe(stack)
+        inherited = (info_write.fileno(),)
+        realized = (argv[0], "--info-fd", str(inherited[0]), *argv[1:])
+        with grant.fence:
+            grant.check(deadline)
+            host.verify_namespace_launch(role, realized, inherited)
+            grant.check(deadline)
+            lifecycle.authorize_launch(deadline)
+            process = _launch_process(realized, gate_read, inherited)
+
+        proof = lifecycle.proof
+        proof.update(launcher_pid=process.pid, command_released=False)
+        initfd = None
+        try:
+            info_write.close()
+            gate_read.close()
+            metadata = _launcher_info(info, deadline, lifecycle)
+            child = metadata.get("child-pid") if metadata is not None else None
+            if type(child) is not int or child <= 1:
+                raise _Held("H2_LAUNCH_IDENTITY_UNAVAILABLE")
+            candidate = os.pidfd_open(child)
+            stack.callback(os.close, candidate)
+            _namespace_identity(process, metadata, candidate)
+            initfd = candidate
+            proof.update(init_pid=child, pid_namespace=metadata["pid-namespace"],
+                         net_namespace=metadata["net-namespace"])
+            with grant.fence:
+                grant.check(deadline)
+                lifecycle.release(gate, deadline)
+            _lab_conversation(process, gate, grant, deadline, converse, grant.fence)
+            raw, stderr = _collect_output(process, lifecycle, deadline, 16384)
+        finally:
+            try:
+                if _cleanup_chromium(process, initfd, proof):
+                    lifecycle.cleanup = "VERIFIED"
+            finally:
+                process.stdout.close()
+                process.stderr.close()
+    return process.returncode, raw, stderr
 
 
 def _drive_isolated(host, grant, plan, receiver_argv, browser_argv):
@@ -219,12 +274,14 @@ def _drive_isolated(host, grant, plan, receiver_argv, browser_argv):
     with ExitStack() as stack:
         try:
             host.arm_observation(grant)
-            grant.check()
-            effects_started_ns = time.monotonic_ns()
-            receiver_listener = _PrivateListener(host.ipc_root / "receiver.sock")
-            stack.callback(receiver_listener.close)
-            relay_listener = _PrivateListener(host.ipc_root / "relay.sock")
-            stack.callback(relay_listener.close)
+            with grant.fence:
+                grant.check()
+                effects_started_ns = time.monotonic_ns()
+                receiver_listener = _PrivateListener(host.ipc_root / "receiver.sock")
+                stack.callback(receiver_listener.close)
+                grant.check()
+                relay_listener = _PrivateListener(host.ipc_root / "relay.sock")
+                stack.callback(relay_listener.close)
 
             def run_receiver():
                 def converse(exchange):
@@ -238,9 +295,7 @@ def _drive_isolated(host, grant, plan, receiver_argv, browser_argv):
                         channel.close()
 
                 try:
-                    result = _run_isolated_chromium(list(receiver_argv), receiver_lifecycle,
-                                                    grant.active_ns / SECOND, 16384, (),
-                                                    converse=converse, fence=grant.fence)
+                    result = _run_h2_namespace(host, grant, "receiver", receiver_argv, receiver_lifecycle, converse)
                     if result[0] != 0 or result[1] or receiver_lifecycle.cleanup != "VERIFIED":
                         raise _Held("H2_RECEIVER_LIFECYCLE_UNVERIFIED")
                 except Exception as error:
@@ -266,8 +321,7 @@ def _drive_isolated(host, grant, plan, receiver_argv, browser_argv):
                         relay_listener.close()
 
                 try:
-                    proc = Path(f"/proc/{relay.binding[0].pid}")
-                    _private_net(proc, RELAY_PORT, proc)
+                    prelaunch = _prelaunch_readback(relay, incoming, browser_lifecycle, receiver_lifecycle)
                     baseline, _ = receiver.counters(grant.remaining)
                     if baseline != _ZERO:
                         raise _Held("H2_PRE_BROWSER_RECEIVER_NOT_EMPTY")
@@ -275,10 +329,12 @@ def _drive_isolated(host, grant, plan, receiver_argv, browser_argv):
                         host.before_chromium(grant, relay, incoming, browser_lifecycle, receiver_lifecycle),
                         grant, relay, incoming,
                     )
+                    if _prelaunch_readback(relay, incoming, browser_lifecycle, receiver_lifecycle) != prelaunch:
+                        raise _Held("H2_PRE_BROWSER_ISOLATION_CHANGED")
                     boot = _exchange(exchange, {"action": "start-chromium", "grant_sha256": grant.digest})
                     if set(boot) != {"chromium_pid"}:
                         raise _Held("H2_CHROMIUM_IDENTITY_UNAVAILABLE")
-                    topology = _Topology(browser_lifecycle, {**ready, **boot}, relay, incoming)
+                    topology = _Topology(prelaunch, boot, relay, incoming)
                     try:
                         def observe(case_id, phase, revoked):
                             topology.check(revoked)
@@ -292,8 +348,12 @@ def _drive_isolated(host, grant, plan, receiver_argv, browser_argv):
 
                         broker = _Broker(grant, plan, receiver, observe, revoke, topology.digest,
                                          effects_started_ns=effects_started_ns)
+
+                        def closed_ingress(fd, case_id, deadline_ns):
+                            return host.read_closed_ingress(grant, topology, fd, case_id, deadline_ns)
+
                         relay_thread = threading.Thread(target=_serve_relay,
-                                                       args=(relay, broker, grant, stop_relay, worker_errors),
+                                                       args=(relay, broker, grant, closed_ingress, stop_relay, worker_errors),
                                                        name="h2-broker", daemon=True)
 
                         def stimulus(step):
@@ -324,9 +384,7 @@ def _drive_isolated(host, grant, plan, receiver_argv, browser_argv):
                     if not stop_relay.is_set():
                         revoke()
 
-            result = _run_isolated_chromium(list(browser_argv), browser_lifecycle,
-                                            grant.active_ns / SECOND, 16384, (),
-                                            converse=converse, fence=grant.fence)
+            result = _run_h2_namespace(host, grant, "browser", browser_argv, browser_lifecycle, converse)
             if result[0] != 0 or result[1] or browser_lifecycle.cleanup != "VERIFIED":
                 raise _Held("H2_BROWSER_LIFECYCLE_UNVERIFIED")
         except Exception as error:
