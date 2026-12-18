@@ -42,7 +42,7 @@ from pathlib import Path
 from ._private_fs import absolute_path, open_directory, read_file
 from .allowlist import Allowlist
 from .download_sink import DownloadSink
-from .egress import EgressConfig, chromium_flags, require_qualified_launch
+from .egress import EgressConfig, chromium_flags, manual_only, require_qualified_launch
 from .profile import ProfileManager
 from .session_urls import SessionURLs, display_url, load_session_urls
 
@@ -228,6 +228,32 @@ class OwnerBrowserSession:
             raise RuntimeError(OWNER_CONSENT_REQUIRED)
 
     # -- owner handover ----------------------------------------------
+    def manual_handover(self, login_url: str, *, until, stop, cancel, revoked):
+        """Owner-only handoff. DONE ends observation, never grants agent access."""
+        from .manual_return import _check, wait_for_return
+
+        _check(stop, cancel, revoked, until)
+        if self._browser is not None or self._handover_pending or self._download_sink is not None:
+            raise RuntimeError("HANDOVER_BUSY")
+        self.allowlist.check(login_url)
+        browser = self._new_browser(owner_handover=True)
+        self._handover_pending = True
+        try:
+            _check(stop, cancel, revoked, until)
+            browser.launch()
+            self._browser = browser
+            self._revoke_consent()
+            _check(stop, cancel, revoked, until)
+            browser.profile.write_status("owner_login", url="")
+            browser.goto(login_url, timeout=8000, wait_until='commit')
+            _check(stop, cancel, revoked, until)
+            return wait_for_return(self, until=until, stop=stop, cancel=cancel, revoked=revoked)
+        finally:
+            try:
+                self.stop()
+            finally:
+                self._handover_pending = False
+
     def begin_owner_login(
         self,
         login_url: str,
@@ -242,6 +268,8 @@ class OwnerBrowserSession:
         Agent actions require a subsequent explicit resume and its
         protected endpoint and persistent session checks."""
         self.allowlist.check(login_url)
+        if manual_only(login_url):
+            raise RuntimeError("GOOGLE_MANUAL_ONLY")
         browser = self._new_browser(owner_handover=True)
         from .handover import start_owner_login, wait_for_owner_login
 
@@ -273,6 +301,8 @@ class OwnerBrowserSession:
         unexpired persistent cookie. Returns the cookie name, or
         None when a new owner handover is required."""
         self.allowlist.check(app_url)
+        if manual_only(app_url):
+            raise RuntimeError("GOOGLE_MANUAL_ONLY")
         browser = self._new_browser()
         browser.profile.authorize_resume()
         browser.launch()
@@ -305,6 +335,8 @@ class OwnerBrowserSession:
     # -- guarded agent actions (post-login only) --------------------
     def goto(self, url: str, **kwargs) -> None:
         self.require_agent_ready()
+        if manual_only(url):
+            raise RuntimeError("GOOGLE_MANUAL_ONLY")
         response = self._browser.goto(url, **kwargs)
         if (self._resumed_auth is not None and url == self._resumed_auth[0]
                 and not self._browser.authenticated_navigation(url, response)):

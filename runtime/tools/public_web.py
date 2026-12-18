@@ -41,13 +41,15 @@ _DOI = re.compile(r'10\.[0-9]{4,9}/[-._;()/+:A-Z0-9]{1,160}', re.ASCII | re.IGNO
 
 def page_url(url, *, search=False, exact_query=False):
     """Validate the authority and request target before DNS or user display."""
+    from runtime.browser_agent.sparkhat_browser.egress import manual_only
+
     try:
         parsed = urlsplit(url)
         host = parsed.hostname or ''
         decoded = unquote(url)
         if (len(url) > 1024 or not url.isascii() or not all(32 < ord(c) < 127 for c in url)
                 or '\\' in decoded or any(ord(c) < 32 or ord(c) == 127 for c in decoded)
-                or parsed.scheme != 'https' or parsed.netloc != host or '#' in url
+                or parsed.scheme != 'https' or parsed.netloc != host or '#' in url or manual_only(url)
                 or unquote(parsed.path).startswith('//')
                 or not re.fullmatch(rf'(?:{_LABEL}\.)+{_LABEL}', host)
                 or host.rsplit('.', 1)[-1].isdigit()
@@ -493,6 +495,8 @@ class DocumentLinkStep:
         self.send_fence = send_fence
         self.used = False
         self.final_url = self.body_sha256 = None
+        self._keep_for_pair = False
+        self._pair_body = None
         self.links = ()
         self.anchors = ()
         self.anchors_truncated = False
@@ -530,6 +534,8 @@ class DocumentLinkStep:
                     self.anchors_truncated = self.semantic and (not labeled or parser.truncated)
         self.final_url = final_url
         self.body_sha256 = hashlib.sha256(body).hexdigest()
+        if self._keep_for_pair and self.semantic and 0 < len(body) <= 524288:
+            self._pair_body = bytes(body)
 
 
 def fetch_origin_document(url, origin, cancel, deadline, *, protected, offline_wire=None, exact_query=False,

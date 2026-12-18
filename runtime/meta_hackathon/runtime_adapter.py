@@ -256,6 +256,14 @@ SOURCE_FILES += ('runtime/browser_agent/sparkhat_browser/__init__.py',
                  'runtime/browser_agent/sparkhat_browser/p1_broker.py',
                  'runtime/browser_agent/sparkhat_browser/p1_launch.py',
                  'runtime/browser_agent/sparkhat_browser/p1_bridge.py',
+                 'runtime/browser_agent/sparkhat_browser/p2_route.py',
+                 'runtime/browser_agent/sparkhat_browser/c5_tabs.py',
+                 'runtime/browser_agent/sparkhat_browser/c5_review.py',
+                 'runtime/browser_agent/sparkhat_browser/c5_e2e.py',
+                 'runtime/browser_agent/sparkhat_browser/document_tabs.py',
+                 'runtime/browser_agent/sparkhat_browser/document_pair.py',
+                 'runtime/browser_agent/sparkhat_browser/native_quarantine.py',
+                 'runtime/browser_agent/sparkhat_browser/manual_return.py',
                  'runtime/mission/spark_p1_qualification.py',
                  'runtime/mission/spark_tool_contract.py',
                  'runtime/browser_agent/sparkhat_browser/p1_worker.py',
@@ -281,8 +289,6 @@ def sealed_source_path(relative, *, root=None):
 
 
 def current_source(*, openrouter_coding=False, expected_files=None):
-    sha = subprocess.run(['git', '--no-optional-locks', '-C', str(ROOT), 'rev-parse', 'HEAD'],
-                         capture_output=True, text=True, timeout=3, check=False).stdout.strip()
     files = SOURCE_FILES
     if openrouter_coding:
         files += ('runtime/mcp_bridge/github_app_read.py', 'runtime/mission/rapid_coding.py',
@@ -290,11 +296,23 @@ def current_source(*, openrouter_coding=False, expected_files=None):
                   'runtime/mission/openrouter_handoff.py',
                   'runtime/mission/openrouter_cpl.py', 'runtime/mission/modular_chat.py',
                   'runtime/mission/modular_pdf.py', 'runtime/mission/spark_report_publication.py',
-                  'runtime/mission/modular_web_agent.py', 'runtime/mission/selected_publication.py', 'runtime/webapp.py')
+                  'runtime/mission/selected_publication.py', 'runtime/webapp.py')
     digests = {p: hashlib.sha256(sealed_source_path(p).read_bytes()).hexdigest() for p in files}
     if expected_files is not None and any(digests.get(path) != digest for path, digest in expected_files.items()):
         raise ValueError('META_SOURCE_SEAL_DENIED')
     capsule = canonical_sha256(digests)
+    if ROOT == Path('/opt/aioa-direct-chat/image'):
+        # A protected image has neither .git nor an owner-controlled Git executable.
+        # Only the assessor-bound release can supply its HEAD.
+        try:
+            import release_target
+            if Path(release_target.__file__) != ROOT / 'release_target.py':
+                raise ValueError('META_SOURCE_SEAL_DENIED')
+            return release_target.protected_source(digests), capsule
+        except (ImportError, OSError, AttributeError, KeyError, TypeError, RuntimeError, ValueError):
+            raise ValueError('META_SOURCE_SEAL_DENIED') from None
+    sha = subprocess.run(['git', '--no-optional-locks', '-C', str(ROOT), 'rev-parse', 'HEAD'],
+                         capture_output=True, text=True, timeout=3, check=False).stdout.strip()
     return sha if len(sha) == 40 else capsule[:40], capsule
 
 

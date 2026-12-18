@@ -1325,15 +1325,18 @@ class WebAgentTurn:
             with step.capture():
                 readback = read(cancel, deadline, protected)
             require(type(readback) is ChromiumReadback
+                    and readback.dom is not None and type(readback.receipt) is dict
                     and readback.receipt.get('render_mode') == 'SPARK_BROKERED_DOM',
                     'SPARK_READBACK_UNVERIFIED')
             doc = readback.document
             require(self.native.allows_url(doc.final_url), 'MOD_AGENT_FETCH_SCOPE_DENIED')
             data, references = spark.document_snapshot(
-                scope, doc, step, mission=self.task.task_id, protected=protected, previous=previous)
+                scope, doc, step, mission=self.task.task_id, protected=protected, previous=previous,
+                rendered=readback)
             self.page_reads.append({
                 'requested_url': scope.url, 'url': doc.final_url, 'title': doc.title, 'http_status': 200,
                 'truncated': data['truncated'], 'receipt': readback.receipt,
+                'spark_snapshot_sha256': references.snapshot_sha256,
                 'document_sha256': doc.document_sha256,
                 'excerpt_sha256': hashlib.sha256(data['text'].encode()).hexdigest(),
             })

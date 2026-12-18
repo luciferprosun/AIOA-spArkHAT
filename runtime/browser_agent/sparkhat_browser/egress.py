@@ -86,6 +86,13 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
+def manual_only(url):
+    """Keep Google sign-in and search on the Owner side of the session."""
+    host = (urlsplit(url).hostname or '').rstrip('.').lower()
+    return bool(re.search(r'(?:^|\.)google(?:\.(?:com|[a-z]{2}|(?:co|com)\.[a-z]{2}))?$', host)
+                or host == 'gmail.com' or host.endswith('.gmail.com'))
+
+
 def allowlist_needs_system_egress(allowlist) -> bool:
     """True if any allowlisted host is not loopback, i.e. traffic
     could leave the machine and needs a system-level layer."""

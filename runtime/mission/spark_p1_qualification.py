@@ -11,9 +11,9 @@ from pathlib import Path
 
 from providers.exact import ExactCallError
 from runtime.browser_agent.sparkhat_browser.allowlist import BlockedUrl
-from runtime.browser_agent.sparkhat_browser.p1_bridge import PLAN_CONSENT_SECONDS, P1QualificationBridge
-from runtime.browser_agent.sparkhat_browser.p1_launch import ATTEMPT_PLAN, TARGET
+from runtime.browser_agent.sparkhat_browser.p1_bridge import EgressBinding, PLAN_CONSENT_SECONDS, P1QualificationBridge
 from runtime.core_admission import AdmissionError
+from runtime.memory_patch.contracts.serialization import canonical_sha256
 
 PATH = '/api/mod/spark-p1'
 SHA256 = re.compile(r'[a-f0-9]{64}\Z')
@@ -46,6 +46,15 @@ class SparkP1Qualification:
         self.active = None
         self.receipt = None
         self.verified_source = None
+        self.egress_binding = None
+        self._settled_bridge = None
+
+    def has_current_binding(self):
+        trial = self._settled_bridge
+        return (type(trial) is P1QualificationBridge and type(self.egress_binding) is EgressBinding
+                and trial.owns_binding(self.egress_binding) and self.process_id == os.getpid()
+                and self.egress_binding.matches(self.egress_binding.owner_session, self.verified_source,
+                                                self.private_site_sha256))
 
     def _expire_at(self, review, expires):
         if review.timer:
@@ -72,6 +81,10 @@ class SparkP1Qualification:
                 self.active = None
 
     def stop(self, owner=None):
+        if self.egress_binding is not None and owner in (None, self.egress_binding.owner_session):
+            self.egress_binding = None
+            self._settled_bridge = None
+            self.verified_source = None
         review = self.active
         if review is None or owner is not None and review.owner != owner:
             return
@@ -87,6 +100,8 @@ class SparkP1Qualification:
         return review.finished if review and review.running else None
 
     def prune(self, sessions):
+        if self.egress_binding is not None and self.egress_binding.owner_session not in sessions:
+            self.stop(self.egress_binding.owner_session)
         if self.active and self.active.owner not in sessions:
             self.stop(self.active.owner)
 
@@ -174,18 +189,9 @@ class SparkP1Qualification:
             self.chat.pending[owner] = review
 
         receipt = {'state': 'HELD', 'reason': 'P1_PRIOR_DISPATCH_UNSETTLED', 'cleanup': 'UNKNOWN'}
+        binding = None
         try:
             receipt = review.bridge.confirm_and_dispatch(digest)
-            result = receipt['result']
-            broker = result.get('broker', {})
-            expected_grant = review.composition['readback']['composition'].get('grant_sha256')
-            if (receipt['cleanup'] == 'VERIFIED' and result['budget']['attempt_order'] == ATTEMPT_PLAN
-                    and result['budget']['attempts'] == len(ATTEMPT_PLAN) and result.get('process_binding')
-                    and expected_grant and broker.get('scope_sha256') == expected_grant
-                    and broker.get('transport') == 'CHROMIUM_CONNECT' and broker.get('final_url') == TARGET):
-                receipt['state'] = 'LIVE_PASS'
-            else:
-                receipt.update(state='HELD', reason='P1_RECEIPT_UNVERIFIED')
         except (ValueError, ExactCallError, OSError):
             bridge_receipt = review.bridge.receipt()
             if bridge_receipt.get('state') == 'HELD':
@@ -193,26 +199,41 @@ class SparkP1Qualification:
         finally:
             with self.chat.lock:
                 try:
-                    if receipt.get('state') == 'LIVE_PASS':
+                    if receipt.get('state') == 'DISPATCHED':
                         try:
                             if review.cancelled:
                                 raise ExactCallError('CANCELLED')
                             guard()
+                            if type(review.bridge) is not P1QualificationBridge:
+                                raise ExactCallError('P1_RECEIPT_UNVERIFIED')
+                            binding = review.bridge.settled_binding(owner, approved, receipt)
+                            if (type(binding) is not EgressBinding or not binding.matches(
+                                    owner, tuple(review.plan['source']), self.private_site_sha256)):
+                                raise ExactCallError('P1_RECEIPT_UNVERIFIED')
+                            receipt.update(state='LIVE_PASS', egress_binding_sha256=canonical_sha256(binding))
+                        except BlockedUrl:
+                            receipt.update(state='HELD', reason='P1_RECEIPT_UNVERIFIED')
                         except (AdmissionError, ExactCallError) as error:
                             receipt.update(state='HELD', reason=getattr(error, 'code', 'CORE_ADMISSION_DENIED'))
+                    elif receipt.get('state') != 'HELD':
+                        receipt.update(state='HELD', reason='P1_RECEIPT_UNVERIFIED')
                     self._dispose(review)
                     receipt = {**approved, **receipt}
                     self.chat.connect._settle_lab_claim(path, receipt)
                     # A stored JSON claim alone never enables a new process or a different release.
-                    if (receipt.get('state') == 'LIVE_PASS' and self.private_site_sha256
+                    if (receipt.get('state') == 'LIVE_PASS' and binding is not None and self.private_site_sha256
                             and type(review.bridge) is P1QualificationBridge
                             and review.plan.get('private_site_sha256') == self.private_site_sha256
                             and self.browser_broker is not None and not self.chat.closed):
                         self.verified_source = tuple(review.plan['source'])
+                        self.egress_binding = binding
+                        self._settled_bridge = review.bridge
                         try:
                             self.browser_broker.activate_spark(self)
                         except ExactCallError:
                             self.verified_source = None
+                            self.egress_binding = None
+                            self._settled_bridge = None
                 finally:
                     self.chat.pending.pop(owner)
                     _browser_slot.release()

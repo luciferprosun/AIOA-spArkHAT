@@ -43,9 +43,17 @@ _COMPONENTS = (
         "_h2_host.py", "_h2_issuer.py", "_h2_kernel.py", "_h2_launch.py", "_h2_linux.py", "_h2_native_evidence.py",
         "_h2_authority.py", "_h2_transport.py", "_h2_observation.py", "_h2_barrier.py", "_h2_bootstrap.py", "_h2_xfce.py", "_h2_remote.py",
         "allowlist.py", "browser.py", "egress.py",
-        "p1_launch.py", "profile.py", "session_urls.py",
+        "p1_launch.py", "profile.py", "session_urls.py", "p1_bridge.py", "p2_route.py",
+        "document.py", "document_pair.py", "document_tabs.py", "c5_e2e.py", "c5_tabs.py", "c5_review.py",
+        "core.py", "manual_return.py", "handover.py", "owner_tools.py", "native_quarantine.py",
+        "download_stream.py", "download_sink.py", "_private_fs.py", "p1_worker.py", "p1_broker.py",
     )),
+    "public_navigation.py",
 )
+_CORE_COMPONENTS = ("host_authority_platform/launch_channel.py", "host_authority_platform/image_manifest.py",
+                    "meta_hackathon/runtime_adapter.py",
+                    "mission/modular_connect.py", "mission/modular_web_agent.py", "mission/modular_read.py",
+                    "mission/spark_p1_qualification.py", "mission/spark_tool_contract.py", "tools/public_web.py")
 
 
 @dataclass(frozen=True)
@@ -117,9 +125,9 @@ def _reviewed_host(stack: ExitStack, opening=None) -> _ReviewedHost:
 
 def _component_seal(root):
     records = {}
-    for name in (*_COMPONENTS, "host_authority_platform/launch_channel.py"):
+    for name in (*_COMPONENTS, *_CORE_COMPONENTS):
         parent = root / "runtime"
-        path = (parent if name.startswith("host_authority_platform/") else parent / "browser_agent") / name
+        path = (parent if name in _CORE_COMPONENTS else parent / "browser_agent") / name
         if path.resolve(strict=True) != path:
             raise _Held("H2_COMPONENT_PATH_CHANGED")
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)

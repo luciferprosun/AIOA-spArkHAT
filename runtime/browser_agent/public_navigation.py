@@ -157,11 +157,34 @@ class NavigationReadback:
 
 
 @dataclass(frozen=True)
+class RenderedDOM:
+    """Commitments to the isolated viewer and the HTTPS grant. No navigation authority."""
+    target_sha256: str
+    process_sha256: str
+    visible_sha256: tuple
+    egress_sha256: str
+    scope_sha256: str
+    document_sha256: str
+
+    def __post_init__(self):
+        if (type(self.visible_sha256) is not tuple or len(self.visible_sha256) > 24
+                or not all(type(v) is str and re.fullmatch('[a-f0-9]{64}', v) and v != '0' * 64
+                           for v in (self.target_sha256, self.process_sha256, self.egress_sha256,
+                                     self.scope_sha256, self.document_sha256, *self.visible_sha256))
+                or self.visible_sha256 != tuple(sorted(set(self.visible_sha256)))):
+            raise ExactCallError('SPARK_DOM_PROOF_INVALID')
+
+    def includes(self, target):
+        return hashlib.sha256(target.encode('utf-8')).hexdigest() in self.visible_sha256
+
+
+@dataclass(frozen=True)
 class ChromiumReadback:
     document: DocumentObservation
     content_type: str
     receipt: dict
     transport_scope: PublicHttpsScope | None = None
+    dom: RenderedDOM | None = None
 
     def observation(self):
         return {'schema': 'aioa.browser.broker-fed-document.v1', 'authority': 'ADVISORY_ONLY',
@@ -215,7 +238,7 @@ def _render_binding(request, final_url, content_type, body_sha256, source, mode,
     return canonical_sha256(binding)
 
 
-def _chromium_receipt(request, doc, content_type, source, mode, *, transport_scope=None):
+def _chromium_receipt(request, doc, content_type, source, mode, *, transport_scope=None, dom=None):
     receipt = {'operation': CHROMIUM_OPERATION, 'request_id': request.request_id,
                'request_sha256': request.digest, 'origin': request.origin,
                'transport': CHROMIUM_TRANSPORT, 'state': 'OBSERVED', 'transport_closed': True,
@@ -230,6 +253,13 @@ def _chromium_receipt(request, doc, content_type, source, mode, *, transport_sco
                'automatic_retry': False}
     if transport_scope is not None:
         receipt['transport_scope_sha256'] = transport_scope.digest
+    if dom is not None:
+        if (mode != 'SPARK_BROKERED_DOM' or type(dom) is not RenderedDOM
+                or dom.document_sha256 != doc.document_sha256 or type(transport_scope) is not PublicHttpsScope
+                or dom.scope_sha256 != transport_scope.digest):
+            raise ExactCallError('SPARK_DOM_PROOF_INVALID')
+        receipt['dom_sha256'] = canonical_sha256(dom)
+        receipt['egress_sha256'] = dom.egress_sha256
     return {**receipt, 'receipt_sha256': canonical_sha256(receipt)}
 
 
@@ -246,6 +276,7 @@ class PublicNavigationBroker:
         self._source = _source()
         self._chromium = chromium
         self._spark = None
+        self._egress = None
         self._offline_fixture = offline_fixture
         self._wire = offline_fixture.wire if offline_fixture else offline_wire
 
@@ -257,18 +288,30 @@ class PublicNavigationBroker:
                 or getattr(qualification.chat, 'spark_p1', None) is not qualification
                 or qualification.browser_broker is not self
                 or qualification.chat.connect.browser_broker is not self
+                or not qualification.has_current_binding()
                 or qualification.verified_source != self._source or not qualification.private_site_sha256):
             raise ExactCallError('P1_RECEIPT_UNVERIFIED')
         self._check_source()
         self._spark = qualification
+        self._egress = qualification.egress_binding
 
     @property
     def spark_enabled(self):
         from runtime.browser_agent.chrome_process_read import agent_preview_blocker
-        return bool(self._spark and not self._spark.chat.closed
-                    and self._spark.process_id == os.getpid()
+        return bool(self._spark and self._egress is not None and not self._spark.chat.closed
+                    and self._spark.has_current_binding()
+                    and self._spark.egress_binding is self._egress
+                    and self._egress.source == self._source
+                    and self._egress.private_site_sha256 == self._spark.private_site_sha256
                     and self._spark.chat.connect.browser_broker is self
                     and self._spark.verified_source == self._source and not agent_preview_blocker())
+
+    def qualified_egress(self, owner):
+        """P1 identity for a separate, owner-bound P2 admission. Never starts a browser."""
+        self._check_source()
+        if not self.spark_enabled or not self._egress.matches(owner, self._source, self._spark.private_site_sha256):
+            raise ExactCallError('P1_RECEIPT_UNVERIFIED')
+        return self._egress
 
     @property
     def chromium_enabled(self):
@@ -343,6 +386,7 @@ class PublicNavigationBroker:
         fixture = self._offline_fixture
         mode = self._render_mode
         spark_mode = mode == 'SPARK_BROKERED_DOM'
+        egress = self.qualified_egress(request.owner_session_sha256) if spark_mode and self._egress is not None else None
         if exact_fixture and (require_spark or not self.offline_chromium):
             raise ExactCallError(LINK_QUALIFICATION_REQUIRED)
         if (require_spark and not spark_mode) or (not spark_mode and not self._chromium):
@@ -359,7 +403,8 @@ class PublicNavigationBroker:
             def available():
                 if exact_fixture:
                     return fixture is self._offline_fixture and self.offline_chromium
-                return qualification is self._spark and self.spark_enabled
+                return (qualification is self._spark and self.spark_enabled and egress is self._egress
+                        and (egress is None or egress.owner_session == request.owner_session_sha256))
 
             def admit(method, url):
                 cancel.check(deadline)
@@ -407,9 +452,20 @@ class PublicNavigationBroker:
         doc = DocumentObservation(final_url, title, text, ack['truncated'], body_sha256)
         if transport_scope is not None:
             admit('GET', final_url)
-        receipt = _chromium_receipt(request, doc, content_type, self._source, mode, transport_scope=transport_scope)
+        dom = None
+        if egress is not None:
+            if self.qualified_egress(request.owner_session_sha256) is not egress:
+                raise ExactCallError('P1_RECEIPT_UNVERIFIED')
+            raw = ack.get('dom')
+            if (type(raw) is not dict or set(raw) != {'target_sha256', 'process_sha256', 'visible_sha256'}
+                    or type(raw['visible_sha256']) is not list):
+                raise ExactCallError('SPARK_DOM_PROOF_INVALID')
+            dom = RenderedDOM(raw['target_sha256'], raw['process_sha256'], tuple(raw['visible_sha256']),
+                              canonical_sha256(egress), transport_scope.digest, body_sha256)
+        receipt = _chromium_receipt(request, doc, content_type, self._source, mode,
+                                    transport_scope=transport_scope, dom=dom)
         cancel.check(deadline)
-        return ChromiumReadback(doc, content_type, receipt, transport_scope)
+        return ChromiumReadback(doc, content_type, receipt, transport_scope, dom)
 
     def verify_render(self, request, readback, *, protected, require_spark=False, exact_fixture=False):
         self._check_source()
@@ -428,10 +484,16 @@ class PublicNavigationBroker:
                         request.owner_session_sha256, request.request_id, (request.url,))
                     or doc.final_url != request.url):
                 raise ExactCallError('BROWSER_READBACK_DENIED')
+        if mode == 'SPARK_BROKERED_DOM' and self._egress is not None:
+            if (type(readback.dom) is not RenderedDOM or readback.dom.egress_sha256 !=
+                    canonical_sha256(self.qualified_egress(request.owner_session_sha256))):
+                raise ExactCallError('SPARK_DOM_PROOF_INVALID')
+        elif readback.dom is not None:
+            raise ExactCallError('SPARK_DOM_PROOF_INVALID')
         if (not _valid_document(doc) or readback.content_type not in ('text/html', 'text/plain')
                 or type(readback.receipt) is not dict
                 or readback.receipt != _chromium_receipt(request, doc, readback.content_type,
-                                                         self._source, mode, transport_scope=scope)
+                                                         self._source, mode, transport_scope=scope, dom=readback.dom)
                 or any(protected(value) for value in (unquote(doc.final_url), doc.title, doc.text))):
             raise ExactCallError('BROWSER_READBACK_DENIED')
         return readback

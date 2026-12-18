@@ -53,6 +53,68 @@ class BrokerDocument:
                                'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff'})
 
 
+def _dom_pin(session, url):
+    info = session.send('Target.getTargetInfo')['targetInfo']
+    tree = session.send('Page.getFrameTree')['frameTree']
+    frame = tree['frame']
+    ids = (info['browserContextId'], info['targetId'], frame['id'], frame['loaderId'])
+    if (info['type'] != 'page' or info.get('openerId') or info.get('subtype')
+            or tree.get('childFrames') or frame.get('parentId')
+            or info['url'] != url or frame['url'] != url
+            or any(type(value) is not str or not re.fullmatch('[a-zA-Z0-9_-]{1,128}', value) for value in ids)):
+        raise BlockedUrl('SPARK_DOCUMENT_CHANGED')
+    return ids
+
+
+_VISIBLE_LINKS = """(() => {
+    const links = [];
+    const anchors = document.links;
+    for (let i = 0; i < anchors.length && i < 128 && links.length < 24; ++i) {
+        const a = anchors[i];
+        if (a.localName !== 'a' || a.hasAttribute('download') ||
+                a.closest('[hidden], [inert], [aria-hidden=true]') ||
+                !['', '_self'].includes(a.target.toLowerCase()) ||
+                !a.checkVisibility({opacityProperty: true, visibilityProperty: true}) ||
+                !a.getClientRects().length || a.href.length > 1024) continue;
+        links.push(a.href);
+    }
+    return links;
+})()"""
+
+
+def _dom_evidence(browser, response, data):
+    """Keep the live target and loader fixed while observing. No page script grants a URL."""
+    page = browser.page
+    if (page.is_closed() or response.frame is not page.main_frame or response.request.method != 'GET'
+            or response.request.redirected_from is not None or not response.request.is_navigation_request()
+            or response.from_service_worker or response.url != data['url']
+            or response.headers.get('content-security-policy') != POLICY):
+        raise BlockedUrl('SPARK_DOCUMENT_CHANGED')
+    session = browser.context.new_cdp_session(page)
+    try:
+        before = _dom_pin(session, data['url'])
+        context = session.send('Page.createIsolatedWorld', {'frameId': before[2]})['executionContextId']
+        def capture():
+            answer = session.send('Runtime.evaluate', {'contextId': context, 'expression': _VISIBLE_LINKS,
+                                                       'returnByValue': True})
+            values = answer.get('result', {}).get('value')
+            if ('exceptionDetails' in answer or type(values) is not list or len(values) > 24
+                    or any(type(v) is not str or not 1 <= len(v) <= 1024 for v in values)):
+                raise BlockedUrl('SPARK_DOCUMENT_CHANGED')
+            return sorted({sha256(v.encode('utf-8')).hexdigest() for v in values})
+
+        anchors = capture()
+        observation = browser._raw_observation()
+        if (capture() != anchors or before != _dom_pin(session, data['url']) or page.is_closed()
+                or page is not browser.page or page.url != data['url']):
+            raise BlockedUrl('SPARK_DOCUMENT_CHANGED')
+        # Return commitments only. A link also needs the independent HTTPS response and admission.
+        identity = sha256(json.dumps([before, data['binding'], data['digest']]).encode('ascii')).hexdigest()
+        return observation, dict(target_sha256=identity, visible_sha256=anchors)
+    finally:
+        session.detach()
+
+
 def worker():
     from .browser import SparkhatBrowser
     from .allowlist import Allowlist
@@ -69,12 +131,31 @@ def worker():
         response = browser.goto(doc.url, timeout=8000, wait_until='domcontentloaded')
         if not doc.served or not response or response.status != 200 or browser.current_url() != doc.url:
             raise BlockedUrl('SPARK_DOCUMENT_NAVIGATION')
-        url, title, text = browser._raw_observation()
+        (url, title, text), dom = _dom_evidence(browser, response, data)
         if (url != doc.url or browser.current_url() != url or len(browser.context.pages) != 1
                 or len(browser.page.frames) != 1 or len(browser.profile.find_chromium_pids()) != 1):
             raise BlockedUrl('SPARK_DOCUMENT_CHANGED')
-    print(json.dumps({**data, 'title': title[:180], 'text': text[:4500], 'full_text': text,
+    print(json.dumps({**data, 'dom': dom, 'title': title[:180], 'text': text[:4500], 'full_text': text,
                       'truncated': len(text) > 4500 or len(title) > 180, 'closed': True}, ensure_ascii=False))
+
+
+def _checked_dom(value, lifecycle):
+    from runtime.memory_patch.contracts.serialization import canonical_sha256
+
+    def digest(raw):
+        return type(raw) is str and re.fullmatch('[0-9a-f]{64}', raw) and raw != '0' * 64
+
+    if (type(value) is not dict or set(value) != {'target_sha256', 'visible_sha256'}
+            or not digest(value['target_sha256']) or type(value['visible_sha256']) is not list
+            or len(value['visible_sha256']) > 24 or not all(digest(v) for v in value['visible_sha256'])
+            or value['visible_sha256'] != sorted(set(value['visible_sha256']))):
+        raise ValueError('SPARK_DOM_PROOF_INVALID')
+    proof = lifecycle.proof
+    pins = {k: proof[k] for k in ('launcher_pid', 'init_pid', 'net_namespace', 'pid_namespace')}
+    if (proof.get('command_released') is not True or lifecycle.cleanup != 'VERIFIED'
+            or any(type(n) is not int or n <= 1 for n in pins.values()) or pins['init_pid'] == pins['launcher_pid']):
+        raise ValueError('SPARK_DOM_PROCESS_INVALID')
+    return {**value, 'process_sha256': canonical_sha256(pins)}
 
 
 def render(body, mime, url, binding, source, site_digest, *, cancel, deadline):
@@ -121,12 +202,13 @@ def render(body, mime, url, binding, source, site_digest, *, cancel, deadline):
                    'CHROME_CLEANUP_UNKNOWN')
     try:
         ack = json.loads(raw)
-        if (status or type(ack) is not dict or set(ack) != set(data) | {'title','text','full_text','truncated','closed'}
+        if (status or type(ack) is not dict or set(ack) != set(data) | {'title','text','full_text','truncated','closed','dom'}
                 or any(ack[k] != v for k, v in data.items()) or ack['closed'] is not True
                 or type(ack['truncated']) is not bool or type(ack['title']) is not str or len(ack['title']) > 180
                 or type(ack['full_text']) is not str or len(ack['full_text']) > 16000
                 or ack['text'] != ack['full_text'][:4500]):
             raise ValueError
+        ack['dom'] = _checked_dom(ack['dom'], lifecycle)
         return ack
     except (ValueError, KeyError, RecursionError, TypeError):
         raise chrome.BrowserReadError('CHROME_DOCUMENT_READBACK_UNKNOWN') from None

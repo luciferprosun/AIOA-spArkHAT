@@ -214,12 +214,41 @@ class NativeBoundaryTests(unittest.TestCase):
         with self.assertRaises(PlatformHeld):
             flow.policy_order((rule,rule),flow.POLICY,pam)
 
+    def test_host_target_requires_the_reviewed_direct_parent_and_green_ci(self):
+        from dataclasses import replace
+        import test_live44_h2_host as fixtures
+
+        fixture = fixtures.HostBindingTests(methodName="runTest")
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        layout = fixture.layout
+        base = fixture.readback.execution.release
+        publication = flow.h._json_row(layout.publication.read_bytes())
+
+        def verify(parent, *, actual=None, result="SUCCESS"):
+            publication["commit"]["parents"] = [actual or parent]
+            release = replace(base, publication_sha256=fixtures._write(layout.publication, publication),
+                              ci_sha256=fixtures._write(layout.ci, dict(fixture.ci, parent=parent, result=result)))
+            target.check_ci(layout, release)
+
+        reviewed = "a8ea57afbceaeb0fd9fddc67dddaf910c956faba"
+        verify(reviewed)
+        for stale in ("f25e76f9a5bc933adbfd582a2e83a230fea4f4f3", "9c92f6e3d540da4929119860f27248e8f668f6eb",
+                      "37930fc1377ddfec1b3144cbdcd9db0f042b9702"):
+            with self.assertRaisesRegex(PlatformHeld, "H2_PUBLICATION_PARENT_DRIFT"):
+                verify(stale)
+            with self.assertRaisesRegex(_Held, "H2_PUBLICATION_RECORD_MISMATCH"):
+                verify(reviewed, actual=stale)
+        with self.assertRaisesRegex(_Held, "H2_REQUIRED_CI_MISMATCH"):
+            verify(reviewed, result="FAILURE")
+
     def test_old_release_and_unprotected_host_image_rejected(self):
         img,subject,comp=map(sup.digest,("image","enrollment","component"))
         release=flow.h._Release("1"*40,"2"*40,*map(sup.digest,("pub","ci","manifest")))
         self.assertEqual(target.subject(release,comp,img,subject)["scope"],"RELEASE_BINDING_ONLY")
         from dataclasses import replace
         for rel,c in ((replace(release,head=target.PARENT),comp),(replace(release,tree=target.OLD_TREE),comp),
+                      *((replace(release,head=head),comp) for head in target.SUPERSEDED),
                       (release,target.OLD_COMPONENT),(release,"0"*64)):
             with self.assertRaises(PlatformHeld):
                 target.subject(rel,c,img,subject)

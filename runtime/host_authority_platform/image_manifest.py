@@ -15,6 +15,22 @@ _PATH = re.compile(r'[A-Za-z0-9_./-]{1,512}')
 _SYSTEM = (Path('/usr/lib/python3.12'), Path('/usr/lib/x86_64-linux-gnu'))
 _SCRIPTS = ('direct-chat-supervisor.py', 'direct-chat-role.py', 'direct-chat-auth-verifier.py')
 
+# The native CPython 3.12 import of the Core registry loads this one
+# cryptography 50.0.2 extension from the locked Linux x86_64 distribution.
+# Check its identity independently of the manifest, including on the second read.
+_CRYPTO_PATH = 'cryptography/hazmat/bindings/_rust.abi3.so'
+_CRYPTO_SIZE = 14_434_376
+_CRYPTO_SHA256 = '1e5d23fa66915204b9b67202a46993844d81cda56f6ad52cead2def37617ee29'
+
+
+def _entry_size_allowed(relative, size):
+    return size == _CRYPTO_SIZE if relative == _CRYPTO_PATH else size <= 8_388_608
+
+
+def _entry_digest(relative, measured):
+    require(relative != _CRYPTO_PATH or measured == _CRYPTO_SHA256, 'HOST_CRYPTO_IMAGE_CHANGED')
+    return measured
+
 
 def image_files(root):
     """Enumerate regular image bytes, denying overlays, symlinks and special files."""
@@ -28,9 +44,9 @@ def image_files(root):
             info = path.lstat()
             if name in names:
                 require(_PATH.fullmatch(relative) and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-                        and info.st_size <= 8_388_608, 'HOST_IMAGE_ENTRY_DENIED')
+                        and _entry_size_allowed(relative, info.st_size), 'HOST_IMAGE_ENTRY_DENIED')
                 with path.open('rb') as stream:
-                    inventory[relative] = hashlib.file_digest(stream, 'sha256').hexdigest()
+                    inventory[relative] = _entry_digest(relative, hashlib.file_digest(stream, 'sha256').hexdigest())
             else:
                 require(_PATH.fullmatch(relative) and stat.S_ISDIR(info.st_mode), 'HOST_IMAGE_ENTRY_DENIED')
                 directories.add(PurePath(relative))
@@ -52,8 +68,10 @@ def verify_image_inventory(enrollment):
             and source == image_files(IMAGE), 'HOST_SOURCE_INVENTORY_CHANGED')
     # Check ancestry and secure ownership of each selected byte sequence.
     for relative, expected in source.items():
-        require(nonzero_hash(expected)
-                and hashlib.sha256(_root_bytes(IMAGE / relative, 8_388_608, allow_empty=True)).hexdigest() == expected,
+        limit = _CRYPTO_SIZE if relative == _CRYPTO_PATH else 8_388_608
+        data = _root_bytes(IMAGE / relative, limit, allow_empty=True)
+        require(nonzero_hash(expected) and _entry_size_allowed(relative, len(data))
+                and _entry_digest(relative, hashlib.sha256(data).hexdigest()) == expected,
                 'HOST_SOURCE_FILE_CHANGED')
 
 

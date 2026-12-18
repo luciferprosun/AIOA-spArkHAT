@@ -35,7 +35,7 @@ from playwright.sync_api import BrowserContext, Page, Playwright, sync_playwrigh
 from runtime.secret_redaction import contains_sensitive_material, redact_sensitive_text
 from .allowlist import Allowlist, BlockedUrl
 from .download_sink import DownloadSink
-from .egress import require_qualified_launch
+from .egress import manual_only, require_qualified_launch
 from .profile import ProfileManager
 from .session_urls import SessionURLs, display_url
 
@@ -279,6 +279,9 @@ class SparkhatBrowser:
     # -- navigation / agent actions (post-login only) -----------------
     def goto(self, url: str, **kwargs):
         """Navigation guard: blocked URLs raise before any request."""
+        manual = (self.profile.read_status() or {}).get("state") == "owner_login"
+        if not manual and manual_only(url):
+            raise BlockedUrl("GOOGLE_MANUAL_ONLY")
         if self._qualification is not None:
             self._qualification.scope.check_url(url, allowed=lambda: not self.profile.stop_requested())
         self.allowlist.check(url)
@@ -287,7 +290,8 @@ class SparkhatBrowser:
         response = self.page.goto(url, **kwargs)
         self.profile.require_running()
         self.allowlist.check(self.page.url)
-        self.profile.write_status("agent_active", url=display_url(self.page.url))
+        if not manual:
+            self.profile.write_status("agent_active", url=display_url(self.page.url))
         return response
 
     def current_url(self) -> str:
@@ -322,6 +326,8 @@ class SparkhatBrowser:
         self.profile.require_running()
         if (self.profile.read_status() or {}).get("state") in {"owner_login", "resume_required"}:
             raise BlockedUrl("OWNER_BROWSER_HANDOVER_ACTIVE")
+        if manual_only(self.page.url):
+            raise BlockedUrl("GOOGLE_MANUAL_ONLY")
 
     def _ordinary_control(self, selector, timeout):
         self._require_observation()

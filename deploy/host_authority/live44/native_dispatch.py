@@ -453,4 +453,8 @@ def supervise_once(*,pins,execution,offer,warrant,layout,history,core,links,peer
         more.pop("seat")
         s=Supervisor(stack,flow,evidence,links,peers,pam_paths,operator_pidfd,role_specs,
                      warrant,processes=processes)
-        return drive(s,extra["collector"],stop)
+        # Provision only this accepted transaction. Errors including retirement
+        # refuse the result, even if the data channel itself returned success.
+        from role_manager import attempt_resources
+        with attempt_resources(s,stop):
+            return drive(s,extra["collector"],stop)

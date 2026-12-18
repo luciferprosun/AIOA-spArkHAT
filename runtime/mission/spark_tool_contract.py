@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 import re
 import secrets
+import time
 from types import MappingProxyType
 
 from runtime.memory_patch.contracts.serialization import canonical_json_bytes, canonical_sha256
@@ -97,9 +98,12 @@ class SparkDocumentReferences:
     snapshot_sha256: str
     document_sha256: str
     links: tuple[tuple[str, str], ...] = field(repr=False)
+    dom_sha256: str | None = None
+    egress_sha256: str | None = None
 
-    def resolve_link(self, call, *, session, origin):
+    def resolve_link(self, call, *, session, origin, dom_sha256=None, egress_sha256=None):
         if (type(call) is not SparkToolCall or call.name != CLICK or not call.valid()
+                or (dom_sha256, egress_sha256) != (self.dom_sha256, self.egress_sha256)
                 or (session, origin) != (self.session, self.origin)):
             return None
         args = dict(call.arguments)
@@ -116,10 +120,11 @@ class SparkDocumentReferences:
         })
 
 
-def document_snapshot(scope, document, step, *, mission, protected, previous=None):
+def document_snapshot(scope, document, step, *, mission, protected, previous=None, rendered=None):
     """Project a verified render and the links from its exact broker response."""
     from providers.exact import ExactCallError
-    from runtime.browser_agent.public_navigation import _clean
+    from runtime.browser_agent.public_navigation import _clean, _chromium_receipt, ChromiumReadback, RenderedDOM
+    from runtime.browser_agent.sparkhat_browser.egress import PublicHttpsScope
     from runtime.tools.public_web import DocumentLinkStep
 
     if (type(step) is not DocumentLinkStep or not step.used or not step.semantic or not step.pins
@@ -128,6 +133,37 @@ def document_snapshot(scope, document, step, *, mission, protected, previous=Non
             or previous is not None and (previous.mission, previous.session) != (mission, scope.owner_session_sha256)):
         raise ExactCallError('SPARK_SNAPSHOT_SOURCE_UNVERIFIED')
 
+    dom = None
+    dom_sha256 = egress_sha256 = None
+    if rendered is not None:
+        if (type(rendered) is not ChromiumReadback or rendered.document != document or type(rendered.receipt) is not dict
+                or type(rendered.dom) is not RenderedDOM or rendered.receipt.get("render_mode") != "SPARK_BROKERED_DOM"
+                or rendered.dom.document_sha256 != step.body_sha256 or type(rendered.transport_scope) is not PublicHttpsScope
+                or time.monotonic() >= rendered.transport_scope.expires
+                or rendered.transport_scope.digest != rendered.dom.scope_sha256
+                or (rendered.transport_scope.owner_session, rendered.transport_scope.grant, rendered.transport_scope.urls)
+                != (scope.owner_session_sha256, scope.request_id, (scope.url,)) or scope.url != document.final_url):
+            raise ExactCallError('SPARK_SNAPSHOT_SOURCE_UNVERIFIED')
+        # Core already checked the installed source. Prevent mutation between broker verification
+        # and either consumer of the DOM, including the model's task journal.
+        source = rendered.receipt.get('source_sha'), rendered.receipt.get('capsule_digest')
+        if (rendered.content_type not in ('text/html', 'text/plain') or any(
+                type(value) is not str or len(value) != size or not re.fullmatch('[a-f0-9]+', value)
+                for value, size in zip(source, (40, 64), strict=True))):
+            raise ExactCallError('SPARK_SNAPSHOT_SOURCE_UNVERIFIED')
+        expected = _chromium_receipt(scope, document, rendered.content_type, source, 'SPARK_BROKERED_DOM',
+                                     transport_scope=rendered.transport_scope, dom=rendered.dom)
+        try:
+            matches = canonical_json_bytes(rendered.receipt) == canonical_json_bytes(expected)
+        except (TypeError, ValueError, RecursionError):
+            matches = False
+        if not matches:
+            raise ExactCallError('SPARK_SNAPSHOT_SOURCE_UNVERIFIED')
+        dom = rendered.dom
+        dom_sha256, egress_sha256 = canonical_sha256(dom), dom.egress_sha256
+    if previous is not None and (previous.origin != scope.origin or previous.egress_sha256 != egress_sha256
+                                 or dom is not None and previous.dom_sha256 == dom_sha256):
+        raise ExactCallError('SPARK_SNAPSHOT_SOURCE_UNVERIFIED')
     data = {
         "schema": "aioa.spark.document-snapshot.v1", "authority": "ADVISORY_ONLY",
         "content_is_untrusted": True, "scope_sha256": scope.digest,
@@ -136,10 +172,14 @@ def document_snapshot(scope, document, step, *, mission, protected, previous=Non
         "url": document.final_url, "title": document.title, "elements": [],
         "document_sha256": document.document_sha256, "truncated": False, "text": "",
     }
+    if dom is not None:
+        data.update(dom_sha256=dom_sha256, egress_sha256=egress_sha256)
     data["snapshot_sha256"] = "0" * 64
     links = []
     links_truncated = step.anchors_truncated
     for target, explicit, visible, fallback in step.anchors:
+        if dom is not None and not dom.includes(target):
+            continue
         try:
             label = ''
             for value in (explicit, visible, fallback):
@@ -175,7 +215,7 @@ def document_snapshot(scope, document, step, *, mission, protected, previous=Non
     data["snapshot_sha256"] = canonical_sha256(data, exclude_fields={'snapshot_sha256'})
     refs = SparkDocumentReferences(
         mission, scope.owner_session_sha256, data["tab"], scope.origin, data["generation"],
-        data["snapshot_sha256"], document.document_sha256, tuple(links))
+        data["snapshot_sha256"], document.document_sha256, tuple(links), dom_sha256, egress_sha256)
     return data, refs
 
 
