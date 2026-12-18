@@ -286,15 +286,30 @@ class NativeBoundaryTests(unittest.TestCase):
                 roles.channels(stack,TRANSPORT)
 
 class HostIntrospection(unittest.TestCase):
-    def test_installed_interfaces_are_well_typed_without_registering(self):
-        # GLib introspection is only part of the production interpreter's host qualification.
+    def test_introspection_requires_gi_and_checks_types_before_registration(self):
+        # A dependency-free interpreter can only prove refusal. Host qualification
+        # still needs the actual GLib / Gio / Polkit bindings in its own interpreter.
         import importlib.util
-        if not importlib.util.find_spec("gi"):
-            self.skipTest("PyGObject is an installed host dependency")
+        process = SimpleNamespace(pid=73, host=SimpleNamespace(uid=42), start_ticks=1)
+        if importlib.util.find_spec("gi") is None:
+            for operation, args in ((gio.agent_interface, ()), (gio.process_subject, (process,))):
+                with self.subTest(unavailable=operation.__name__):
+                    with self.assertRaises(ModuleNotFoundError) as caught:
+                        operation(*args)
+                    self.assertEqual(caught.exception.name, "gi")
+            return
+
         glib,_,_,_=gio._gi()
-        subject=gio.process_subject(SimpleNamespace(pid=73,host=SimpleNamespace(uid=42),start_ticks=1))
+        subject=gio.process_subject(process)
         self.assertEqual(subject[0],"unix-process")
-        self.assertEqual(gio.agent_interface().interfaces[0].name,flow.AGENT)
+        interface, = gio.agent_interface().interfaces
+        self.assertEqual(interface.name, flow.AGENT)
+        self.assertEqual(
+            [(method.name, tuple(arg.signature for arg in method.in_args), tuple(method.out_args))
+             for method in interface.methods],
+            [("BeginAuthentication", ("s", "s", "s", "a{ss}", "s", "a(sa{sv})"), ()),
+             ("CancelAuthentication", ("s",), ())],
+        )
         for sig,values in (("((sa{sv})ssa{sv})",(subject,"C",flow.AGENT_PATH,{})),
                            ("((sa{sv})s)",(subject,flow.AGENT_PATH))):
             self.assertEqual(glib.Variant(sig,values).get_type_string(),sig)
