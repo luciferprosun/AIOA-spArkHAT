@@ -11,9 +11,9 @@ from runtime.host_authority_platform.supervisor import _root_bytes
 from runtime.host_authority_platform.wire import require,digest,canonical_bytes
 
 # Pin the immediate Git parent. Never substitute the cumulative review base.
-PARENT="a8ea57afbceaeb0fd9fddc67dddaf910c956faba"
+PARENT="a705628a9832978a95fddfe4090ab2b467cba4bb"
 SUPERSEDED=("f25e76f9a5bc933adbfd582a2e83a230fea4f4f3", "9c92f6e3d540da4929119860f27248e8f668f6eb",
-            "37930fc1377ddfec1b3144cbdcd9db0f042b9702")
+            "37930fc1377ddfec1b3144cbdcd9db0f042b9702", "a8ea57afbceaeb0fd9fddc67dddaf910c956faba")
 OLD_TREE="dd53dbc5e0c2f350943c47fc00999591ce6d1cd4"
 OLD_COMPONENT="11b1c1454cf177e708f071fb8dc3b5a23cda4e092e85c8e768ac73f829990d19"
 DOMAIN="aioa.live44.h2.reviewed-host-image.v1"
