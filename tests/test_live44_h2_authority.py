@@ -5,7 +5,7 @@ from dataclasses import asdict, replace
 import json
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import test_live44_h2_host as fixtures
 import test_live44_h2_native_evidence as signed
@@ -116,7 +116,8 @@ class AuthorityTests(unittest.TestCase):
         return endpoint
 
     def request(self, number, payload=None):
-        return dict(nonce=digest(number), offer_sha256=self.offer.digest(), payload=payload or {})
+        return dict(nonce=digest(number), offer_sha256=self.offer.digest(), payload=payload or {},
+                    deadline_ns=self.offer.expires_ns)
 
     def test_one_real_guardian_consumption_replay_stop_and_lease(self):
         e = self.endpoint()
@@ -146,12 +147,14 @@ class AuthorityTests(unittest.TestCase):
         e = self.endpoint()
         authority = object.__new__(auth._InstalledAuthority)
         authority.lock = auth.threading.RLock()
+        authority.stop = auth._SessionStop(auth.threading.Event())
         authority.attempted, authority.boundary = False, digest("observer")
         authority.offer = self.offer
         authority._active = lambda: None
         class LostAck:
             def request(self, op, offer, payload, deadline):
-                e._request(op, dict(nonce=digest("consume"), offer_sha256=offer.digest(), payload=payload))
+                e._request(op, dict(nonce=digest("consume"), offer_sha256=offer.digest(), payload=payload,
+                                    deadline_ns=deadline))
                 raise TimeoutError
         authority.core = LostAck()
         with self.assertRaisesRegex(_Held, "CLAIM_UNKNOWN"):
@@ -161,8 +164,71 @@ class AuthorityTests(unittest.TestCase):
             authority.consume(e.grant_sha256, self.f.now)
         self.assertTrue(authority.attempted)
 
+    def test_session_stop_survives_open_and_blocks_all_next_operations(self):
+        source = auth.threading.Event()
+        with patch.object(auth, "_Link") as link:
+            opening = auth._OperatorOpening({}, 1000, None, source)
+        link.return_value.link.watch_stop.assert_called_once_with(opening.stop)
+        authority = object.__new__(auth._InstalledAuthority)
+        authority.lock, authority.stop = auth.threading.RLock(), opening.stop
+        authority.offer = replace(self.offer, expires_ns=auth.time.monotonic_ns()+10*auth.SECOND)
+        authority.attempted, authority.boundary = False, digest("ready")
+        authority.core, authority.observer = Mock(), Mock()
+        source.set()
+        for operation in (authority.prepare, authority.read,
+                          lambda: authority.consume(digest("slot"), auth.time.monotonic_ns())):
+            with self.assertRaisesRegex(_Held, "SESSION_STOPPED"):
+                operation()
+            source.clear()  # Never allow recovery from a STOP already observed.
+        self.assertFalse(authority.attempted)
+        authority.core.request.assert_not_called()
+        authority.observer.request.assert_not_called()
+
+    def test_shorter_recheck_bounds_contended_lock_before_any_send(self):
+        channel = object.__new__(auth._Link)
+        channel.link, channel.lock = Mock(), auth.threading.Lock()
+        channel.link._stop = None
+        now = auth.time.monotonic_ns()
+        with channel.lock, auth._rechecking(now+20_000_000):
+            with self.assertRaisesRegex(_Held, "NATIVE_DEADLINE"):
+                channel.request("h-two-state", self.offer, {}, now+10*auth.SECOND)
+        channel.link.send.assert_not_called()
+        self.assertLess(auth.time.monotonic_ns()-now, auth.SECOND)
+
+    def test_real_open_then_stop_interrupts_stalled_peer_without_a_second_frame(self):
+        from runtime.host_authority_platform import launch_channel
+        with ExitStack() as stack:
+            left, right = new_pair()
+            stack.enter_context(left)
+            stack.enter_context(right)
+            pidfd = ctypes.CDLL(None).pidfd_open(os.getpid(), 0)
+            self.assertGreater(pidfd, 2)
+            stack.callback(os.close, pidfd)
+            peer = (os.getpid(), os.getuid(), os.getgid())
+            remote = ControlLink(left, peer, pidfd)
+            meta = os.fstat(right.fileno())
+            spec = dict(pid=peer[0], uid=peer[1], gid=peer[2], pidfd=pidfd, socket_fd=right.detach(),
+                        device=meta.st_dev, inode=meta.st_ino)
+            source = auth.threading.Event()
+            opening = auth._OperatorOpening(spec, peer[1], stack, source)
+            offer = replace(self.offer, expires_ns=auth.time.monotonic_ns()+10*auth.SECOND)
+            remote.send("h-two-open", {"offer": offer.digest()}, auth.boottime_ns()+auth.SECOND)
+            channel = opening.take(spec, peer[1], offer)
+            poll = launch_channel.wait_fd
+            def stop_while_waiting(*args):
+                source.set()
+                poll(*args)
+            with patch.object(launch_channel, "wait_fd", side_effect=stop_while_waiting) as wait:
+                with self.assertRaisesRegex(PlatformHeld, "HOST_CONTROL_STOPPED"):
+                    channel.link.receive(auth._live_deadline(offer.expires_ns))
+            wait.assert_called_once()
+            source.clear()
+            with self.assertRaisesRegex(PlatformHeld, "HOST_CONTROL_STOPPED"):
+                channel.check(offer.expires_ns)
+            with self.assertRaises(BlockingIOError):
+                left.recv(1)
+
     def test_autobind_never_accepts_an_unrelated_return_address(self):
-        from unittest.mock import Mock
         link = object.__new__(ControlLink)
         link.sock, link._autobound_peer = Mock(), None
         link.sock.getpeername.return_value = ""

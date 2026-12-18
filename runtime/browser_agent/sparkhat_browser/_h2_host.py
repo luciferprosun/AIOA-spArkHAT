@@ -157,6 +157,22 @@ class _H1Evidence:
 
 
 @dataclass(frozen=True, slots=True)
+class _XfceHistory:
+    release: _Release
+    host: _HostContext
+    attempt_id: str
+    probe_sha256: str
+    card_sha256: str
+    approval_text_sha256: str
+    xfce_proof_sha256: str
+    attempt_sha256: str
+    result_sha256: str
+    port_sha256: str
+    cleanup_sha256: str
+    cleanup_observer_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
 class _Review:
     reviewer_sha256: str
     evidence_sha256: str
@@ -176,7 +192,7 @@ class _H1Transfer:
 
 @dataclass(frozen=True, slots=True)
 class _AdoptedH1:
-    evidence: _H1Evidence
+    evidence: _H1Evidence | _XfceHistory
     sol: _Review
     muse: _Review
     owner_sha256: str
@@ -231,10 +247,10 @@ class _NativeAuthority(Protocol):
         """
 
 
-def _native_authority(stack=None) -> _NativeAuthority:
+def _native_authority(stack=None, opening=None) -> _NativeAuthority:
     from ._h2_authority import _installed
     _require(type(stack) is ExitStack, "H2_REVIEWED_OWNER_HOST_ENTRY_UNAVAILABLE")
-    return _installed(stack)
+    return _installed(stack, opening)
 
 
 def _require(condition, reason):
@@ -319,8 +335,14 @@ def _check_invocation(execution, receiver_argv, browser_argv):
              "H2_WRITER_FD_BINDING_CHANGED")
     for command, template in ((invocation.receiver, receiver_argv), (invocation.browser, browser_argv)):
         info = _role_fds(command, "bwrap-info")
-        _require(type(template) is tuple and template and len(info) == 1 and info[0] > 2
-                 and command.argv == (template[0], "--info-fd", str(info[0]), *template[1:]),
+        block = _role_fds(command, "bwrap-block")
+        _require(type(template) is tuple and template and template[0] == "/usr/bin/bwrap"
+                 and len(info) == len(block) == 1 and min(*info, *block) > 2 and info != block
+                 and _role_fds(command, "stdin") == (0,)
+                 and tuple(fd for fd, _, _ in command.fds if fd > 2) == info + block
+                 and command.argv.count("--info-fd") == command.argv.count("--block-fd") == 1
+                 and command.argv == (template[0], "--info-fd", str(info[0]),
+                                      "--block-fd", str(block[0]), *template[1:]),
                  "H2_INVOCATION_BINDING_CHANGED")
 
 
@@ -520,7 +542,18 @@ def _validate(readback, root, component_sha256, receiver_argv, browser_argv, now
     _check_layout(layout)
     evidence = h1.evidence
     transfer = h1.transfer
-    _require(type(evidence) is _H1Evidence and type(evidence.release) is _Release and evidence.host == host
+    # No implicit conversion, missing receipt or fallback from v1.
+    v2 = type(evidence) is _XfceHistory
+    _require(type(evidence) is _H1Evidence or (v2 and type(transfer) is _H1Transfer),
+             "H2_H1_EVIDENCE_TYPE")
+    if v2:
+        from ._h2_xfce import installed_proof
+        subject = installed_proof(readback, now)
+        separate = evidence.xfce_proof_sha256
+    else:
+        subject = _h1_review_subject(evidence, transfer)
+        separate = evidence.native_approval_sha256
+    _require(type(evidence.release) is _Release and evidence.host == host
              and ((transfer is None and evidence.release == release)
                   or (type(transfer) is _H1Transfer and transfer.target == release
                       and transfer.scope == "H1_QUALIFICATION_ONLY_NO_REPLAY"
@@ -530,7 +563,7 @@ def _validate(readback, root, component_sha256, receiver_argv, browser_argv, now
                                    evidence.release.manifest_sha256)))
              and type(evidence.attempt_id) is str and _UUID.fullmatch(evidence.attempt_id)
              and _digests(evidence.probe_sha256, evidence.card_sha256, evidence.approval_text_sha256,
-                          evidence.native_approval_sha256, evidence.attempt_sha256, evidence.result_sha256,
+                          separate, evidence.attempt_sha256, evidence.result_sha256,
                           evidence.port_sha256, evidence.cleanup_sha256, evidence.cleanup_observer_sha256),
              "H2_H1_EXACT_RELEASE_REQUIRED")
     owner_choice = "ADOPTED_H1_HOST_PASS" if transfer is None else "ADOPTED_H1_FOR_EXACT_TARGET_ONLY"
@@ -539,7 +572,7 @@ def _validate(readback, root, component_sha256, receiver_argv, browser_argv, now
              and _hex(h1.decision_sha256) and _window(h1.issued_ns, h1.expires_ns, now)
              and len({layout.sol_sha256, layout.muse_sha256, h1.owner_sha256}) == 3
              and evidence.cleanup_observer_sha256 != h1.owner_sha256, "H2_H1_OWNER_ADOPTION_REQUIRED")
-    evidence_sha256 = _h1_review_subject(evidence, transfer)
+    evidence_sha256 = subject
     for review, reviewer in ((h1.sol, layout.sol_sha256), (h1.muse, layout.muse_sha256)):
         _require(type(review) is _Review and review.reviewer_sha256 == reviewer
                  and review.evidence_sha256 == evidence_sha256 and _hex(review.decision_sha256)
@@ -548,12 +581,12 @@ def _validate(readback, root, component_sha256, receiver_argv, browser_argv, now
     _require(h1.sol.decision_sha256 != h1.muse.decision_sha256, "H2_H1_EXACT_REVIEW_REQUIRED")
     if transfer is not None:
         _require(len({transfer.prior_adoption_sha256, h1.sol.decision_sha256, h1.muse.decision_sha256,
-                      h1.decision_sha256, approval.receipt_sha256, evidence.native_approval_sha256,
+                      h1.decision_sha256, approval.receipt_sha256, separate,
                       evidence.approval_text_sha256}) == 7, "H2_H1_DECISIONS_NOT_SEPARATE")
     _require(type(approval.execution) is _Execution and _binding_hash(approval.execution) == _binding_hash(execution)
              and approval.layout_sha256 == _binding_hash(layout) and approval.h1_adoption_sha256 == _binding_hash(h1)
              and _hex(approval.receipt_sha256) and approval.receipt_sha256 not in (
-                 h1.decision_sha256, evidence.native_approval_sha256, evidence.approval_text_sha256,
+                 h1.decision_sha256, separate, evidence.approval_text_sha256,
              ) and _hex(approval.attempt_id, 32) and approval.attempt_id != evidence.attempt_id.replace("-", "")
              and approval.decision == "AUTHORIZE_ONCE" and approval.scope == _SCOPE
              and approval.write_close_mode in (ENGINE, TRANSPORT)
@@ -695,8 +728,8 @@ def _require_effect_boundary(entry=None):
 class _HostBinding:
     """Production composition. It only opens the installed native authority path."""
 
-    def __init__(self, root, component_seal, stack: ExitStack):
-        self._authority = _native_authority(stack)
+    def __init__(self, root, component_seal, stack: ExitStack, *, opening=None):
+        self._authority = _native_authority(stack, opening)
         self._initial = _read(self._authority)
         self._root, self._component_seal = root, component_seal
         layout = self._initial.layout
@@ -727,51 +760,57 @@ class _HostBinding:
         current = self._validate_current()
         self._slot.check()
         self._writer.check()
-        execution, h1, approval = current.execution, current.h1, current.approval
-        release, evidence = execution.release, h1.evidence
-        expires = min(approval.expires_ns, h1.expires_ns, h1.sol.expires_ns, h1.muse.expires_ns)
-        _require(time.monotonic_ns() < expires, "H2_NATIVE_APPROVAL_EXPIRED")
-        return _AuthorizedStart(
-            release.head, release.tree, execution.component_sha256, execution.session_sha256,
-            approval.attempt_id, approval.receipt_sha256, _binding_hash(execution.invocation),
-            release.manifest_sha256, _binding_hash(execution),
-            _AcceptedH1(release.head, release.tree, evidence.attempt_sha256, evidence.result_sha256,
-                        evidence.cleanup_sha256, h1.sol.decision_sha256, h1.muse.decision_sha256, _binding_hash(h1)),
-            expires, h1_observed_release=(evidence.release.head, evidence.release.tree),
-            write_close_mode=approval.write_close_mode,
-        )
+        return _authorization(current)
 
     def claim_attempt(self, authorization, digest, started_ns):
         self.require_effect_boundary()
         _require(self.authorize() == authorization and canonical_sha256(authorization) == digest,
                  "H2_AUTHORIZATION_CHANGED")
+        self._authority._active()
         self._slot.claim(authorization, digest, started_ns, self._initial.execution)
         self._writer.check()
         self._authority.consume(digest, started_ns)
 
-    def verify_namespace_launch(self, role, argv, inherited):
+    def verify_namespace_launch(self, role, argv, inherited, stdin):
         """Check the command and pass_fds actually realized by the launcher."""
         _require(role in ("receiver", "browser"), "H2_NAMESPACE_ROLE_INVALID")
         command = getattr(self._initial.execution.invocation, role)
         info = _role_fds(command, "bwrap-info")
+        block = _role_fds(command, "bwrap-block")
         planned = tuple(number for number, _, _ in command.fds if number > 2)
-        _require(argv == command.argv and len(info) == 1 and inherited == planned == info,
+        _require(argv == command.argv and len(info) == len(block) == 1
+                 and inherited == planned == info + block and _role_fds(command, "stdin") == (0,)
+                 and argv[1:5] == ("--info-fd", str(info[0]), "--block-fd", str(block[0])),
                  "H2_REALIZED_NAMESPACE_PLAN_MISMATCH")
-        fd, = inherited
-        _require(stat.S_ISFIFO(os.fstat(fd).st_mode) and not os.get_inheritable(fd)
-                 and (fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE) == os.O_WRONLY,
-                 "H2_REALIZED_NAMESPACE_PIPE_INVALID")
+        pipes = set()
+        for fd, mode in ((info[0], os.O_WRONLY), (block[0], os.O_RDONLY), (stdin, os.O_RDONLY)):
+            _require(_uint(fd, 3), "H2_REALIZED_NAMESPACE_PIPE_INVALID")
+            meta = os.fstat(fd)
+            _require(stat.S_ISFIFO(meta.st_mode) and not os.get_inheritable(fd)
+                     and (fcntl.fcntl(fd, fcntl.F_GETFL) & (os.O_ACCMODE | os.O_NONBLOCK)) == mode
+                     and (meta.st_dev, meta.st_ino) not in pipes, "H2_REALIZED_NAMESPACE_PIPE_INVALID")
+            pipes.add((meta.st_dev, meta.st_ino))
         _file_bytes(Path(argv[0]), command.executable_sha256)
 
     def require_effect_boundary(self):
         _require_effect_boundary(self).prepare()
 
-    def arm_observation(self, grant):
+    def arm_bootstrap(self, grant):
         from ._h2_observation import _ObserverSession
         authority = _require_effect_boundary(self)
         _require(not hasattr(self, "_session"), "H2_KERNEL_ALREADY_ARMED")
         self._session = _ObserverSession(authority, grant)
-        self._session.arm()
+        self._session.bootstrap()
+
+    def offer_leaders(self, grant, rows, rights, seal):
+        _require_effect_boundary(self)
+        _require(hasattr(self, "_session") and self._session.grant is grant, "H2_BOOTSTRAP_REQUIRED")
+        self._session.offer_leaders(rows, rights, seal)
+
+    def arm_observation(self, grant, pair_sha256):
+        _require_effect_boundary(self)
+        _require(hasattr(self, "_session") and self._session.grant is grant, "H2_BOOTSTRAP_REQUIRED")
+        self._session.arm(pair_sha256)
 
     def before_chromium(self, grant, relay, receiver, browser_lifecycle, receiver_lifecycle):
         _require_effect_boundary(self)
@@ -788,3 +827,20 @@ class _HostBinding:
     def departure(self, grant, browser_lifecycle, receiver_lifecycle):
         _require_effect_boundary(self)
         return self._session.departure(grant, browser_lifecycle, receiver_lifecycle)
+
+
+def _authorization(current):
+    """Projection only. Call after complete admission and recheck all source receipts."""
+    execution, h1, approval = current.execution, current.h1, current.approval
+    release, evidence = execution.release, h1.evidence
+    expires = min(approval.expires_ns, h1.expires_ns, h1.sol.expires_ns, h1.muse.expires_ns)
+    _require(time.monotonic_ns() < expires, "H2_NATIVE_APPROVAL_EXPIRED")
+    return _AuthorizedStart(
+        release.head, release.tree, execution.component_sha256, execution.session_sha256,
+        approval.attempt_id, approval.receipt_sha256, _binding_hash(execution.invocation),
+        release.manifest_sha256, _binding_hash(execution),
+        _AcceptedH1(release.head, release.tree, evidence.attempt_sha256, evidence.result_sha256,
+                    evidence.cleanup_sha256, h1.sol.decision_sha256, h1.muse.decision_sha256, _binding_hash(h1)),
+        expires, h1_observed_release=(evidence.release.head, evidence.release.tree),
+        write_close_mode=approval.write_close_mode,
+    )

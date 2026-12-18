@@ -1,7 +1,7 @@
 """Private H2 composition. The reviewed Owner/host entry is currently held."""
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -20,6 +20,7 @@ from runtime.browser_agent.chrome_process_read import (
 )
 from runtime.memory_patch.contracts.serialization import canonical_json_bytes, canonical_sha256
 
+from ._h2_barrier import Leader, _leader, _pin, _waiting, pin_pair
 from ._h2_broker import (
     SECOND, _AuthorizedStart, _Broker, _BrowserWitness, _Grant, _Observation, _ReceiverCounts,
     _ZERO, _dispatch_ordered, _hex,
@@ -40,7 +41,7 @@ _COMPONENTS = (
     *(f"sparkhat_browser/{name}" for name in (
         "_h2_broker.py", "_h2_cases.json", "_h2_child.py", "_h2_fixture.py", "_h2_http.py",
         "_h2_host.py", "_h2_issuer.py", "_h2_kernel.py", "_h2_launch.py", "_h2_linux.py", "_h2_native_evidence.py",
-        "_h2_authority.py", "_h2_transport.py", "_h2_observation.py",
+        "_h2_authority.py", "_h2_transport.py", "_h2_observation.py", "_h2_barrier.py", "_h2_bootstrap.py", "_h2_xfce.py", "_h2_remote.py",
         "allowlist.py", "browser.py", "egress.py",
         "p1_launch.py", "profile.py", "session_urls.py",
     )),
@@ -81,13 +82,19 @@ class _ReviewedHost(Protocol):
     def require_effect_boundary(self) -> None:
         """Require the supported exact FD and independent observation/release boundary."""
 
-    def verify_namespace_launch(self, role, argv, inherited) -> None:
+    def verify_namespace_launch(self, role, argv, inherited, stdin) -> None:
         """Check the realized command and descriptor inheritance before spawning."""
 
     def claim_attempt(self, authorization: _AuthorizedStart, digest: str, started_ns: int) -> None:
         """Durably consume the canonical one-shot slot under the reviewed writer."""
 
-    def arm_observation(self, grant: _Grant) -> None:
+    def arm_bootstrap(self, grant: _Grant) -> None:
+        ...
+
+    def offer_leaders(self, grant: _Grant, rows, rights, seal) -> None:
+        ...
+
+    def arm_observation(self, grant: _Grant, pair_sha256: str) -> None:
         """Start the independent observation before releasing either namespace."""
 
     def before_chromium(self, grant, relay, receiver, browser_lifecycle, receiver_lifecycle) -> _PreBrowser:
@@ -104,8 +111,8 @@ class _ReviewedHost(Protocol):
         """Independently verify owned processes, listeners, profile and protected ports."""
 
 
-def _reviewed_host(stack: ExitStack) -> _ReviewedHost:
-    return _HostBinding(ROOT, _component_seal, stack)
+def _reviewed_host(stack: ExitStack, opening=None) -> _ReviewedHost:
+    return _HostBinding(ROOT, _component_seal, stack, opening=opening)
 
 
 def _component_seal(root):
@@ -146,7 +153,7 @@ def _namespace_argv(role, root, socket_path, private_site=None):
         *site_mount, "--dir", "/run", "--ro-bind", str(socket_path), IPC_MOUNT,
         "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
         "--dir", "/tmp/home", "--chmod", "0700", "/tmp/home", *profile, "--chdir", "/app",
-        "--", interpreter, "-B", "-c", _LAB_ENTRY, interpreter, "-B", "-m", _WORKER, role,
+        "--", interpreter, "-I", "-S", "-B", "-c", _LAB_ENTRY, interpreter, "-B", "-m", _WORKER, role,
     )
 
 
@@ -215,17 +222,29 @@ def _serve_relay(relay, broker, grant, read_closed_ingress, stop, errors):
             broker.abort()
 
 
-def _run_h2_namespace(host, grant, role, argv, lifecycle, converse):
-    """Start one reviewed H2 namespace using the shared isolation primitives."""
+@dataclass(frozen=True)
+class _Parked:
+    row: Leader
+    rights: tuple[int, int]
+    process: object
+    lifecycle: ChromiumLifecycle
+    hold: object
+    gate: object
+
+
+@contextmanager
+def _park_namespace(host, grant, role, argv, lifecycle):
+    """Keep both writers open and the namespace blocked until signed ARM."""
     deadline = grant.active_ns / SECOND
     with ExitStack() as stack:
         info, info_write = _pipe(stack)
+        hold_read, hold = _pipe(stack)
         gate_read, gate = _pipe(stack)
-        inherited = (info_write.fileno(),)
-        realized = (argv[0], "--info-fd", str(inherited[0]), *argv[1:])
+        inherited = (info_write.fileno(), hold_read.fileno())
+        realized = (argv[0], "--info-fd", str(inherited[0]), "--block-fd", str(inherited[1]), *argv[1:])
         with grant.fence:
             grant.check(deadline)
-            host.verify_namespace_launch(role, realized, inherited)
+            host.verify_namespace_launch(role, realized, inherited, gate_read.fileno())
             grant.check(deadline)
             lifecycle.authorize_launch(deadline)
             process = _launch_process(realized, gate_read, inherited)
@@ -235,7 +254,10 @@ def _run_h2_namespace(host, grant, role, argv, lifecycle, converse):
         initfd = None
         try:
             info_write.close()
+            hold_read.close()
             gate_read.close()
+            launcher_fd = os.pidfd_open(process.pid)
+            stack.callback(os.close, launcher_fd)
             metadata = _launcher_info(info, deadline, lifecycle)
             child = metadata.get("child-pid") if metadata is not None else None
             if type(child) is not int or child <= 1:
@@ -246,11 +268,13 @@ def _run_h2_namespace(host, grant, role, argv, lifecycle, converse):
             initfd = candidate
             proof.update(init_pid=child, pid_namespace=metadata["pid-namespace"],
                          net_namespace=metadata["net-namespace"])
-            with grant.fence:
+            while not _waiting(child, inherited[1]):
                 grant.check(deadline)
-                lifecycle.release(gate, deadline)
-            _lab_conversation(process, gate, grant, deadline, converse, grant.fence)
-            raw, stderr = _collect_output(process, lifecycle, deadline, 16384)
+                time.sleep(.005)
+            grant.check(deadline)
+            row = _leader(role, process.pid, metadata, realized, inherited[1], hold, gate)
+            _pin(row, launcher_fd, candidate)
+            yield _Parked(row, (launcher_fd, candidate), process, lifecycle, hold, gate)
         finally:
             try:
                 if _cleanup_chromium(process, initfd, proof):
@@ -258,7 +282,46 @@ def _run_h2_namespace(host, grant, role, argv, lifecycle, converse):
             finally:
                 process.stdout.close()
                 process.stderr.close()
-    return process.returncode, raw, stderr
+
+
+def _release_pair(host, grant, pair):
+    deadline = grant.active_ns / SECOND
+    rows = tuple(p.row for p in pair)
+    rights = tuple(fd for p in pair for fd in p.rights)
+    with grant.fence:
+        grant.check(deadline)
+        seal = pin_pair(rows, rights)
+        host.offer_leaders(grant, rows, rights, seal)
+        host.arm_observation(grant, seal)
+        if pin_pair(rows, rights) != seal:
+            raise _Held("H2_BOOTSTRAP_HANDOFF_CHANGED")
+        # The bootstrap trace covers both launches. The overlapping worker
+        # stream is already armed before the first byte can pass either gate.
+        started = time.monotonic_ns()
+        for p in pair:
+            _pin(p.row, *p.rights)
+            if grant.cancelled:
+                raise _Held("H2_CANCELLED_OR_EXPIRED")
+            if (p.lifecycle.cancelled or p.lifecycle.proof["command_released"]
+                    or os.fstat(p.hold.fileno()).st_ino != p.row.hold_inode
+                    or os.fstat(p.gate.fileno()).st_ino != p.row.stdin_inode):
+                raise _Held("H2_LAUNCH_GATE_CHANGED")
+            grant.check(deadline)
+            if p.hold.write(b"A") != 1:
+                raise _Held("H2_LAUNCH_GATE_CHANGED")
+            p.hold.close()
+            grant.check(deadline)
+            p.lifecycle.release(p.gate, deadline)
+        return started
+
+
+def _run_h2_namespace(worker, grant, converse):
+    deadline = grant.active_ns / SECOND
+    grant.check(deadline)
+    if not worker.lifecycle.proof["command_released"]:
+        raise _Held("H2_LAUNCH_NOT_RELEASED")
+    _lab_conversation(worker.process, worker.gate, grant, deadline, converse, grant.fence)
+    return _collect_output(worker.process, worker.lifecycle, deadline, 16384)
 
 
 def _drive_isolated(host, grant, plan, receiver_argv, browser_argv):
@@ -273,17 +336,24 @@ def _drive_isolated(host, grant, plan, receiver_argv, browser_argv):
     relay_thread = None
     receiver_thread = None
     disposition = None
+    parked = ExitStack()
+    receiver_worker = browser_worker = None
     with ExitStack() as stack:
         try:
-            host.arm_observation(grant)
+            host.arm_bootstrap(grant)
             with grant.fence:
                 grant.check()
-                effects_started_ns = time.monotonic_ns()
                 receiver_listener = _PrivateListener(host.ipc_root / "receiver.sock")
                 stack.callback(receiver_listener.close)
                 grant.check()
                 relay_listener = _PrivateListener(host.ipc_root / "relay.sock")
                 stack.callback(relay_listener.close)
+
+            receiver_worker = parked.enter_context(
+                _park_namespace(host, grant, "receiver", receiver_argv, receiver_lifecycle))
+            browser_worker = parked.enter_context(
+                _park_namespace(host, grant, "browser", browser_argv, browser_lifecycle))
+            effects_started_ns = _release_pair(host, grant, (receiver_worker, browser_worker))
 
             def run_receiver():
                 def converse(exchange):
@@ -297,8 +367,8 @@ def _drive_isolated(host, grant, plan, receiver_argv, browser_argv):
                         channel.close()
 
                 try:
-                    result = _run_h2_namespace(host, grant, "receiver", receiver_argv, receiver_lifecycle, converse)
-                    if result[0] != 0 or result[1] or receiver_lifecycle.cleanup != "VERIFIED":
+                    raw, _ = _run_h2_namespace(receiver_worker, grant, converse)
+                    if raw:
                         raise _Held("H2_RECEIVER_LIFECYCLE_UNVERIFIED")
                 except Exception as error:
                     worker_errors.append(error)
@@ -386,8 +456,8 @@ def _drive_isolated(host, grant, plan, receiver_argv, browser_argv):
                     if not stop_relay.is_set():
                         revoke()
 
-            result = _run_h2_namespace(host, grant, "browser", browser_argv, browser_lifecycle, converse)
-            if result[0] != 0 or result[1] or browser_lifecycle.cleanup != "VERIFIED":
+            raw, _ = _run_h2_namespace(browser_worker, grant, converse)
+            if raw:
                 raise _Held("H2_BROWSER_LIFECYCLE_UNVERIFIED")
         except Exception as error:
             disposition = str(error) if isinstance(error, _Held) else "H2_ISOLATED_RUN_UNVERIFIED"
@@ -400,9 +470,18 @@ def _drive_isolated(host, grant, plan, receiver_argv, browser_argv):
                 disposition = disposition or "H2_DESCRIPTOR_CLEANUP_UNVERIFIED"
             finally:
                 finished.set()
-                for thread in (relay_thread, receiver_thread):
-                    if thread is not None and thread.ident is not None:
-                        thread.join(max(0, min(2, (grant.cleanup_ns - time.monotonic_ns()) / SECOND)))
+                try:
+                    for thread in (relay_thread, receiver_thread):
+                        if thread is not None and thread.ident is not None:
+                            thread.join(max(0, min(2, (grant.cleanup_ns - time.monotonic_ns()) / SECOND)))
+                finally:
+                    try:
+                        parked.close()
+                    except Exception:
+                        disposition = disposition or "H2_DESCRIPTOR_CLEANUP_UNVERIFIED"
+                for worker in (browser_worker, receiver_worker):
+                    if worker is not None and (worker.process.returncode != 0 or worker.lifecycle.cleanup != "VERIFIED"):
+                        disposition = disposition or "H2_" + worker.row.role.upper() + "_LIFECYCLE_UNVERIFIED"
 
     threads = tuple(thread for thread in (relay_thread, receiver_thread) if thread is not None)
     try:
@@ -421,15 +500,16 @@ def _drive_isolated(host, grant, plan, receiver_argv, browser_argv):
         "cleanup": cleanup, "browser_cleanup": browser_lifecycle.cleanup,
         "receiver_cleanup": receiver_lifecycle.cleanup, "cases": records,
         "kernel_records": tuple(getattr(getattr(host, "_session", None), "records", ())),
+        "cleanup_ns": grant.cleanup_ns,
         "first_unsettled_case": ordered[len(records)]["id"] if len(records) < len(ordered) else None,
     }
 
 
-def _run_h2():
+def _run_h2(*, opening=None):
     """Private entry point. Enrolled authority and live observer precede effects."""
     try:
         with ExitStack() as stack:
-            host = _reviewed_host(stack)
+            host = _reviewed_host(stack, opening)
             if type(host) is not _HostBinding:
                 raise _Held("H2_REVIEWED_OWNER_HOST_ENTRY_REQUIRED")
             if os.geteuid() == 0:
@@ -439,7 +519,7 @@ def _run_h2():
             receiver = _namespace_argv("receiver", ROOT, host.ipc_root / "receiver.sock")
             browser = _namespace_argv("browser", ROOT, host.ipc_root / "relay.sock", site)
             plan = _load_cases()
-            grant = _Grant(host.bind_invocation(receiver, browser), host.authorize)
+            grant = _Grant(host.bind_invocation(receiver, browser), host.authorize, stop=opening.stop)
             host.require_effect_boundary()
             grant.claim(host.claim_attempt)
             return _drive_isolated(host, grant, plan, receiver, browser)

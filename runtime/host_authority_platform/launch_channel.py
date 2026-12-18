@@ -69,6 +69,11 @@ class ControlLink:
         self.sock, self.peer, self.pidfd = sock, peer, pidfd
         self.identity = validate_socket(sock)
         self._autobound_peer = None
+        self._stop = None
+
+    def watch_stop(self, stop):
+        require(self._stop is None and not stop.is_set(), 'HOST_CONTROL_STOPPED')
+        self._stop = stop
 
     def _sender(self, address):
         # validate_socket established a connected, initially unnamed pair.
@@ -84,9 +89,12 @@ class ControlLink:
         return True
 
     def _check(self, deadline):
+        require(self._stop is None or not self._stop.is_set(), 'HOST_CONTROL_STOPPED')
         require(boottime_ns() < deadline, 'HOST_CONTROL_DEADLINE')
         _check_pidfd(self.pidfd, self.peer[0])
         _socket_identity(self.sock.fileno(), self.identity)
+        require(self._stop is None or not self._stop.is_set(), 'HOST_CONTROL_STOPPED')
+        require(boottime_ns() < deadline, 'HOST_CONTROL_DEADLINE')
 
     def send(self, kind, body, deadline, rights=()):
         raw = control_frame(kind, body)

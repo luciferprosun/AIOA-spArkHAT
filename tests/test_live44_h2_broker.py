@@ -196,6 +196,23 @@ class WireTests(unittest.TestCase):
 
 
 class GrantTests(unittest.TestCase):
+    def test_nested_reads_and_persistence_inherit_shortest_window(self):
+        clock, seen = Clock(), []
+        token = authorization(clock)
+        def recheck(*args):
+            seen.append(broker._limit_ns(token.expires_ns))
+            return token
+        grant = broker._Grant(token, recheck, now=clock)
+        grant.claim(recheck)
+        self.assertEqual(seen, [grant.active_ns]*3)
+        case = clock.ns + broker.CASE_NS
+        grant.remaining(case)
+        self.assertEqual(seen[-1], case)
+        with broker._rechecking(case-100):
+            grant.check()
+            self.assertEqual(seen[-1], case-100)
+        self.assertEqual(broker._limit_ns(grant.cleanup_ns), grant.cleanup_ns)
+
     def test_proposal_and_unclaimed_grant_are_denied(self):
         with self.assertRaisesRegex(http._Held, "OWNER_AUTHORIZATION"):
             broker._Grant({"state": "PROPOSED_OFFLINE"}, Mock())
@@ -544,16 +561,19 @@ class IntegrationTests(unittest.TestCase):
                 lifecycle = launch.ChromiumLifecycle(parent)
                 expected = "revoked" if revoked else "mismatch"
 
-                def check_launch(role, argv, inherited):
+                def check_launch(role, argv, inherited, stdin):
                     self.assertEqual(role, "browser")
-                    self.assertEqual(len(inherited), 1)
-                    self.assertEqual(argv, ("/usr/bin/bwrap", "--info-fd", str(inherited[0]), "--"))
+                    self.assertEqual(len(inherited), 2)
+                    self.assertNotIn(stdin, inherited)
+                    self.assertEqual(argv, ("/usr/bin/bwrap", "--info-fd", str(inherited[0]),
+                                            "--block-fd", str(inherited[1]), "--"))
                     if not revoked:
                         raise http._Held("mismatch")
 
                 with self.assertRaisesRegex(http._Held, expected):
-                    launch._run_h2_namespace(SimpleNamespace(verify_namespace_launch=check_launch), parent,
-                                              "browser", ("/usr/bin/bwrap", "--"), lifecycle, Mock())
+                    with launch._park_namespace(SimpleNamespace(verify_namespace_launch=check_launch), parent,
+                                                "browser", ("/usr/bin/bwrap", "--"), lifecycle):
+                        self.fail("spawned")
                 spawn.assert_not_called()
                 self.assertEqual(lifecycle.cleanup, "NOT_LAUNCHED")
 
@@ -602,7 +622,7 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(privileges.call_count, 2)
             self.assertEqual(loopback.call_count, 2)
             receiver_ports.assert_called_once_with(Path("/proc/21"))
-            profile.assert_called_once_with(Path("/proc/11"), empty=True)
+            profile.assert_called_once_with(Path("/proc/11"), empty=True, channel=relay)
             self.assertEqual([call.args for call in trees.call_args_list], [(10, browser), (20, fixture_worker)])
             receiver.binding = (replace(fixture_worker, net=browser.net),)
             with self.assertRaisesRegex(http._Held, "PRELAUNCH_NAMESPACE_MISMATCH"):

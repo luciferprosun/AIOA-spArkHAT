@@ -374,10 +374,15 @@ def _namespace_tree(init_pid, worker, *peers):
     return init
 
 
-def _profile_identity(proc, *, empty=False):
+def _profile_identity(proc, *, empty=False, channel=None):
+    from ._h2_remote import WitnessChannel
+    uid = os.getuid()
+    if type(channel) is WitnessChannel:
+        channel._pin.check()
+        uid = channel._pin.identity.uid
     path = (proc / "root").joinpath(*PROFILE.parts[1:])
     info = path.lstat()
-    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != uid
             or stat.S_IMODE(info.st_mode) != 0o700 or (empty and any(path.iterdir()))):
         raise _Held("H2_PROFILE_UNVERIFIED")
     return info.st_dev, info.st_ino
@@ -407,7 +412,7 @@ def _prelaunch_readback(relay, receiver, browser_lifecycle, receiver_lifecycle):
         _isolated_loopback(proc)
     _receiver_ports(fixture_proc)
     listener = _private_net(browser_proc, RELAY_PORT, browser_proc)
-    profile = _profile_identity(browser_proc, empty=True)
+    profile = _profile_identity(browser_proc, empty=True, channel=relay)
     browser_init = _namespace_tree(browser_lifecycle.proof["init_pid"], browser)
     receiver_init = _namespace_tree(receiver_lifecycle.proof["init_pid"], fixture)
     return _PrelaunchReadback(browser_init, receiver_init, listener, profile)
@@ -419,7 +424,14 @@ class _Topology:
         self.relay = relay
         self.receiver = receiver
         self._prelaunch = prelaunch
-        self._chrome = _Pin(_host_pid(prelaunch.browser_init.pid, browser_ready["chromium_pid"]))
+        from ._h2_remote import WitnessChannel, WitnessPin
+        pid = _host_pid(prelaunch.browser_init.pid, browser_ready["chromium_pid"])
+        if type(relay) is WitnessChannel and type(receiver) is WitnessChannel:
+            self._chrome = WitnessPin(pid, relay._pin.leader, relay._pin.observer)
+        else:
+            if type(relay) is WitnessChannel or type(receiver) is WitnessChannel:
+                raise _Held("H2_MIXED_PROCESS_ROLES")
+            self._chrome = _Pin(pid)
         try:
             self._fixed = self._measure(False)
             self.digest = canonical_sha256(self._fixed)
@@ -443,7 +455,7 @@ class _Topology:
         _isolated_loopback(chrome_proc)
         _isolated_loopback(receiver_proc)
         _receiver_ports(receiver_proc)
-        profile = _profile_identity(chrome_proc)
+        profile = _profile_identity(chrome_proc, channel=self.relay)
         if profile != self._prelaunch.profile:
             raise _Held("H2_LIVE_PROFILE_CHANGED")
         with (chrome_proc / "cmdline").open("rb") as stream:

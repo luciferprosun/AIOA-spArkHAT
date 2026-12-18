@@ -154,6 +154,10 @@ class _TraceTree:
                      "H2_KERNEL_GROUP_PIN_REQUIRED")
             self._groups.append((group, fd))
         self._tasks = _TaskTree((group.leader for group in groups), images)
+        self._open_streams(stack, attempt, {str(group.leader) for group in groups})
+        self._reconcile(stopped=False)
+
+    def _open_streams(self, stack, attempt, roots):
         self._cpus = _online_cpus()
         self._pipes = {}
         self._tails = {}
@@ -167,10 +171,9 @@ class _TraceTree:
             self._pipes[cpu], self._tails[cpu] = fd, b""
         self._marker = os.open("trace_marker", os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW, dir_fd=self._trace)
         stack.callback(os.close, self._marker)
-        _require(set(_read_at(self._trace, "set_event_pid").split()) == {str(group.leader) for group in groups},
+        _require(set(_read_at(self._trace, "set_event_pid").split()) == roots,
                  "H2_KERNEL_TRACE_ROOT_CHANGED")
         self._configuration()
-        self._reconcile(stopped=False)
 
     def _configuration(self):
         trace = self._trace
@@ -334,7 +337,9 @@ def _chromium_peer(trace, chrome, relay, check):
         with ExitStack() as stack:
             for pid in sorted(candidates):
                 check()
-                pin = _Pin(pid)
+                from ._h2_remote import WitnessPin
+                pin = (WitnessPin(pid, chrome.leader, chrome.observer)
+                       if type(chrome) is WitnessPin else _Pin(pid))
                 stack.callback(pin.close)
                 if pin.identity.net != chrome.identity.net:
                     raise _Held("H2_KERNEL_CHROMIUM_NAMESPACE_CHANGED")
@@ -608,6 +613,53 @@ class _KernelWitness:
             _, forbidden = self._packets.read(deadline_ns)
             self._grant.remaining(deadline_ns)
             return frame, peer_pin, self._emit("WRITE_EOF", proof, forbidden)
+
+    def fence_remote(self, relay):
+        """End admission before teardown. Observe loss without closing operator descriptors."""
+        from ._h2_remote import WitnessChannel
+        with self._grant.fence:
+            _require(self._stop is None and type(relay) is WitnessChannel, "H2_REMOTE_STOP_ORDER")
+            requested = time.monotonic_ns()
+            self._grant.cancel()
+            fenced = time.monotonic_ns()
+            relay.retire()
+            self._stop = (requested, fenced, time.monotonic_ns(), relay, relay._listener, self._packets.payload_bytes)
+
+    def drain_remote(self, receiver):
+        from ._h2_remote import WitnessChannel
+        _require(self._stop is not None and type(receiver) is WitnessChannel and not hasattr(self, "_drained"),
+                 "H2_REMOTE_STOP_ORDER")
+        requested, fenced, closed, relay, listener, payload_before = self._stop
+        _require(type(relay) is WitnessChannel and receiver is not relay, "H2_REMOTE_STOP_BINDING")
+        deadline = self._grant.cleanup_ns
+        receiver.retire()
+        listener.retired()
+        proof = self._trace.read(deadline, stopped=True)
+        empty = time.monotonic_ns()
+        _, forbidden = self._packets.read(deadline)
+        _require(not self._trace._tasks.live and not forbidden and self._ports == _protected_ports()
+                 and payload_before == self._packets.payload_bytes and time.monotonic_ns() < deadline,
+                 "H2_REMOTE_STOP_RESIDUE")
+        self._drained = (receiver, proof, empty)
+        return digest([proof, empty, self._previous, payload_before, self._ports])
+
+    def retire_remote(self, receiver, receipt):
+        _require(self._stop is not None and _nonzero(receipt) and getattr(self, "_drained", None)
+                 and self._drained[0] is receiver, "H2_REMOTE_DRAIN_PROOF_REQUIRED")
+        requested, fenced, closed, relay, listener, payload_before = self._stop
+        _, proof, empty = self._drained
+        self._drained = None
+        listener.retired()
+        receiver._listener.retired()
+        self._trace._reconcile(stopped=True)
+        _, forbidden = self._packets.read(self._grant.cleanup_ns)
+        _require(not forbidden and payload_before == self._packets.payload_bytes and self._ports == _protected_ports()
+                 and time.monotonic_ns() < self._grant.cleanup_ns, "H2_REMOTE_STOP_RESIDUE")
+        return self._emit("STOP", {"stop_ns": requested, "fenced_ns": fenced, "relay_closed_ns": closed,
+            "groups_empty_ns": empty, "groups_sha256": self.groups_sha256(),
+            "exits_sha256": digest([proof, receipt]), "remaining_owned_tasks": 0,
+            "remaining_owned_listeners": 0, "profile_gone": True, "protected_ports_sha256": self._ports,
+            "effects_after_fence": 0}, forbidden)
 
     def fence_stop(self, relay, relay_listener):
         with self._grant.fence:

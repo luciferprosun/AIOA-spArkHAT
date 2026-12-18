@@ -5,6 +5,7 @@ network endpoints or alternate launch arguments are accepted from the operator.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import asdict, fields as model_fields
 import os
 from pathlib import Path
@@ -25,7 +26,7 @@ from runtime.host_authority_platform.supervisor import _root_json
 from runtime.host_authority_platform.wire import canonical_bytes, digest, fields, uint
 from runtime.mission.warrant import approval_digest
 
-from ._h2_broker import ACTIVE_NS, SECOND
+from ._h2_broker import ACTIVE_NS, SECOND, _limit_ns, _rechecking
 from ._h2_host import _Readback, _SCOPE, _binding_hash, _json_bytes, _require
 from ._h2_http import _Held
 from ._h2_linux import _live_channel
@@ -56,6 +57,13 @@ def _decode(cls, value):
                  and ".." not in Path(value).parts, "H2_NATIVE_PATH")
         return Path(value)
     origin, args = get_origin(cls), get_args(cls)
+    if origin is UnionType:
+        from ._h2_host import _H1Evidence, _XfceHistory
+        if args == (_H1Evidence, _XfceHistory):
+            _require(type(value) is dict and
+                     (("native_approval_sha256" in value) != ("xfce_proof_sha256" in value)),
+                     "H2_H1_EVIDENCE_TYPE")
+            return _decode(_XfceHistory if "xfce_proof_sha256" in value else _H1Evidence, value)
     if origin is UnionType and args[1:] == (type(None),):
         return None if value is None else _decode(args[0], value)
     if origin is tuple:
@@ -148,10 +156,65 @@ def _qualified(verifier, record, keys, qualification, value, now):
 
 
 def _live_deadline(limit):
-    remaining = min(SECOND, limit - time.monotonic_ns())
+    # Sample the destination clock first so preemption cannot extend the wait.
+    boot = boottime_ns()
+    remaining = min(SECOND, _limit_ns(limit) - time.monotonic_ns())
     _require(remaining > 0, "H2_NATIVE_DEADLINE")
     # ControlLink uses CLOCK_BOOTTIME, while H2 binds the monotonic clock.
-    return boottime_ns() + remaining
+    return boot + remaining
+
+
+class _SessionStop:
+    """Keep the original event across OPEN. An observed STOP is irreversible."""
+    def __init__(self, source):
+        self.source = source
+        self.latched = threading.Event()
+
+    def is_set(self):
+        if self.source.is_set():
+            self.latched.set()
+        return self.latched.is_set()
+
+
+@contextmanager
+def _locked(lock, limit, stop):
+    until = min(_limit_ns(limit), time.monotonic_ns() + SECOND)
+    while True:
+        _require(stop is None or not stop.is_set(), "H2_SESSION_STOPPED")
+        remaining = until - time.monotonic_ns()
+        _require(remaining > 0, "H2_NATIVE_DEADLINE")
+        if lock.acquire(timeout=min(remaining / SECOND, 0.05)):
+            break
+    try:
+        _require(stop is None or not stop.is_set(), "H2_SESSION_STOPPED")
+        _require(time.monotonic_ns() < until, "H2_NATIVE_DEADLINE")
+        yield
+    finally:
+        lock.release()
+
+
+def _live_publication(directory, name, expected, uid):
+    """Require the very same root supervisor still holding the staged inode open for writing."""
+    import fcntl
+    import stat
+    import struct
+    from runtime.host_authority_platform.supervisor import _stamp
+    layout = struct.Struct("@hhqqi4x")
+    _require(os.uname().machine == "x86_64" and layout.size == 32, "H2_PUBLICATION_ABI")
+    fd = os.open(name, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
+    try:
+        info = os.fstat(fd)
+        _require(stat.S_ISREG(info.st_mode) and info.st_uid == uid and info.st_nlink == 1
+                 and stat.S_IMODE(info.st_mode) == 0o444 and 0 < info.st_size <= 1048576,
+                 "H2_PUBLICATION_INODE")
+        wanted = layout.pack(fcntl.F_RDLCK, os.SEEK_SET, 0, 0, 0)
+        raw = os.pread(fd, info.st_size+1, 0)
+        result = fcntl.fcntl(fd, getattr(fcntl, "F_OFD_GETLK", 36), wanted)
+        _require(layout.unpack(result) == (fcntl.F_WRLCK, os.SEEK_SET, 0, 0, -1)
+                 and raw == canonical_bytes(expected) and _stamp(info) == _stamp(os.fstat(fd))
+                 == _stamp(os.stat(name,dir_fd=directory,follow_symlinks=False)), "H2_PUBLICATION_LEASE_LOST")
+    finally:
+        os.close(fd)
 
 
 def _assert_running(launch_digest):
@@ -161,7 +224,15 @@ def _assert_running(launch_digest):
         except FileNotFoundError:
             continue
         raise _Held("H2_PLATFORM_INACTIVE_OR_STOPPED")
-    _require(_root_json(_ACTIVE) == {"launch_sha256": launch_digest}, "H2_PLATFORM_INACTIVE_OR_STOPPED")
+    from runtime.host_authority_platform.supervisor import _root_directory
+    directory = _root_directory(RUN)
+    try:
+        launch = _root_json(_LAUNCH)
+        _require(digest(launch) == launch_digest, "H2_PLATFORM_INACTIVE_OR_STOPPED")
+        _live_publication(directory, _LAUNCH.name, launch, 0)
+        _live_publication(directory, _ACTIVE.name, {"launch_sha256": launch_digest}, 0)
+    finally:
+        os.close(directory)
 
 
 def _observer_ready(signer, offer, setup):
@@ -183,13 +254,16 @@ def _observer_ready(signer, offer, setup):
 
 class _Link:
     """One outstanding request, kernel credentials, pidfd and a fresh challenge."""
-    def __init__(self, spec, uid, stack):
+    def __init__(self, spec, uid, stack, *, take_socket=False):
         fields(spec, ("pid", "uid", "gid", "pidfd", "socket_fd", "device", "inode"))
         _require(all(uint(n) for n in spec.values()) and spec["pid"] > 1 and spec["uid"] == uid
                  and min(spec["pidfd"], spec["socket_fd"]) > 2, "H2_ROLE_CHANNEL_DENIED")
         for fd in (spec["pidfd"], spec["socket_fd"]):
             inherited_fd(fd)
-        sock = stack.enter_context(socket.socket(fileno=os.dup(spec["socket_fd"])))
+        # Only the operator's readiness channel takes ownership of an inherited
+        # raw fd. Keeping it in place preserves the exact eight-descriptor set.
+        number = spec["socket_fd"] if take_socket else os.dup(spec["socket_fd"])
+        sock = stack.enter_context(socket.socket(fileno=number))
         peer = (spec["pid"], uid, spec["gid"])
         self.link = ControlLink(sock, peer, spec["pidfd"])
         _require((self.link.identity.device, self.link.identity.inode) == (spec["device"], spec["inode"]),
@@ -203,11 +277,15 @@ class _Link:
         _live_channel(self.link.sock)
 
     def request(self, operation, offer, payload, limit, rights=()):
-        with self.lock:
+        limit = min(_limit_ns(limit), time.monotonic_ns() + SECOND)
+        with _locked(self.lock, limit, self.link._stop):
             _require(not self.closed, "H2_ROLE_CHANNEL_CLOSED")
             try:
                 deadline = _live_deadline(limit)
                 request = {"nonce": challenge(), "offer_sha256": offer.digest(), "payload": payload}
+                if operation in ("h-two-state", "h-two-claim"):
+                    # The request digest also binds the caller's shorter case/claim window.
+                    request["deadline_ns"] = limit
                 self.check(limit)
                 self.link.send(operation, request, deadline)
                 if rights:
@@ -217,8 +295,10 @@ class _Link:
                 self.check(limit)
                 fields(result, ("request_sha256", "payload"))
                 binding = digest([operation, request])
-                _require(result["request_sha256"] == binding and time.monotonic_ns() < limit,
+                _require(result["request_sha256"] == binding and time.monotonic_ns() < limit
+                         and boottime_ns() < deadline,
                          "H2_ROLE_REPLY_CHANGED")
+                self.link._check(deadline)
                 return binding, result["payload"]
             except BaseException:
                 self.closed = True
@@ -236,10 +316,42 @@ def _verify_state(verifier, key, domain, packet, request, offer, expected, now):
     return state["binding_sha256"]
 
 
+class _OperatorOpening:
+    """Keep the original anonymous channel across the Core readiness barrier."""
+    def __init__(self, spec, uid, stack, stop):
+        self.spec = dict(spec)
+        self.channel = _Link(self.spec, uid, stack, take_socket=True)
+        self.stop = _SessionStop(stop)
+        self.channel.link.watch_stop(self.stop)
+        self.pid = os.getpid()
+        self.used = False
+
+    def take(self, spec, uid, offer):
+        # Linux can autobind the sender on the first sendmsg. A fresh
+        # ControlLink would have no evidence of the initial unnamed pair.
+        _require(not self.used, "H2_OPEN_REPLAY")
+        self.used = True
+        c = self.channel
+        _require(type(offer) is _Offer and type(c) is _Link and type(c.link) is ControlLink
+                 and not self.stop.is_set() and self.pid == os.getpid()
+                 and canonical_bytes(spec) == canonical_bytes(self.spec)
+                 and c.link.peer == (spec["pid"], uid, spec["gid"]) and spec["uid"] == uid
+                 and c.link.pidfd == spec["pidfd"] and c.link.sock.fileno() == spec["socket_fd"]
+                 and (c.link.identity.device, c.link.identity.inode) == (spec["device"], spec["inode"]),
+                 "H2_OPEN_CHANNEL_CHANGED")
+        c.check(offer.expires_ns)
+        _, ready, _ = c.link.receive(_live_deadline(offer.expires_ns), kind="h-two-open")
+        c.check(offer.expires_ns)
+        _require(not self.stop.is_set() and ready == {"offer": offer.digest()}, "H2_OPEN_DRIFT")
+        return c
+
+
 class _InstalledAuthority:
     """No effect until all three roles and the canonical slot have been checked."""
 
-    def __init__(self, stack):
+    def __init__(self, stack, opening=None):
+        _require(type(opening) is _OperatorOpening, _NO_ENTRY)
+        self.stop = opening.stop
         self.lock = threading.RLock()
         self.claimed = self.claim_packet = None
         self.attempted = False
@@ -278,25 +390,29 @@ class _InstalledAuthority:
             for kind in ("socket_fd", "pidfd"):
                 _require(expected[launch[name][kind]] == (name + "-" + kind, digest(launch[name])),
                          "H2_OPERATOR_DESCRIPTOR_CHANGED")
-        self.core = _Link(launch["core"], self.enrollment["core_uid"], stack)
+        _assert_running(self.launch_digest)
+        self.core = _OperatorOpening.take(opening, launch["core"], self.enrollment["core_uid"], self.offer)
         self.observer = _Link(launch["observer"], self.enrollment["observer_uid"], stack)
+        self.observer.link.watch_stop(self.stop)
         self.boundary = None
         self._active()
 
     def _active(self):
+        _require(not self.stop.is_set(), "H2_SESSION_STOPPED")
         _assert_running(self.launch_digest)
         self.observer.check(self.offer.expires_ns)
         _require(digest(_root_json(_LAUNCH)) == self.launch_digest
                  and digest(_root_json(_ENROLL)) == self.keys.enrollment_sha256
                  and digest(_root_json(_QUALIFICATION)) == self.qualification
-                 and boot_id() == self.offer.boot and time.monotonic_ns() < self.offer.expires_ns,
+                 and boot_id() == self.offer.boot and time.monotonic_ns() < _limit_ns(self.offer.expires_ns)
+                 and not self.stop.is_set(),
                  "H2_PLATFORM_INACTIVE_OR_STOPPED")
 
     def read(self):
-        with self.lock:
+        with _locked(self.lock, self.offer.expires_ns, self.stop):
             self._active()
             _require(not self.attempted or self.claimed is not None, "H2_GUARDIAN_CLAIM_UNKNOWN")
-            request, packet = self.core.request("h-two-state", self.offer, {}, self.offer.expires_ns)
+            request, packet = self.core.request("h-two-state", self.offer, {}, _limit_ns(self.offer.expires_ns))
             current = _verify_state(self.verifier, self.keys.guardian_issuer, _CORE, packet, request, self.offer,
                                     "ACTIVE" if self.claimed else "READY", time.monotonic_ns())
             if self.claimed:
@@ -307,35 +423,39 @@ class _InstalledAuthority:
             return self.value
 
     def prepare(self):
-        with self.lock:
+        with _locked(self.lock, self.offer.expires_ns, self.stop):
             self._active()
-            request, payload = self.observer.request("h-two-ready", self.offer, {}, self.offer.expires_ns)
+            request, payload = self.observer.request("h-two-ready", self.offer, {}, _limit_ns(self.offer.expires_ns))
             binding = _verify_state(self.verifier, self.keys.kernel_witness, _OBSERVER, payload, request,
                                     self.offer, "READY", time.monotonic_ns())
             _require(binding == self.observer_setup and self.boundary in (None, binding), "H2_OBSERVER_CHANGED")
+            self._active()
             self.boundary = binding
 
     def consume(self, grant_sha256, started_ns):
-        with self.lock:
+        until = min(self.offer.expires_ns, started_ns + ACTIVE_NS)
+        with _rechecking(until), _locked(self.lock, until, self.stop):
             _require(not self.attempted and self.boundary is not None, _NO_EFFECT)
             self._active()
             self.attempted = True
             try:
                 _, result = self.core.request("h-two-claim", self.offer,
                                              {"grant_sha256": grant_sha256, "started_ns": started_ns},
-                                             self.offer.expires_ns)
+                                             _limit_ns(until))
+                self._active()
                 packet = canonical_bytes(result)
                 claim = _verify_claim(self.verifier, self.keys, self.offer, self.warrant, self.owner,
                                       packet, time.monotonic_ns())
+                self._active()
                 self.claim_packet, self.claimed = packet, claim
                 self.read()
             except Exception:
                 raise _Held("H2_GUARDIAN_CLAIM_UNKNOWN") from None
 
 
-def _installed(stack):
+def _installed(stack, opening=None):
     try:
-        return _InstalledAuthority(stack)
+        return _InstalledAuthority(stack, opening)
     except _Held:
         raise
     except (OSError, PlatformHeld, KeyError, ValueError, TypeError, IndexError, AttributeError, RecursionError):
@@ -382,17 +502,18 @@ class _CoreEndpoint:
         self.terminal = False
         self.seen = set()
 
-    def _request(self, operation, request):
+    def _request(self, operation, request, *, recheck=None):
         import json
         from runtime.core_admission import Capability
         from runtime.memory_patch.persistence.ports import TransactionContext
         from runtime.memory_patch.persistence import ports
 
-        fields(request, ("nonce", "offer_sha256", "payload"))
+        fields(request, ("nonce", "offer_sha256", "payload", "deadline_ns"))
         service, offer, warrant = self.issuer, self.offer, self.warrant
         signer = service._signer
         now = time.monotonic_ns()
         _require(not self.terminal and not self.consuming and now < self.until
+                 and uint(request["deadline_ns"], now + 1, offer.expires_ns)
                  and _nonzero(request["nonce"]) and request["nonce"] not in self.seen
                  and len(self.seen) < 32768 and request["offer_sha256"] == offer.digest(),
                  "H2_CORE_REQUEST_INACTIVE")
@@ -411,7 +532,8 @@ class _CoreEndpoint:
             self.active_ns = min(self.until, self.started_ns + ACTIVE_NS)
             _require(now < self.active_ns, "H2_CORE_CLAIM_DENIED")
             self.packet = service.claim(offer, warrant, self.owner, reader=self.reader,
-                                        approver=self.approver, committer=self.committer)
+                                        approver=self.approver, committer=self.committer,
+                                        recheck=recheck)
             self.consuming = False
             return json.loads(self.packet)
         _require(operation == "h-two-state" and request["payload"] == {}, "H2_CORE_OPERATION_DENIED")
@@ -433,11 +555,13 @@ class _CoreEndpoint:
     def serve_one(self, link):
         _require(type(link) is ControlLink and not self.terminal, "H2_CORE_LINK_DENIED")
         try:
-            deadline = _live_deadline(self.until)
+            deadline = _live_deadline(self.active_ns or self.until)
             operation, request, _ = link.receive(deadline)
-            with self.issuer._gate.hold():
+            _require(uint(request["deadline_ns"], time.monotonic_ns()+1, self.offer.expires_ns),
+                     "H2_NATIVE_DEADLINE")
+            with _rechecking(request["deadline_ns"]), self.issuer._gate.hold():
                 reply = self._request(operation, request)
-                _require(time.monotonic_ns() < self.until, "H2_NATIVE_DEADLINE")
+                deadline = min(deadline, _live_deadline(self.active_ns or self.until))
                 link.send("h-two-reply", {"request_sha256": digest([operation, request]), "payload": reply},
                           deadline)
         except BaseException:

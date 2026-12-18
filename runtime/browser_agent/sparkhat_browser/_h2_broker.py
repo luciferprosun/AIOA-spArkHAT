@@ -1,6 +1,8 @@
 """One-shot admission and evidence reconciliation for the private H2 route."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, fields, replace
 import re
 import threading
@@ -21,6 +23,24 @@ CASE_NS = 4 * SECOND
 INBOUND_LIMIT = 32
 ENGINE = "ENGINE_OBSERVED"
 TRANSPORT = "TRANSPORT_ENFORCED"
+
+# Synchronous rechecks may nest (claim -> readback -> RPC). Each caller can
+# only shorten the monotonic deadline. Never leak a case limit into cleanup.
+_RECHECK_NS = ContextVar("h2_recheck_ns", default=None)
+
+
+def _limit_ns(until):
+    outer = _RECHECK_NS.get()
+    return until if outer is None else min(outer, until)
+
+
+@contextmanager
+def _rechecking(until):
+    token = _RECHECK_NS.set(_limit_ns(until))
+    try:
+        yield
+    finally:
+        _RECHECK_NS.reset(token)
 
 
 def _hex(value, length=64):
@@ -83,7 +103,7 @@ class _AuthorizedStart:
 
 
 class _Grant:
-    def __init__(self, authorization, read_authorization, *, now=time.monotonic_ns):
+    def __init__(self, authorization, read_authorization, *, now=time.monotonic_ns, stop=None):
         if type(authorization) is not _AuthorizedStart:
             raise _Held("H2_OWNER_AUTHORIZATION_REQUIRED")
         self.authorization = authorization
@@ -92,6 +112,7 @@ class _Grant:
         self._now = now
         self.fence = threading.RLock()
         self._stop = threading.Event()
+        self._session_stop = stop
         self._claimed = False
         self._ready = False
         self.started_ns = None
@@ -100,16 +121,21 @@ class _Grant:
 
     @property
     def cancelled(self):
+        if self._session_stop is not None and self._session_stop.is_set():
+            self._stop.set()
         return self._stop.is_set()
 
     def cancel(self):
+        self._stop.set()  # Visible even while another thread holds the fence in a recheck.
         with self.fence:
-            self._stop.set()
+            pass
 
     def _verify_authority(self, deadline):
+        deadline = _limit_ns(deadline)
         if self.cancelled or self._now() >= deadline:
             raise _Held("H2_CANCELLED_OR_EXPIRED")
-        current = self._read_authorization()
+        with _rechecking(deadline):
+            current = self._read_authorization()
         if type(current) is not _AuthorizedStart or current != self.authorization:
             raise _Held("H2_AUTHORIZATION_CHANGED")
         if self.cancelled or self._now() >= deadline:
@@ -120,15 +146,55 @@ class _Grant:
             if self._claimed:
                 raise _Held("H2_ATTEMPT_CONSUMED")
             start = self._now()
-            self._verify_authority(self.authorization.expires_ns)
+            active = min(self.authorization.expires_ns, start + ACTIVE_NS)
+            self._verify_authority(active)
             # Even an uncertain persistence outcome consumes this in-memory slot.
             self._claimed = True
             self.started_ns = start
-            self.active_ns = min(self.authorization.expires_ns, start + ACTIVE_NS)
+            self.active_ns = active
             self.cleanup_ns = start + CLEANUP_NS
-            persist(self.authorization, self.digest, start)
+            with _rechecking(active):
+                persist(self.authorization, self.digest, start)
             self._verify_authority(self.active_ns)
             self._ready = True
+
+    @classmethod
+    def _follow_consumed(cls,verifier,keys,offer,warrant,owner,auth,record,binding,read_active):
+        """Mirror one signed Core claim and clock only after authenticated ACTIVE readback."""
+        from runtime.host_authority_platform.wire import fields, canonical_bytes, uint, require
+        from hashlib import sha256
+        from . import _h2_authority as a
+        from ._h2_native_evidence import _nonzero, _signed, _verify_claim
+        FOLLOW = "aioa.live44.h2.core-observer-start.v1"
+        fields(record,("claim","start"))
+        now=time.monotonic_ns()
+        claim=canonical_bytes(record["claim"])
+        seal=_verify_claim(verifier,keys,offer,warrant,owner,claim,now)
+        start,_=_signed(verifier,keys.guardian_issuer,FOLLOW,canonical_bytes(record["start"]))
+        t=start["started_ns"]
+        require(uint(t,offer.issued_ns,record["claim"]["body"]["requested_ns"])
+                and t+CLEANUP_NS<=auth.expires_ns<=offer.expires_ns
+                and _nonzero(binding) and auth.host_context_sha256==offer.execution_sha256
+                and auth.approval_sha256==sha256(owner).hexdigest() and auth.attempt_id==offer.attempt
+                and auth.write_close_mode==offer.write_close_mode and now<t+ACTIVE_NS,"OBSERVER_START_DENIED")
+        expected=dict(schema=FOLLOW,claim_sha256=seal,offer_sha256=offer.digest(),
+                      grant_sha256=canonical_sha256(auth),started_ns=t,active_ns=t+ACTIVE_NS,
+                      cleanup_ns=t+CLEANUP_NS,context_sha256=binding)
+        require(canonical_bytes(start)==canonical_bytes(expected),"OBSERVER_START_CHANGED")
+        def current():
+            request,packet=read_active()
+            bound=a._verify_state(verifier,keys.guardian_issuer,a._CORE,packet,request,offer,"ACTIVE",
+                                  time.monotonic_ns())
+            require(bound==seal,"OBSERVER_CLAIM_CHANGED")
+            return auth
+        item = cls(auth, current)
+        item._claimed = True
+        item.started_ns = t
+        item.active_ns = t + ACTIVE_NS
+        item.cleanup_ns = t + CLEANUP_NS
+        item._verify_authority(item.active_ns)
+        item._ready = True
+        return item, claim
 
     def check(self, deadline=None):
         """Guard used by the existing isolated Chromium lifecycle and broker."""

@@ -84,8 +84,10 @@ class HostBindingTests(unittest.TestCase):
         invocation = host._Invocation(
             str(self.root), command(("/usr/bin/python3.12", "-I", "-S", "-B", "-c", "NOT_LIVE"),
                                     (7, "writer", _digest("inherited writer fd"))),
-            command((self.receiver[0], "--info-fd", "11", *self.receiver[1:]), (11, "bwrap-info", _digest("receiver pipe"))),
-            command((self.browser[0], "--info-fd", "12", *self.browser[1:]), (12, "bwrap-info", _digest("browser pipe"))),
+            command((self.receiver[0], "--info-fd", "11", "--block-fd", "13", *self.receiver[1:]),
+                    (11, "bwrap-info", _digest("receiver pipe")), (13, "bwrap-block", _digest("receiver gate"))),
+            command((self.browser[0], "--info-fd", "12", "--block-fd", "14", *self.browser[1:]),
+                    (12, "bwrap-info", _digest("browser pipe")), (14, "bwrap-block", _digest("browser gate"))),
             command(("/fixture/driver", "run-driver")),
             command(("/fixture/chromium", "--remote-debugging-pipe"), (3, "debugging-pipe", _digest("pipe"))),
         )
@@ -214,14 +216,17 @@ class HostBindingTests(unittest.TestCase):
         execution = self.readback.execution
         with ExitStack() as stack:
             read_fd, write_fd = os.pipe()
-            for fd in (read_fd, write_fd):
+            hold, hold_write = os.pipe()
+            stdin, stdin_write = os.pipe()
+            for fd in (read_fd, write_fd, hold, hold_write, stdin, stdin_write):
                 stack.callback(os.close, fd)
 
             def command(fd):
                 return replace(execution.invocation.receiver,
-                               argv=(str(executable), "--info-fd", str(fd), "--"),
+                               argv=(str(executable), "--info-fd", str(fd), "--block-fd", str(hold), "--"),
                                executable_sha256=_digest("offline executable bytes"),
-                               fds=(*execution.invocation.receiver.fds[:3], (fd, "bwrap-info", _digest("pipe"))))
+                               fds=(*execution.invocation.receiver.fds[:3], (fd, "bwrap-info", _digest("pipe")),
+                                    (hold, "bwrap-block", _digest("hold"))))
 
             entry = object.__new__(host._HostBinding)
 
@@ -231,20 +236,24 @@ class HostBindingTests(unittest.TestCase):
 
             approved = command(write_fd)
             bind(approved)
-            entry.verify_namespace_launch("receiver", approved.argv, (write_fd,))
-            for argv, inherited in ((command(read_fd).argv, (read_fd,)), (approved.argv, (write_fd, read_fd))):
+            entry.verify_namespace_launch("receiver", approved.argv, (write_fd, hold), stdin)
+            for argv, inherited in ((command(read_fd).argv, (read_fd, hold)), (approved.argv, (write_fd, read_fd)),
+                                    (approved.argv, (write_fd,)), (approved.argv, (hold, write_fd))):
                 with self.subTest(argv=argv, inherited=inherited), self.assertRaisesRegex(_Held, "PLAN_MISMATCH"):
-                    entry.verify_namespace_launch("receiver", argv, inherited)
+                    entry.verify_namespace_launch("receiver", argv, inherited, stdin)
+            for substitute in (hold, read_fd, hold_write, stdin_write):
+                with self.assertRaisesRegex(_Held, "PIPE_INVALID"):
+                    entry.verify_namespace_launch("receiver", approved.argv, (write_fd, hold), substitute)
 
             read_only = command(read_fd)
             bind(read_only)
             with self.assertRaisesRegex(_Held, "PIPE_INVALID"):
-                entry.verify_namespace_launch("receiver", read_only.argv, (read_fd,))
+                entry.verify_namespace_launch("receiver", read_only.argv, (read_fd, hold), stdin)
 
             bind(approved)
             executable.write_bytes(b"changed")
             with self.assertRaisesRegex(_Held, "EVIDENCE_FILE_CHANGED"):
-                entry.verify_namespace_launch("receiver", approved.argv, (write_fd,))
+                entry.verify_namespace_launch("receiver", approved.argv, (write_fd, hold), stdin)
 
     def test_published_release_needs_open_draft_and_every_distinct_required_check(self):
         release = self.readback.execution.release
@@ -512,7 +521,8 @@ class HostBindingTests(unittest.TestCase):
                 expired.check()
 
     def test_no_independent_observer_or_departure_or_effect_release(self):
-        for read in (host._require_effect_boundary, lambda: host._HostBinding.arm_observation(None, None),
+        for read in (host._require_effect_boundary, lambda: host._HostBinding.arm_bootstrap(None, None),
+                     lambda: host._HostBinding.arm_observation(None, None, None),
                      lambda: host._HostBinding.before_chromium(None, None, None, None, None, None),
                      lambda: host._HostBinding.observe(None, None, None, None, None, None, None, None),
                      lambda: host._HostBinding.departure(None, None, None, None)):

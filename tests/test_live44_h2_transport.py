@@ -164,7 +164,14 @@ class TransportTests(unittest.TestCase):
         peer.shutdown.assert_not_called()
         link.sock = Mock()
         with patch.object(transport, "_same_flow"), patch.object(transport, "_live_channel"):
+            with self.assertRaisesRegex(_Held, "SUPERVISOR_REQUIRED"):
+                apply()
+            peer.shutdown.assert_not_called()
+            endpoint = transport._TransportEndpoint(core, link, 52)
+            core.protected_recheck = Mock()
             ack, _ = apply()
+            self.assertEqual(core.protected_recheck.call_count, 2)
+            core.protected_recheck.assert_called_with(link)
             native._verify_fin_ack(f.verifier, f.keys.guardian_issuer, core.grant_sha256,
                                    {**body, "transport_ack": ack}, f.now)
             with self.assertRaisesRegex(_Held, "REPLAY"):

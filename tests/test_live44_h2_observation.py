@@ -8,7 +8,7 @@ import test_live44_h2_host as host_fixtures
 import test_live44_h2_native_evidence as fixtures
 from runtime.browser_agent.sparkhat_browser import (
     _h2_authority as auth, _h2_broker as broker, _h2_kernel as kernel, _h2_native_evidence as native,
-    _h2_observation as obs,
+    _h2_observation as obs, _h2_remote as remote,
 )
 from runtime.browser_agent.sparkhat_browser._h2_http import _Held
 from runtime.host_authority_platform.launch_channel import ControlLink
@@ -121,6 +121,17 @@ class ObserverTests(unittest.TestCase):
         a.observer = Mock()
         self.session = obs._ObserverSession(a, self.grant)
         self.previous, self.count = native._ZERO, 0
+        self.pair = digest("two pinned workers")
+
+    def bootstrap(self):
+        req = dict(nonce=digest("boot-nonce"), offer_sha256=self.f.offer.digest())
+        packet = auth._state_reply(self.signer, auth._OBSERVER, "h-two-bootstrap", req,
+                                   self.f.offer, "BOOTSTRAP", digest("initial trace"))
+        self.a.observer.request.return_value = (digest(["h-two-bootstrap", req]), packet)
+        self.session.bootstrap()
+        # Model only the preceding committed handoff for these signed ACK tests.
+        self.session.offered = self.pair
+        self.a.observer.request.reset_mock()
 
     def reply(self, op, kind, event_data, **extras):
         self.count += 1
@@ -132,50 +143,152 @@ class ObserverTests(unittest.TestCase):
         event = json.loads(self.signer.seal(body))
         self.previous = digest(event)
         record = {"event": event, **extras}
+        if kind == "ARM":
+            record.update(bootstrap_sha256=self.session.bootstrap_sha, pair_sha256=self.pair,
+                          overlap_sha256=digest("overlap"))
         request = dict(offer_sha256=self.f.offer.digest(), nonce=digest(self.count))
         confirmation = auth._state_reply(self.signer, auth._OBSERVER, op, request, self.f.offer, op, digest(record))
         self.now += 1
         return digest([op, request]), {"confirmation": confirmation, "record": record}
 
     def arm(self):
+        self.bootstrap()
         self.a.observer.request.return_value = self.reply("h-two-arm", "ARM", {}, groups_sha256=self.groups,
                                                         protected_ports_sha256=self.ports)
         self.now = 161
         self.a.observer.request.side_effect = self.respond
-        self.session.arm()
+        self.session.arm(self.pair)
+
+    def test_signed_arm_requires_prior_bootstrap(self):
+        with self.assertRaisesRegex(_Held, "BOOTSTRAP_REQUIRED"):
+            self.session.arm(self.pair)
+        self.assertTrue(self.grant.cancelled)
+        self.a.observer.request.assert_not_called()
+
+    def endpoint(self):
+        link = object.__new__(ControlLink)
+        link.close, link.send = Mock(), Mock()
+        endpoint = obs._ObserverEndpoint(self.signer, link, self.f.offer, self.f.setup)
+        self.addCleanup(endpoint.boot_stack.close)
+        return endpoint
+
+    def request_boot(self, ep, claim):
+        data = dict(grant_sha256=self.grant.digest, claim_sha256=claim, protected_ports_sha256=self.ports,
+                    setup_sha256=self.f.setup, deadline_ns=self.grant.active_ns)
+        req = dict(nonce=digest("boot-nonce"), offer_sha256=self.f.offer.digest(), payload=data)
+        ep.link.receive = Mock(return_value=("h-two-bootstrap", req, ()))
+        ep.serve_one()
+
+    def test_operator_cannot_supply_a_missing_protected_claim(self):
+        ep = self.endpoint()
+        with self.assertRaisesRegex(_Held, "BOOTSTRAP_CHANGED"):
+            self.request_boot(ep, digest("claimed"))
+        ep.link.send.assert_not_called()
+        ep.link.close.assert_called_once()
+
+    def test_observer_rejects_cached_owner_or_reused_claim(self):
+        ep = self.endpoint()
+        with patch.object(auth, "_observer_ready"):
+            owner, claim, _ = self.f._claim_packets(owner_changes={"cached": True})
+            with self.assertRaises(_Held):
+                ep.bind_claim(self.grant, claim, self.f.warrant, owner)
+            self.assertIsNone(ep.admitted)
+            ep = self.endpoint()
+            owner, claim, seal = self.f._claim_packets()
+            ep.bind_claim(self.grant, claim, self.f.warrant, owner)
+            self.assertEqual(ep.claim, seal)
+            with self.assertRaises(_Held):
+                ep.bind_claim(self.grant, claim, self.f.warrant, owner)
+
+    def test_different_claim_on_wire_cancels_the_bound_grant(self):
+        ep = self.endpoint()
+        owner, claim, _ = self.f._claim_packets()
+        with patch.object(auth, "_observer_ready"):
+            ep.bind_claim(self.grant, claim, self.f.warrant, owner)
+            with self.assertRaisesRegex(_Held, "BOOTSTRAP_CHANGED"):
+                self.request_boot(ep, digest("other"))
+        self.assertTrue(self.grant.cancelled)
+        ep.link.send.assert_not_called()
+        ep.link.close.assert_called_once()
+
+    def test_bootstrap_trace_loss_is_terminal_and_closes_handles(self):
+        ep = self.endpoint()
+        owner, claim, seal = self.f._claim_packets()
+        closed = Mock()
+        ep.boot_stack.callback(closed)
+        with patch.object(auth, "_observer_ready"), patch.object(auth, "_root_json"), patch.object(
+                auth, "_check_enrollment", return_value=self.f.keys), patch(
+                "runtime.browser_agent.sparkhat_browser._h2_bootstrap._BootstrapTrace") as sensor:
+            ep.bind_claim(self.grant, claim, self.f.warrant, owner)
+            sensor.return_value.read.side_effect = _Held("trace lost")
+            with self.assertRaisesRegex(_Held, "trace lost"):
+                self.request_boot(ep, seal)
+        self.assertTrue(self.grant.cancelled)
+        self.assertEqual(ep.stage, "failed")
+        closed.assert_called_once()
+        ep.link.send.assert_not_called()
+        ep.link.close.assert_called_once()
+
+    def test_arm_for_another_pair_cannot_open_this_pair(self):
+        self.bootstrap()
+        self.a.observer.request.return_value = self.reply("h-two-arm", "ARM", {}, groups_sha256=self.groups,
+                                                        protected_ports_sha256=self.ports)
+        with self.assertRaisesRegex(_Held, "BASELINE_CHANGED"):
+            self.session.arm(digest("different leaders"))
+        self.assertTrue(self.grant.cancelled)
+        self.assertIsNone(self.session.stream)
 
     def respond(self, *args):
         self.now += 4
         return self.a.observer.request.return_value
 
     def test_receipt_body_or_request_replacement_is_terminal_before_browser(self):
+        self.bootstrap()
         fresh = self.reply("h-two-arm", "ARM", {}, groups_sha256=self.groups, protected_ports_sha256=self.ports)
         self.a.observer.request.return_value = (digest("earlier-request"), fresh[1])
         with self.assertRaisesRegex(_Held, "STATE_NOT_CURRENT"):
-            self.session.arm()
+            self.session.arm(self.pair)
         self.assertTrue(self.grant.cancelled)
         self.assertTrue(self.session.terminal)
         with self.assertRaises(_Held):
-            self.session.arm()
+            self.session.arm(self.pair)
         self.a.observer.request.assert_called_once()
 
     def test_wrong_observer_setup_or_packet_before_authority(self):
+        self.bootstrap()
         self.a.observer.request.return_value = self.reply("h-two-arm", "ARM", {}, groups_sha256=self.groups,
                                                         protected_ports_sha256=self.ports)
         self.a.observer.request.return_value[1]["record"]["groups_sha256"] = digest("other")
         with self.assertRaisesRegex(_Held, "REPLY_CHANGED"):
-            self.session.arm()
+            self.session.arm(self.pair)
         self.assertTrue(self.grant.cancelled)
 
     def test_signed_arm_and_cleanup_still_require_local_verified_exit(self):
         self.arm()
         self.now += 10
         t = self.now
+        # A separate disposable assessor. Reach the final lifecycle check through both receipts.
+        key = self.f.keys_directory / "test-assessor.pem"
+        fixtures._openssl("genpkey", "-algorithm", "ED25519", "-out", key)
+        self.f.private_keys["assessor"] = key
+        public = fixtures._openssl("pkey", "-in", key, "-pubout", "-outform", "DER")[-32:].hex()
+        self.a.enrollment = dict(assessor_public_key=public)
+        self.session.initial = SimpleNamespace(profile=(7, 9), browser_init=SimpleNamespace(mount="mnt:[42]"))
+        terminal = dict(grant=self.grant.digest, groups=self.groups, event=self.session.stream._previous,
+                        claim=self.a.claimed)
+        req = dict(nonce=digest("quiesce"), offer_sha256=self.f.offer.digest())
+        ack = auth._state_reply(self.signer, auth._OBSERVER, "h-two-quiesced", req,
+                                self.f.offer, "QUIESCED", digest(terminal))
+        signed = self.f._sign("assessor", dict(schema=remote.RETIRE, grant_sha256=self.grant.digest,
+                groups_sha256=self.groups, protected_ports_sha256=self.ports, profile=[7, 9],
+                browser_mount=42, fenced_ns=t-3, read_ns=t, mount_released=True, profile_destroyed=True,
+                launchers_reaped=True, listener_count=0, remaining_owned_tasks=0, post_fence_effects=0))[0]
         p = dict(stop_ns=t-4, fenced_ns=t-3, relay_closed_ns=t-2, groups_empty_ns=t-1,
                  groups_sha256=self.groups, exits_sha256=digest("exit"), remaining_owned_tasks=0,
                  remaining_owned_listeners=0, effects_after_fence=0, profile_gone=True,
                  protected_ports_sha256=self.ports)
-        self.a.observer.request.return_value = self.reply("h-two-stop", "STOP", p, stop_ns=p["stop_ns"])
+        self.a.observer.request.side_effect = [(digest(["h-two-quiesced", req]), ack),
+                self.reply("h-two-stop", "STOP", p, stop_ns=p["stop_ns"], retirement=json.loads(signed))]
         with self.assertRaisesRegex(_Held, "CLEANUP_UNVERIFIED"):
             self.session.departure(self.grant, SimpleNamespace(cleanup="HELD"), SimpleNamespace(cleanup="VERIFIED"))
         self.assertTrue(self.grant.cancelled)

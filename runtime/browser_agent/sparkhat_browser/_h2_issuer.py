@@ -28,12 +28,11 @@ _GET_SEALS = 1034
 _IMMUTABLE = 0x000F
 
 
-class _RoleSigner:
-    """Sign using a supervisor-provided sealed Ed25519 credential for one role."""
+class _SealedKey:
+    """Sealed credential primitive shared by mutually isolated, single-purpose roles."""
 
-    def __init__(self, verifier, keys, domain, credential_fd):
-        _require(type(verifier) is SignatureVerifier and type(keys) is _EnrolledKeys
-                 and domain in (_ISSUER, _KERNEL) and type(credential_fd) is int and credential_fd > 2,
+    def __init__(self, verifier, public, enrollment_sha256, domain, credential_fd):
+        _require(type(verifier) is SignatureVerifier and type(credential_fd) is int and credential_fd > 2,
                  "H2_SIGNING_ROLE_DENIED")
         try:
             info = os.fstat(credential_fd)
@@ -54,13 +53,12 @@ class _RoleSigner:
         self._free_context = symbol(self._lib.EVP_MD_CTX_free, None, ptr)
         self._init = symbol(self._lib.EVP_DigestSignInit, ctypes.c_int, ptr, ptr, ptr, ptr, ptr)
         self._sign = symbol(self._lib.EVP_DigestSign, ctypes.c_int, ptr, ptr, ctypes.POINTER(length), blob, length)
-        self.verifier, self.keys, self.domain = verifier, keys, domain
-        self._public = keys.guardian_issuer if domain == _ISSUER else keys.kernel_witness
+        self.verifier, self.domain, self._public = verifier, domain, public
         self._key = make_key(None, b"ED25519", None, seed, len(seed))
         try:
             _require(bool(self._key), "H2_SIGNING_CREDENTIAL_DENIED")
             probe = domain + ".key-check"
-            self._seal(probe, {"enrollment_sha256": keys.enrollment_sha256})
+            self._seal(probe, {"enrollment_sha256": enrollment_sha256})
         except BaseException:
             self.close()
             raise
@@ -86,6 +84,16 @@ class _RoleSigner:
             raise _Held("H2_SIGNING_KEY_NOT_ENROLLED") from None
         finally:
             self._free_context(context)
+
+
+class _RoleSigner(_SealedKey):
+    """The Core and witness cannot select a third domain or a different public key."""
+
+    def __init__(self, verifier, keys, domain, credential_fd):
+        _require(type(keys) is _EnrolledKeys and domain in (_ISSUER, _KERNEL), "H2_SIGNING_ROLE_DENIED")
+        self.keys = keys
+        public = keys.guardian_issuer if domain == _ISSUER else keys.kernel_witness
+        super().__init__(verifier, public, keys.enrollment_sha256, domain, credential_fd)
 
     def seal(self, body):
         _require(type(body) is dict and body.get("schema") == self.domain, "H2_SIGNING_ROLE_DENIED")
@@ -136,7 +144,7 @@ class _GuardianH2Issuer:
         self._runner.run(TransactionContext(reader, Capability.READ),
                          lambda tx: self._ledger.require_active_in_transaction(tx, warrant, consumed=consumed))
 
-    def claim(self, offer, warrant, owner_packet, *, reader, approver, committer):
+    def claim(self, offer, warrant, owner_packet, *, reader, approver, committer, recheck=None):
         """Return a signed claim after acknowledged durable consumption under STOP."""
         keys, verifier = self._signer.keys, self._signer.verifier
         with self._gate.hold():
@@ -149,9 +157,14 @@ class _GuardianH2Issuer:
                 core.require(principal, capability, scope=scope)
             pep_sha = self._authority(offer, reader)
             try:
+                if recheck is not None:
+                    recheck()
                 self._ledger.approve(approver, warrant)
                 self._check_witness(reader, warrant)
                 _check_offer(keys, offer, warrant, time.monotonic_ns())
+                if recheck is not None:
+                    recheck()
+                _require(self._authority(offer, reader) == pep_sha, "H2_PEP_CONTEXT_CHANGED")
                 consumed = self._ledger.consume(committer, warrant)
                 consumed_ns = time.monotonic_ns()
                 self._check_witness(reader, warrant, consumed=True)

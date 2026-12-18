@@ -14,7 +14,7 @@ from runtime.host_authority_platform.launch_channel import ControlLink
 from runtime.host_authority_platform.wire import canonical_bytes, digest, uint
 
 from ._h2_authority import _CoreEndpoint, _live_deadline
-from ._h2_broker import CASE_NS, INBOUND_LIMIT, TRANSPORT
+from ._h2_broker import CASE_NS, INBOUND_LIMIT, TRANSPORT, _rechecking
 from ._h2_host import _require
 from ._h2_http import (
     CASES_SHA256, FRAME_LIMIT, IP, RELAY_PORT, _CREDENTIAL_HEADERS, _Held, _head, _headers,
@@ -110,8 +110,11 @@ class _TransportEndpoint:
                  "H2_TRANSPORT_REPLAY")
         self.flows.add(flow)
         self.vectors.add(vector)
-        with core.issuer._gate.hold():
+        with _rechecking(body["deadline_ns"]), core.issuer._gate.hold():
             def check():
+                guard = getattr(core, "protected_recheck", None)
+                _require(callable(guard), "H2_TRANSPORT_SUPERVISOR_REQUIRED")
+                guard(self.link)
                 core.issuer.check_active(core.offer, core.warrant, core.owner, core.packet, core.reader)
                 self.link._check(_live_deadline(body["deadline_ns"]))
                 _live_channel(self.link.sock)
