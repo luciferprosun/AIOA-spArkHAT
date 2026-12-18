@@ -62,7 +62,10 @@ class NativeEvidenceTests(unittest.TestCase):
         fixture = test_live44_h2_host.HostBindingTests(methodName="runTest")
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
-        self.readback = fixture.readback
+        self._bind_offer(fixture.readback)
+
+    def _bind_offer(self, readback):
+        self.readback = readback
         self.offer = native._Offer.from_readback(self.readback, self.keys, digest("qualification"),
                                                 digest("challenge"), 1)
         self.now = self.offer.issued_ns + 15

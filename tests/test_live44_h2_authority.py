@@ -242,7 +242,21 @@ class AuthorityTests(unittest.TestCase):
         link.sock.getpeername.return_value = ""
         self.assertFalse(link._sender(None))
 
+    def test_short_request_deadline_still_bounds_reply(self):
+        cutoff = self.f.now + 10
+        with patch.object(auth.time, "monotonic_ns", return_value=self.f.now) as clock, \
+                patch.object(auth, "boottime_ns", return_value=5000), auth._rechecking(cutoff):
+            self.assertEqual(auth._live_deadline(self.offer.expires_ns), 5010)
+            clock.return_value = cutoff
+            with self.assertRaisesRegex(_Held, "H2_NATIVE_DEADLINE"):
+                auth._live_deadline(self.offer.expires_ns)
+
     def test_role_link_real_credentials_no_listener(self):
+        # CLOCK_BOOTTIME is real. Bind the socket budget into the offer, warrant and request.
+        approval = replace(self.value.approval, expires_ns=self.f.now + auth.SECOND)
+        self.value = replace(self.value, approval=approval)
+        self.f._bind_offer(self.value)
+        self.offer = self.f.offer
         e = self.endpoint()
         with ExitStack() as stack:
             left, right = new_pair()
@@ -256,7 +270,8 @@ class AuthorityTests(unittest.TestCase):
             receiver = ControlLink(right, peer, pidfd)
             bad = ControlLink(right, (os.getpid()+10, peer[1], peer[2]), pidfd)
             req = self.request(1)
-            e.until = self.f.now + auth.SECOND  # Real scheduling budget for this offline socket pair.
+            self.assertEqual(req["deadline_ns"], self.f.now + auth.SECOND)
+            self.assertEqual(e.until, req["deadline_ns"])
             deadline = auth.boottime_ns() + auth.SECOND
             sender.send("h-two-state", req, deadline)
             e.serve_one(receiver)
