@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Zobacz przykładowy proces AIOA spArkHAT w trybie offline.">
+  <title>Przykład AIOA spArkHAT</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="brand">AIOA <span>spArkHAT</span></p>
+      <p class="badge" id="status">Łączenie z Core…</p>
+    </header>
+    <section class="intro">
+      <h1>Zobacz, jak działa AIOA</h1>
+      <p id="scenario-description">W tym przykładzie offline zobaczysz, jak AIOA przygotowuje propozycję zmiany, a Core wskazuje następny krok.</p>
+    </section>
+    <section id="results" aria-labelledby="evidence-title" class="evidence" hidden>
+      <h2 id="evidence-title" tabindex="-1">Wynik przykładu</h2>
+      <dl>
+        <div><dt>Zakończona praca</dt><dd id="worker"></dd></div>
+        <div><dt>Następny krok</dt><dd id="next-step"></dd></div>
+        <div><dt>Uprawnienia</dt><dd id="authority"></dd></div>
+      </dl>
+    </section>
+    <p id="feedback" role="status" aria-atomic="true"></p>
+    <button id="run" type="button" aria-describedby="scenario-description" disabled>Uruchom przykład</button>
+    <details id="technical" hidden>
+      <summary>Szczegóły techniczne</summary>
+      <dl>
+        <div><dt>Dane przebiegu (JSON)</dt><dd><pre id="payload"></pre></dd></div>
+        <div><dt>SHA-256 publicznej licencji</dt><dd><code id="license"></code></dd></div>
+      </dl>
+    </details>
+    <footer>Dane testowe · bez wywołań modelu online</footer>
+  </main>
+</body>
+</html>

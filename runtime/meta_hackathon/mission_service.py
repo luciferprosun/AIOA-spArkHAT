@@ -127,14 +127,21 @@ class MissionService:
         self._live_bindings = {}
         self._closed = False
         self._native_foundation = None
-        # Pending work is never resumed on restart; old ACKs cannot grant dispatch.
-        for row in self._rows():
-            if row.payload['state'] in ACTIVE:
-                self._change(row.record_id, ACTIVE, 'UNKNOWN', {'error': 'RESTART_READBACK_REQUIRED'})
-        from . import agent_operations
-        agent_operations.recover(self)
+        from runtime.core_admission import DeploymentStoreMode
+        from runtime.memory_patch.persistence.ports import LocalCoreRecordFactory
+        factory = self.runner._factory
+        fresh_protected = (type(factory) is LocalCoreRecordFactory and factory._guardian_store is not None
+                           and factory._guardian_store.identity.mode is DeploymentStoreMode.NEW_ONLY
+                           and factory._guardian_binding is None)
+        if not fresh_protected:
+            # Pending work is never resumed on restart; old ACKs cannot grant dispatch.
+            for row in self._rows():
+                if row.payload['state'] in ACTIVE:
+                    self._change(row.record_id, ACTIVE, 'UNKNOWN', {'error': 'RESTART_READBACK_REQUIRED'})
+            from . import agent_operations
+            agent_operations.recover(self)
         from . import chat
-        chat.initialize(self)
+        chat.initialize(self, recover=not fresh_protected)
 
     def bind_chat(self, governor, authority_probe, **context_binding):
         self._native_execution_gate()

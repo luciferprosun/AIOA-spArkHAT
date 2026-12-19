@@ -1,0 +1,33 @@
+// Review only. A matching predicate requests fresh self authentication.
+polkit.addRule(function(action, subject) {
+    if (action.id !== "org.aioa.sparkhat.live44-h2-once") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    try {
+        if (subject.active !== true || subject.local !== true || subject.seat !== "seat0" ||
+                subject.user === "root" || typeof subject.user !== "string" ||
+                !/^[a-z_][a-z0-9_-]{0,31}$/.test(subject.user) ||
+                typeof subject.session !== "string" || !/^[a-zA-Z0-9_-]{1,48}$/.test(subject.session) ||
+                typeof subject.pid !== "number" || subject.pid < 2 || subject.pid > 2147483647 ||
+                subject.pid !== Math.floor(subject.pid)) {
+            return polkit.Result.NO;
+        }
+        var offer = action.lookup("aioa.offer_sha256");
+        var pending = action.lookup("aioa.pending_sha256");
+        var hash = /^[a-f0-9]{64}$/;
+        if (typeof offer !== "string" || typeof pending !== "string" ||
+                !hash.test(offer) || !hash.test(pending) || offer === pending ||
+                /^0+$/.test(offer) || /^0+$/.test(pending)) {
+            return polkit.Result.NO;
+        }
+        var result = polkit.spawn(["/usr/bin/env", "-i", "LANG=C", "LC_ALL=C",
+            "/usr/bin/python3.12", "-I", "-S", "-B", "/opt/aioa-direct-chat/image/h2_subject.py",
+            String(subject.pid), subject.user, subject.session, subject.seat, offer, pending]);
+        if (result === "CHALLENGE_SELF\n") {
+            return polkit.Result.AUTH_SELF;
+        }
+    } catch (error) {
+        return polkit.Result.NO;
+    }
+    return polkit.Result.NO;
+});

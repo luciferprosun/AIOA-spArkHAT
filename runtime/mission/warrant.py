@@ -19,6 +19,7 @@ from runtime.memory_patch.contracts.serialization import (
     canonical_sha256,
 )
 from runtime.memory_patch.errors import ErrorCode, MemoryPatchError
+from runtime.memory_patch.persistence._guardian_writes import guardian_producer
 from runtime.memory_patch.persistence.ports import (
     RecordKind,
     StoredRecord,
@@ -61,8 +62,11 @@ class CoreWarrantLedger:
 
     def _key(self, warrant):
         require(type(warrant) is EffectWarrant)
+        return self._nonce_key(warrant.nonce)
+
+    def _nonce_key(self, nonce):
         # Owner-wide nonce barrier, independent of task/operation/warrant ID.
-        return canonical_sha256((KIND, self.scope, warrant.nonce))
+        return canonical_sha256((KIND, self.scope, nonce))
 
     def _run(self, principal, purpose, callback):
         self.core.require(principal, purpose, scope=self.scope)
@@ -164,6 +168,7 @@ class CoreWarrantLedger:
             "effect_verified": False,
         }
 
+    @guardian_producer
     def approve(self, principal, warrant):
         return self._run(
             principal,
@@ -243,6 +248,7 @@ class CoreWarrantLedger:
         )
         return stored, state
 
+    @guardian_producer
     def revoke(self, principal, warrant):
         gate = getattr(self.runner, "execution_gate", None)
         with gate.hold() if gate is not None else nullcontext():
@@ -269,6 +275,7 @@ class CoreWarrantLedger:
 
         return self._run(principal, Capability.OWNER_APPROVAL, mutation)
 
+    @guardian_producer
     def delegate(self, principal, parent, child):
         def mutation(tx):
             self._check(parent)
@@ -283,6 +290,7 @@ class CoreWarrantLedger:
 
         return self._run(principal, Capability.COMMIT, mutation)
 
+    @guardian_producer
     def consume(self, principal, current):
         """Host supplies independently refreshed exact bindings, including DDR,
         lease epoch and reservation identities. No effect runs in a transaction.

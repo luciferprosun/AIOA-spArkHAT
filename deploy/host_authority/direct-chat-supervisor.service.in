@@ -1,0 +1,53 @@
+[Unit]
+Description=AIOA one-request Direct Chat protected supervisor candidate
+ConditionPathExists=/etc/aioa-direct-chat/activation.json
+ConditionPathExists=/etc/aioa-direct-chat/qualification.json
+After=systemd-logind.service polkit.service
+Requisite=systemd-logind.service polkit.service
+
+[Service]
+Type=exec
+User=root
+Group=root
+ExecStart=/usr/bin/env -i LANG=C LC_ALL=C /usr/bin/python3.12 -I -S -B /opt/aioa-direct-chat/image/direct-chat-supervisor.py
+Restart=no
+KillMode=mixed
+TimeoutStopSec=36s
+RuntimeMaxSec=300s
+RuntimeDirectory=aioa-direct-chat
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+UMask=0077
+LimitCORE=0
+LimitNOFILE=128
+TasksMax=32
+StandardInput=null
+Environment=LANG=C LC_ALL=C
+UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT LD_DEBUG LD_PROFILE GLIBC_TUNABLES PYTHONPATH PYTHONHOME PYTHONSTARTUP
+UnsetEnvironment=LOCPATH GCONV_PATH NLSPATH GETCONF_DIR HOSTALIASES LOCALDOMAIN RES_OPTIONS
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_SYS_PTRACE CAP_DAC_OVERRIDE CAP_KILL
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run/aioa-direct-chat /var/lib/aioa-direct-chat/guardian /var/lib/aioa-direct-chat/question
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=~@mount @module @reboot @swap @raw-io @debug
+DevicePolicy=closed
+DeviceAllow=/dev/null rw
+DeviceAllow=/dev/tty0 r
+DeviceAllow=/dev/tty12 rw
+AppArmorProfile=aioa-direct-chat-supervisor

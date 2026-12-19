@@ -59,10 +59,10 @@
       "sha256": "9f8c0ab14cea4687f4293c1369a3a30796c005c938a304afd618c4bb42eb9f96"
     },
     {
-      "bytes": 1261,
+      "bytes": 1333,
       "executable": false,
       "path": "clients/android/app/src/main/AndroidManifest.xml",
-      "sha256": "72a7943aa871159c78013b93821ea8f13cb922712ccec5c4f4666e0a70a49689"
+      "sha256": "22ef5b22659095f57cd1c8f5dd6ab10aed22524e587fcf6a94ecfad3b841dbc4"
     },
     {
       "bytes": 13334,
@@ -75,6 +75,12 @@
       "executable": false,
       "path": "clients/android/app/src/main/java/eu/sparkhat/aioa/companion/AgentMissionView.kt",
       "sha256": "5a6d34b24716ff0d326f387298a84a82a4b871a946dfe9b2ce1fdb92355f5059"
+    },
+    {
+      "bytes": 8061,
+      "executable": false,
+      "path": "clients/android/app/src/main/java/eu/sparkhat/aioa/companion/ApprovalIdentity.kt",
+      "sha256": "2d89ed9546892d8b150f0e90a4741381ad8c9dd2e3aa740db08eae965a4adbcd"
     },
     {
       "bytes": 7594,
@@ -111,6 +117,12 @@
       "executable": false,
       "path": "clients/android/app/src/main/java/eu/sparkhat/aioa/companion/CosmicTheme.kt",
       "sha256": "059d8c86054b48859771bd702dea8650711b6b4df81b4dbfbfa14a8ca4897f18"
+    },
+    {
+      "bytes": 3832,
+      "executable": false,
+      "path": "clients/android/app/src/main/java/eu/sparkhat/aioa/companion/ExactApprovalReview.kt",
+      "sha256": "9243c146bf449387bdeed57a00587e8a37177509d83b7f3e878c42c813803f9b"
     },
     {
       "bytes": 1233,
@@ -279,6 +291,12 @@
       "executable": false,
       "path": "clients/android/app/src/test/java/eu/sparkhat/aioa/companion/CosmicTaskStateTest.kt",
       "sha256": "7fd362d04ceff4196509052c1bb1f0866c001c3a880c3109c149ee01f944f0fc"
+    },
+    {
+      "bytes": 3901,
+      "executable": false,
+      "path": "clients/android/app/src/test/java/eu/sparkhat/aioa/companion/ExactApprovalReviewTest.kt",
+      "sha256": "ef1b3ee408c9855d8574150628c01ed29fe4ddedbaa815c1b8af2f9b2bc7965d"
     },
     {
       "bytes": 3128,

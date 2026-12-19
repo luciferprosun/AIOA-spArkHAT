@@ -1,0 +1,16 @@
+{
+  "body": {
+    "schema": "aioa.direct-chat.polkit-receipt.v1",
+    "pending_sha256": null,
+    "action": "org.aioa.sparkhat.owner-mission-go",
+    "authentication": null,
+    "subject": null,
+    "identity_user": null,
+    "pam_service": "polkit-1",
+    "cached": null,
+    "fallback_admin": null,
+    "polkit_cookie_sha256": null,
+    "authenticated_ns": null
+  },
+  "signature": null
+}

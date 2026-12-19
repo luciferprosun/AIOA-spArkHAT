@@ -74,11 +74,15 @@ class NativeModelQualificationTests(unittest.TestCase):
     def reply(self, connection, request, cancel, deadline, *, fixture, before_send):
         self.assertFalse(fixture)
         self.assertEqual("fixture", connection.api_key)
-        before_send(exact_request_body(request))
+        body = exact_request_body(request)
+        before_send(body)
         self.posts += 1
         self.last_scope = request.transport_scope
-        prefix = "Return only a JSON candidate with these exact bindings and proposed files: "
-        envelope = json.loads(request.messages[0].content.removeprefix(prefix))
+        prefix = "\nReturn only a JSON candidate with these exact bindings and proposed files: "
+        instructions = json.loads(body)["messages"][0]["content"]
+        _, separator, bindings = instructions.partition(prefix)
+        self.assertEqual(prefix, separator)
+        envelope = json.loads(bindings)
         envelope["files"] = [{"path": lane.FILE, "text": self.candidate_text}]
         return ProviderResult(
             json.dumps(envelope),

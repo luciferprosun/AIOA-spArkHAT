@@ -1,0 +1,19 @@
+{
+  "body": {
+    "schema": "aioa.direct-chat.host-qualification.v1",
+    "enrollment_sha256": null,
+    "activation_sha256": null,
+    "checks": {
+      "exclusive_physical_vt_sha256": {"state": "OS_PATH_NOT_RUN", "receipt_sha256": null},
+      "fresh_auth_self_sha256": {"state": "OS_PATH_NOT_RUN", "receipt_sha256": null},
+      "supervisor_sha256": {"state": "OS_PATH_NOT_RUN", "receipt_sha256": null},
+      "guardian_provisioning_sha256": {"state": "OS_PATH_NOT_RUN", "receipt_sha256": null},
+      "loaded_dependency_sha256": {"state": "OS_PATH_NOT_RUN", "receipt_sha256": null},
+      "snapshot_sha256": {"state": "OS_PATH_NOT_RUN", "receipt_sha256": null},
+      "policy_sha256": {"state": "OS_PATH_NOT_RUN", "receipt_sha256": null},
+      "account_sha256": {"state": "OS_PATH_NOT_RUN", "receipt_sha256": null},
+      "console_session_sha256": {"state": "OS_PATH_NOT_RUN", "receipt_sha256": null}
+    }
+  },
+  "signature": null
+}

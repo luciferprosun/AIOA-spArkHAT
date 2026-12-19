@@ -1,0 +1,7 @@
+{
+  "schema": "aioa-core-bounded-v1",
+  "base_sha": "c43a269afcd5cd6e49b934a297d7ae7ccaf2d9e9",
+  "base_tree": "fe27e1b8736c911337e7009cadf16861bdc7dde9",
+  "mode": "OFFLINE_FIXTURE",
+  "capabilities": ["inspection", "worker-fixture", "task-continuation", "mcp-read"]
+}

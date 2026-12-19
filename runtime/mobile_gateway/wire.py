@@ -64,6 +64,10 @@ def canonical(value):
 def strict_json(raw,*,limit=BODY_LIMIT):
     if type(limit) is not int or limit not in (BODY_LIMIT,RESPONSE_LIMIT) or len(raw) > limit:
         raise MobileError(413)
+    return _decode_json(raw)
+
+
+def _decode_json(raw):
     def pairs(items):
         result = {}
         for k, v in items:

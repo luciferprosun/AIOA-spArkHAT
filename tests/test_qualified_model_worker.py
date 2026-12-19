@@ -231,6 +231,10 @@ class QualifiedWorkerTests(unittest.TestCase):
         self.assertEqual(1, len(self.calls))
         self.assertEqual("/v1/chat/completions", self.calls[0][0])
         self.assertEqual(256, self.calls[0][1]["max_completion_tokens"])
+        system = self.calls[0][1]["messages"][0]["content"]
+        self.assertIn("Role: CODING_WORKER.", system)
+        self.assertEqual(1, system.count("[aioa-identity/2]"))
+        self.assertNotIn("tools", self.calls[0][1])
         self.assertEqual(1, self.gate.usage_ledger.used(self.permit))
 
     def test_unknown_does_not_reissue_after_lost_response(self):

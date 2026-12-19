@@ -25,6 +25,7 @@ from runtime.memory_patch.persistence.ports import (
     RecordKind,
     StoredRecord,
     TransactionContext,
+    TransactionView,
 )
 from runtime.mission.intent import INTENT_KINDS, CoreIntentJournal
 from runtime.mission.liability import CoreLiabilityLedger, Reconciliation
@@ -107,8 +108,11 @@ class CoreTargetProjection:
                 and self.registration_key == canonical_sha256((REGISTRATION, self.head_key)),
                 'TARGET_PROJECTION_BINDING')
         self.core.require(tx.context.principal, tx.context.purpose, scope=self.scope)
-        require(tx.context.purpose is Capability.COMMIT if write else tx.context.purpose in (
-            Capability.READ, Capability.COMMIT, Capability.OWNER_APPROVAL), 'TARGET_PROJECTION_CONTEXT')
+        purpose = tx.context.purpose
+        require(purpose is Capability.COMMIT if write else purpose in (
+            Capability.READ, Capability.COMMIT, Capability.OWNER_APPROVAL)
+            or purpose is Capability.MANAGE and type(tx) is TransactionView
+            and tx._guardian_managed_attempt() is not None, 'TARGET_PROJECTION_CONTEXT')
 
     @classmethod
     def prepare_existing_adoption(cls, journal, liability, principal, *, workspace, target_id,
@@ -126,20 +130,22 @@ class CoreTargetProjection:
         binding = TargetBinding(journal.ledger.scope, workspace, target_id,
                                 'core-' + secrets.token_hex(16), guard_fingerprint)
         projection = cls(journal, liability, binding)
-        owner = canonical_sha256((principal.actor_session_id, principal.assignment_revision))
         def prepare(tx):
-            projection._context(tx, write=True)
-            state = projection._adoption_gate(tx)
-            projection._require_no_named_adoption(tx)
-            request = ExistingTargetAdoption(binding, state_root, resources_root, receipts_root,
-                                             state['epoch'], owner)
-            tx.insert(StoredRecord(RecordKind.OPERATION, projection.registration_key,
-                projection.scope, 1, {'schema': REGISTRATION, 'state': 'PREPARED',
-                    'request': request.to_dict(), 'request_digest': request.digest(),
-                    'warrant': None, 'consumption': None, 'genesis_digest': None}))
-            return request
+            return projection._prepare_adoption_in_transaction(tx, state_root, resources_root, receipts_root)
         request = projection.runner.run(TransactionContext(principal, Capability.COMMIT), prepare)
         return projection, request
+
+    def _prepare_adoption_in_transaction(self, tx, state_root, resources_root, receipts_root):
+        self._context(tx, write=True)
+        state = self._adoption_gate(tx)
+        self._require_no_named_adoption(tx)
+        principal = tx.context.principal
+        owner = canonical_sha256((principal.actor_session_id, principal.assignment_revision))
+        request = ExistingTargetAdoption(self.binding, state_root, resources_root, receipts_root, state['epoch'], owner)
+        tx.insert(StoredRecord(RecordKind.OPERATION, self.registration_key, self.scope, 1,
+            {'schema': REGISTRATION, 'state': 'PREPARED', 'request': request.to_dict(),
+             'request_digest': request.digest(), 'warrant': None, 'consumption': None, 'genesis_digest': None}))
+        return request
 
     def _adoption_gate(self, tx, epoch=None):
         governor = self.journal.governor
@@ -489,9 +495,10 @@ class CoreTargetProjection:
                               'warrant_digest', 'warrant', 'liability_id', 'observation', 'resolution', 'head_revision_after'}
             no_release = history.get('schema') == PHYSICAL_NO_RELEASE_HISTORY
             rearm = history.get('schema') == PHYSICAL_REARM_HISTORY
+            sandbox = history['warrant']['operation_class'] == 'SANDBOX_EXEC'
             physical = history.get('schema') in (PHYSICAL_HISTORY, PHYSICAL_NO_RELEASE_HISTORY, PHYSICAL_REARM_HISTORY)
             extra_fields = ({'execution_ack', 'write_observation'} if rearm else {'no_release_certificate'}
-                            if no_release else {'write_observation'} if physical else set())
+                            if no_release else {'write_observation'} if physical else {'execution_ack'} if sandbox else set())
             require(set(history) == history_fields | extra_fields
                     and record.revision == 1 and type(history['generation']) is int
                     and history['generation'] == generation and history['previous_digest'] == digest
@@ -517,6 +524,8 @@ class CoreTargetProjection:
             # Durable no-release history validates facts without reviving a live witness.
             if not no_release and not rearm:
                 VerifiedTargetSettlement(resolution, observation)
+            if sandbox:
+                self._require_sandbox_ack(warrant, history['execution_ack'], observation)
             if physical and not no_release:
                 observed = self._write_observation(warrant, history['write_observation'],
                     (root, resources, receipts), target=observation)
@@ -686,6 +695,8 @@ class CoreTargetProjection:
                     and state['in_flight']['write_observation'] == verified.write_observation.to_dict(),
                     'TARGET_REARM_DURABLE_ACK_REQUIRED')
             verified.write_observation.require_ack(verified.execution_ack)
+        if warrant.operation_class == 'SANDBOX_EXEC':
+            self._require_sandbox_ack(warrant, acknowledgment, target)
         require(acknowledgment is None or acknowledgment['target_root'] == target.after_root, 'TARGET_ACK_READBACK_MISMATCH')
         generation = state['generation'] + 1
         history = {'schema': HISTORY, 'target_key': self.head_key, 'binding_digest': self.binding.digest(),
@@ -702,11 +713,20 @@ class CoreTargetProjection:
             history.update(schema=PHYSICAL_REARM_HISTORY if rearm else PHYSICAL_HISTORY, write_observation=observed.to_dict())
             if rearm:
                 history['execution_ack'] = acknowledgment
+        elif warrant.operation_class == 'SANDBOX_EXEC':
+            history['execution_ack'] = acknowledgment
         tx.insert(StoredRecord(RecordKind.OPERATION, self.history_key(warrant), self.scope, 1, history))
         state.update(generation=generation, state_root=target.after_root,
                      resources_root=target.resources_root, receipts_root=target.receipts_root,
                      target_revision=self._revision(generation), history_digest=canonical_sha256(history), in_flight=None)
         self._save_head(tx, row, state)
+
+    def _require_sandbox_ack(self, warrant, value, target):
+        require(type(value) is dict, 'SANDBOX_TARGET_ACK_REQUIRED')
+        acknowledgment = TargetExecutionAck(**value)
+        self.binding.require_ack(warrant, acknowledgment)
+        require(acknowledgment.ack_id == target.receipt_id and acknowledgment.ack_digest == target.receipt_digest
+                and acknowledgment.target_root == target.after_root, 'SANDBOX_TARGET_ACK_READBACK_MISMATCH')
 
     def check_history_in_transaction(self, tx, warrant, intent):
         self._require_warrant_binding(warrant)

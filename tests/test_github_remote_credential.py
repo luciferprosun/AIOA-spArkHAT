@@ -57,6 +57,33 @@ class GitHubCredentialTests(unittest.TestCase):
         self.assertNotIn(self.token,repr(credential));self.assertNotIn(self.token,json.dumps(credential.evidence()))
         self.assertEqual('OFFLINE_FIXTURE',credential.evidence()['mode'])
 
+    def test_write_preflight_stops_before_mint_and_distinguishes_rejection(self):
+        from unittest.mock import patch
+        from runtime.mcp_bridge import github_remote as remote
+        from runtime.providers.exact import CancellationToken
+
+        provider = remote.GitHubAppCredentialSource(self.root, mode='LIVE', clock=lambda: self.now)
+        installation = dict(id=73, app_id=remote.AIOA_GITHUB_APP_ID, target_id=22, target_type='User',
+                            account=dict(id=22, login=remote.DEMO_REPOSITORY.split('/')[0]),
+                            permissions=self.permissions, suspended_at=None, repository_selection='selected')
+        cases = [
+            ([(404, b'')], 'GITHUB_APP_REPOSITORY_NOT_VISIBLE'),
+            ([(200, json.dumps(dict(installation, id=74)).encode())], 'GITHUB_INSTALLATION_BINDING'),
+            ([(200, json.dumps(installation).encode()), (422, b'private')], 'GITHUB_APP_SCOPED_TOKEN_REJECTED'),
+            ([(200, json.dumps(installation).encode()), TimeoutError()], 'GITHUB_CREDENTIAL_UNKNOWN_NO_RETRY'),
+        ]
+        for sequence, expected in cases:
+            with self.subTest(expected=expected), patch.object(remote, '_https_once', side_effect=sequence) as port:
+                with self.assertRaisesRegex(ValueError, '^' + expected + '$'):
+                    provider.mint(cancel=CancellationToken(), check=lambda: None)
+                self.assertEqual(len(sequence), port.call_count)
+                self.assertEqual(('GET', '/repos/' + remote.DEMO_REPOSITORY + '/installation'),
+                                 port.call_args_list[0].args[:2])
+                if len(sequence) == 2:
+                    self.assertEqual(('POST', '/app/installations/73/access_tokens',
+                                      dict(repository_ids=[remote.DEMO_REPOSITORY_ID], permissions=remote.PERMISSIONS)),
+                                     port.call_args_list[1].args[:3])
+
     def test_extra_permission_or_repository_is_denied(self):
         for permissions,repositories in ((dict(self.permissions,workflows='write'),self.repositories),
                 (self.permissions,self.repositories+[{'id':1247349659,'full_name':'luciferprosun/AIOA-spArkHAT'}])):

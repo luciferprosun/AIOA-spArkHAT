@@ -16,16 +16,76 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Callable, Protocol, Sequence
 
+from providers.exact import _unique_object
 from providers.messages import ChatMessage, ChatResult
 from .redaction import redact_secret_text
 
 NON_AUTHORITY_MARKER = "METADATA_ONLY_NO_AUTHORITY"
+
+
+@dataclass(slots=True)
+class PublicAutoReview:
+    """Evidence and repair feedback consumed by the owning AUTO loop."""
+
+    repair_used: bool = False
+    read_reminder_used: bool = False
+
+    def observe(self, observation, attempt):
+        from providers.exact import ExactCallError
+        from providers.tool_calling import ExecutionReceipt
+        from runtime.memory_patch.contracts.serialization import canonical_sha256
+
+        payload = {key: value for key, value in observation.items() if key not in ('receipt_sha256', 'outcome')}
+        receipt = ExecutionReceipt.seal(attempt)
+        if (receipt != attempt.get('receipt_sha256') or receipt != observation.get('receipt_sha256')
+                or attempt.get('outcome') != observation.get('outcome')
+                or attempt.get('result_sha256') != canonical_sha256(payload)):
+            raise ExactCallError('CPL_OBSERVATION_EVIDENCE_MISMATCH')
+        status = attempt['readback_status']
+        return {'authority': NON_AUTHORITY_MARKER, 'receipt_sha256': receipt, 'outcome': attempt['outcome'],
+                'evidence': 'VERIFIED_READ' if status == 'PAGE_READ_VERIFIED' else
+                'SEARCH_ONLY' if status == 'SEARCH_OBSERVED' else 'NO_VERIFIED_EVIDENCE'}
+
+    def allow_repair(self, diagnostic, attempt, *, dispatches, rounds_available):
+        if (self.repair_used or not rounds_available or dispatches or not diagnostic
+                or diagnostic.get('dispatch_started') is not False or not diagnostic.get('repair_allowed')
+                or attempt.get('state') != 'REJECTED_BEFORE_DISPATCH' or attempt.get('dispatch_state') != 'NOT_SENT'):
+            return False
+        self.repair_used = True
+        return True
+
+    def request_read(self, reason, *, search_observed, missing_read):
+        if (self.read_reminder_used or reason != 'HSCE_ANSWER_FORMAT_INVALID'
+                or not search_observed or not missing_read):
+            return False
+        self.read_reminder_used = True
+        return True
+
+
 SUPPORTED_SLOT_IDS = ("observer-1", "observer-2", "observer-3")
 SUPPORTED_ROLES = (
     "Logic & Claims",
     "Safety & Authority",
     "Evidence & Consistency",
 )
+CODING_ROLES = (
+    "Security & Authorization",
+    "Architecture & Integration",
+    "Correctness & Test Quality",
+)
+CODING_VERDICT_SCHEMA = {
+    "name": "aioa_coding_verdict",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "properties": {
+            "candidate_digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+            "verdict": {"type": "string", "enum": ["ACCEPT", "REJECT", "REVISE"]},
+        },
+        "required": ["candidate_digest", "verdict"],
+        "additionalProperties": False,
+    },
+}
 MAX_OBSERVERS = 3
 MAX_OBSERVER_OUTPUT_TOKENS = 512
 MAX_EVIDENCE_CHARS = 10_000
@@ -383,7 +443,7 @@ class CriticalReviewRunner:
             raise ReviewValidationError("sequential review requires exactly three observer configurations")
         if tuple(config.slot_id for config in configs) != SUPPORTED_SLOT_IDS:
             raise ReviewValidationError("sequential review requires exactly three ordered observer slots")
-        if tuple(config.role_id for config in configs) != SUPPORTED_ROLES:
+        if tuple(config.role_id for config in configs) not in (SUPPORTED_ROLES, CODING_ROLES):
             raise ReviewValidationError("sequential review requires three distinct canonical roles in order")
         if any(not config.enabled for config in configs):
             raise ReviewValidationError("sequential review requires all three observers to be enabled")
@@ -486,7 +546,7 @@ class CriticalReviewRunner:
 
     @staticmethod
     def _invalid_configuration_category(config: ObserverConfig) -> str | None:
-        if config.role_id not in SUPPORTED_ROLES:
+        if config.role_id not in (*SUPPORTED_ROLES, *CODING_ROLES):
             return "unsupported_role"
         if not config.provider_connection_id:
             return "missing_provider_connection"
@@ -656,7 +716,7 @@ def parse_observer_response(
     fenced_match = _SINGLE_JSON_FENCE_PATTERN.fullmatch(safe_raw)
     structured_candidate = fenced_match.group("payload").strip() if fenced_match else safe_raw
     try:
-        payload = json.loads(structured_candidate)
+        payload = json.loads(structured_candidate, object_pairs_hook=_unique_object)
         summary, findings, uncertainty, conflicts = _validate_structured_payload(payload)
     except (json.JSONDecodeError, TypeError, ValueError):
         return ObserverReviewResult(
@@ -689,6 +749,28 @@ def parse_observer_response(
         observer_configuration_hash=config.configuration_hash,
         error_category=None,
     )
+
+
+def coding_verdict(content, candidate_digest, reviews):
+    """Classify the arbiter's advisory output against the original review."""
+    try:
+        value = json.loads(content, object_pairs_hook=_unique_object)
+        if (type(value) is not dict or set(value) != {"candidate_digest", "verdict"}
+                or type(value["candidate_digest"]) is not str
+                or not re.fullmatch(r"[a-f0-9]{64}", value["candidate_digest"])
+                or value["verdict"] not in ("ACCEPT", "REJECT", "REVISE")):
+            raise ValueError()
+    except (TypeError, ValueError, RecursionError):
+        raise ReviewValidationError("INVALID_CODING_VERDICT") from None
+    if value["candidate_digest"] != candidate_digest or value["verdict"] == "REVISE":
+        return "REVALIDATION_REQUIRED"
+    if value["verdict"] == "REJECT" or any(
+        review["uncertainty"] or review["evidence_conflicts"]
+        or any(finding["severity"] == "critical" for finding in review["findings"])
+        for review in reviews
+    ):
+        return "REJECTED"
+    return "ACCEPTED"
 
 
 def _validate_structured_payload(

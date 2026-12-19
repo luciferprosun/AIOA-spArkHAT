@@ -35,6 +35,18 @@ class BuildHandoffTests(unittest.TestCase):
         paths=[item['path'] for item in self.module.manifest()['files']]
         self.assertEqual(sorted(paths),paths)
 
+    def test_check_denies_unexpected_input_without_resealing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copytree(self.module.ROOT/'clients/android', root/'clients/android')
+            seal = root/self.module.NAME
+            with patch.object(self.module, 'ROOT', root), patch('sys.argv', ['build_handoff', '--check']):
+                original = seal.read_bytes()
+                self.assertEqual(0, self.module.main())
+                (root/'clients/android/app/unexpected.gradle.kts').write_text('// unexpected input')
+                self.assertEqual(1, self.module.main())
+                self.assertEqual(original, seal.read_bytes())
+
     def test_unverified_wrapper_is_not_a_build_input(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);shutil.copytree(self.module.ROOT/'clients/android',root/'clients/android')

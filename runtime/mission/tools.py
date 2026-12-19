@@ -6,8 +6,10 @@ the same Core. No credentials, signer, automatic principal or network is
 introduced. Calls are synchronous and cannot outlive their guard. Database
 commit is not an external effect transaction; ACK loss never grants replay.
 """
+import hashlib
 import json
 import time
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -22,7 +24,7 @@ from lab.archaioa.evidence import EvidenceRef
 from lab.archaioa.faults import FaultTrace, classify_fault, opaque_id
 from lab.archaioa.taint import DependencyGraph, NodeKind
 from lab.archaioa.warrant import EffectWarrant, RevisionPolicy
-from runtime.core_admission import Capability, OwnerScope
+from runtime.core_admission import Capability, DeploymentStoreMode, OwnerScope
 from runtime.failure_boundary import RepairBoundaryError, failure_boundary
 from runtime.memory_patch.contracts.serialization import (
     canonical_json_bytes,
@@ -30,10 +32,12 @@ from runtime.memory_patch.contracts.serialization import (
 )
 from runtime.memory_patch.errors import CommitOutcomeUnknown
 from runtime.memory_patch.persistence.ports import (
+    LocalCoreRecordFactory,
     RecordKind,
     StoredRecord,
     TransactionContext,
 )
+from runtime.memory_patch.persistence._guardian_writes import guardian_producer
 from runtime.mission.completion import TaskCompletionBinding
 from runtime.mission.governor import ReservationRequest
 from runtime.mission.intent import INTENT_KINDS, CoreIntentJournal
@@ -60,6 +64,7 @@ from runtime.mission.target_settlement import (
     TARGET_BINDING_KIND,
     TARGET_SETTLEMENT_PROFILE,
     TargetBinding,
+    TargetExecutionAck,
     TargetSettlementPort,
     VerifiedNoReleaseSettlement,
     VerifiedRearmTargetSettlement,
@@ -72,6 +77,7 @@ LOCAL_SESSION = 'aioa-local-zero-session-v2'
 CONTEXT = 'aioa-local-synthetic-effect-context-v1'
 EXACT_CONTEXT = 'aioa-local-exact-mock-effect-context-v1'
 EXACT_SESSION = 'aioa-local-exact-mock-session-v1'
+MANAGED_SANDBOX_SESSION = 'aioa-guardian-sandbox-session.v1'
 PORTABLE_SESSION = 'aioa-local-portable-session-v1'
 PORTABLE_CONTEXT = 'aioa-local-portable-effect-context-v1'
 REARM_SESSION = 'aioa-local-portable-rearm-session-v1'
@@ -227,11 +233,16 @@ class CoreToolRoute:
         require(type(policy_revision) is int and policy_revision in TOOL_POLICY_VERSIONS
                 and type(variant) is str and variant in ('synthetic','sandbox','portable'), 'INVALID_TOOL_ROUTE')
         require(type(sandbox_jobs) is bool, 'INVALID_SANDBOX_JOBS_MODE')
+        factory = liability.runner._factory
+        protected = type(factory) is LocalCoreRecordFactory and factory._guardian_store is not None
+        self._guardian_managed = protected and sandbox_jobs
+        self._uncertain_settlements = set()
         self._sandbox_jobs=sandbox_jobs
         if sandbox_jobs:
             from runtime.mission.sandbox_linux import LinuxSandboxBroker
             require(variant=='sandbox' and type(executor) is LinuxSandboxBroker
-                    and executor.binding_policy is not None and target_settlement is None
+                    and executor.binding_policy is not None
+                    and (self._guardian_managed or target_settlement is None)
                     and getattr(verifier,'__self__',None) is executor
                     and getattr(verifier,'__func__',None) is LinuxSandboxBroker.verify,
                     'SANDBOX_BINDING_OWNER')
@@ -263,12 +274,41 @@ class CoreToolRoute:
         self.target_settlement = target_settlement
         self._target_port_binding = target_settlement
         self._target_descriptor = getattr(target_settlement, 'binding', None)
+        if protected:
+            require(type(self) is CoreToolRoute and verifier is not None
+                    and (self._guardian_managed and self.bound_variant is SANDBOX and policy_revision == 2
+                         or native_access is None and self.bound_variant is SYNTHETIC and policy_revision == 3 and target_settlement is None),
+                    'GUARDIAN_EXACT_TEST_ROUTE_REQUIRED')
         if sandbox_jobs:self.executor.bind_route(self)
         self._require_target_binding()
+        if protected:
+            factory.bind_guardian(self.runner, journal.governor, journal.ledger, route=self)
+            try:
+                # Validate retained history before publishing the route. This
+                # opens no target, grants no attempt and creates no new epoch.
+                def check_open(tx):
+                    if self._guardian_managed and factory._guardian_store.identity.mode is DeploymentStoreMode.EXISTING_ONLY:
+                        target_settlement._registration(tx)
+                self._legacy_run(self.core.local_operator(Capability.READ), Capability.READ, check_open)
+            except BaseException:
+                factory.close()
+                raise
 
     @property
     def sandbox_jobs(self):
         return self._sandbox_jobs
+
+    def require_guardian_sandbox(self):
+        """Require the original protected producer graph for a managed job."""
+        from runtime.memory_patch.persistence._guardian_writes import GuardianBinding
+
+        factory = self.runner._factory
+        binding = factory._guardian_binding if type(factory) is LocalCoreRecordFactory else None
+        require(self._guardian_managed and self.sandbox_jobs and self.bound_variant is SANDBOX
+                and type(binding) is GuardianBinding and binding.route is self and binding.managed,
+                'CODING_GUARDIAN_MANAGED_REQUIRED')
+        self._require_target_binding()
+        binding.check(self.runner)
 
     def _require_target_binding(self):
         if self.bound_variant is SANDBOX:
@@ -278,6 +318,10 @@ class CoreToolRoute:
         if self.sandbox_jobs:self.executor.require_route_binding(self)
         port = self.target_settlement
         require(port is self._target_port_binding, 'TARGET_PORT_BINDING_CHANGED')
+        if self._guardian_managed:
+            from runtime.mission._guardian_sandbox import require_target_graph
+            require_target_graph(self)
+            return
         if port is None:
             require(self.bound_variant not in (PORTABLE, PORTABLE_REARM), 'TARGET_PORT_BINDING_REQUIRED')
             return
@@ -318,9 +362,44 @@ class CoreToolRoute:
                                 DecisionDependencyRoot.from_dict(context['target_ddr']))
         return self._target_snapshot(snapshot)
 
-    def _probe_target(self):
+    def _probe_target(self, principal=None, purpose=Capability.READ):
         self._require_target_binding()
+        if self._guardian_managed:
+            root, resources = self.probe()
+            def read_target(tx):
+                _, head = self.target_settlement.load(tx)
+                require((head['state_root'], head['resources_root']) == (root, resources), 'SANDBOX_TARGET_CHANGED')
+                return TargetSnapshot('sha256:' + root, head['target_revision'], DecisionDependencyRoot())
+            return self._target_snapshot(self._legacy_run(principal, purpose, read_target), insert=True)
         return self._target_snapshot(self.probe(), insert=True)
+
+    def sandbox_target_snapshot(self, principal):
+        require(self._guardian_managed, 'GUARDIAN_MANAGED_TARGET_REQUIRED')
+        with self.target_guard():
+            return self._probe_target(principal)
+
+    @guardian_producer
+    def prepare_sandbox_target(self, principal):
+        require(self._guardian_managed, 'GUARDIAN_MANAGED_TARGET_REQUIRED')
+        projection = self.target_settlement
+        with self.target_guard():
+            root, resources = self.probe()
+            def prepare(tx):
+                return self.target_settlement._prepare_adoption_in_transaction(tx, root, resources,
+                    canonical_sha256(('sandbox-target-receipts', projection.binding.digest())))
+            return self._run(principal, Capability.COMMIT, prepare)
+
+    @guardian_producer
+    def adopt_sandbox_target(self, principal, warrant):
+        require(self._guardian_managed, 'GUARDIAN_MANAGED_TARGET_REQUIRED')
+        projection = self.target_settlement
+        with self.target_guard():
+            root, resources = self.probe()
+            def adopt(tx):
+                _, _, prepared = projection._registration(tx)
+                require((prepared.state_root, prepared.resources_root) == (root, resources), 'SANDBOX_TARGET_CHANGED')
+                return self.target_settlement.adopt_existing_in_transaction(tx, warrant, prepared)
+            return self._run(principal, Capability.COMMIT, adopt)
 
     def _legacy_run(self,principal,purpose,callback):
         self.core.require(principal,purpose,scope=self.scope)
@@ -364,9 +443,10 @@ class CoreToolRoute:
         require(row is not None,'SESSION_REQUIRED')
         state=json.loads(canonical_json_bytes(row.payload))
         fields = {'schema', 'grant', 'revoked', 'assignment_revision'}
-        exact = state.get('schema') in (EXACT_SESSION, PORTABLE_SESSION, REARM_SESSION)
+        exact = state.get('schema') in (EXACT_SESSION, MANAGED_SANDBOX_SESSION, PORTABLE_SESSION, REARM_SESSION)
         require(set(state) == (fields | {'owner_session_id'} if exact else fields)
-                and state['schema'] in (SESSION, LOCAL_SESSION, EXACT_SESSION, PORTABLE_SESSION, REARM_SESSION)
+                and state['schema'] in (SESSION, LOCAL_SESSION, EXACT_SESSION, MANAGED_SANDBOX_SESSION,
+                                        PORTABLE_SESSION, REARM_SESSION)
                 and type(state['revoked']) is bool and type(state['assignment_revision']) is int,
                 'SESSION_INTEGRITY')
         if exact:
@@ -378,7 +458,8 @@ class CoreToolRoute:
         require(grant.session_id==session_id and grant.scope==self.scope and grant.workspace==self.workspace
                 and grant.policy_revision in TOOL_POLICY_VERSIONS
                 and state['assignment_revision']>=1,'SESSION_BINDING')
-        expected = {3: EXACT_SESSION, 4: PORTABLE_SESSION, 5: REARM_SESSION}.get(grant.policy_revision)
+        expected = (MANAGED_SANDBOX_SESSION if self._guardian_managed and grant.policy_revision == 2
+                    else {3: EXACT_SESSION, 4: PORTABLE_SESSION, 5: REARM_SESSION}.get(grant.policy_revision))
         require(state['schema'] == expected if expected is not None
                 else state['schema'] in (SESSION, LOCAL_SESSION), 'SESSION_POLICY_DOWNGRADE')
         if active:
@@ -392,9 +473,13 @@ class CoreToolRoute:
             require(not before['kill'],'KILL_SWITCH')
         return row,state,grant
 
+    @guardian_producer
     def create_session(self,principal,grant):
         require(type(grant) in (SessionGrant, LocalSessionGrant),'INVALID_SESSION')
         def change(tx):
+            if self._guardian_managed:
+                require(type(grant) is SessionGrant and grant.capabilities == (SANDBOX.operation_class,),
+                        'GUARDIAN_SANDBOX_GRANT_REQUIRED')
             if grant.policy_revision == 3:
                 require(type(grant) is SessionGrant, 'EXACT_MOCK_GRANT_REQUIRED')
             if grant.policy_revision in (4, 5):
@@ -411,8 +496,9 @@ class CoreToolRoute:
             state = {'schema': LOCAL_SESSION if type(grant) is LocalSessionGrant else SESSION,
                      'grant': grant.to_dict(), 'revoked': False,
                      'assignment_revision': principal.assignment_revision}
-            if grant.policy_revision in (3, 4, 5):
-                state.update(schema={3: EXACT_SESSION, 4: PORTABLE_SESSION, 5: REARM_SESSION}[grant.policy_revision],
+            if self._guardian_managed or grant.policy_revision in (3, 4, 5):
+                state.update(schema={2: MANAGED_SANDBOX_SESSION, 3: EXACT_SESSION,
+                                     4: PORTABLE_SESSION, 5: REARM_SESSION}[grant.policy_revision],
                              owner_session_id=principal.actor_session_id)
             tx.insert(StoredRecord(RecordKind.OPERATION, key, self.scope, 1, state))
         return self._run(principal,Capability.OWNER_APPROVAL,change)
@@ -454,6 +540,7 @@ class CoreToolRoute:
         with self.target_guard():
             return self._revoke_session(principal,session_id)
 
+    @guardian_producer
     def _revoke_session(self,principal,session_id):
         def change(tx):
             row,state,_=self._session(tx,session_id,active=False)
@@ -493,6 +580,7 @@ class CoreToolRoute:
         require(canonical_json_bytes(value)==handle.record_bytes,'SANDBOX_BINDING_INTEGRITY')
         return value
 
+    @guardian_producer
     def bind_sandbox_job(self,principal,sandbox_config,*,envelope,completion,operations):
         from runtime.memory_patch.audit import append_domain_event
         from runtime.mission.job_contracts import JobEnvelope
@@ -613,10 +701,7 @@ class CoreToolRoute:
         return self._sandbox_receipt(principal,Capability.COMMIT,operation=operation,warrant=warrant)
 
     def _sandbox_receipt(self,principal,purpose,*,operation,warrant):
-        from runtime.mission.sandbox_linux import (
-            _private_bytes,
-            read_evidence_file,
-        )
+        from runtime.mission.sandbox_linux import read_evidence_file
         self.core.require(principal,purpose,scope=self.scope)
         if not self.sandbox_jobs:
             # Preserve the legacy selector for existing single-config callers.
@@ -630,6 +715,11 @@ class CoreToolRoute:
         operation=self._snapshot_operation(operation)
         request=self._run(principal,purpose,
                           lambda tx:self._historical_request(tx,operation,warrant))
+        return self._read_sandbox_receipt(operation, warrant, request)
+
+    def _read_sandbox_receipt(self, operation, warrant, request):
+        from runtime.mission.sandbox_linux import _private_bytes
+
         handle,capture=self.executor.binding_for_operation(operation,historical=True)
         config=self.executor.revalidate_capture(capture)
         run=config.root/('run-'+request.digest)
@@ -713,7 +803,10 @@ class CoreToolRoute:
             EvidenceRef('tool-reservation','exact-reservation','sha256:'+canonical_sha256(reservation),'v1')))
 
     def _context_key(self,warrant):
-        return canonical_sha256((CONTEXT,self.scope,warrant.nonce))
+        return self._context_nonce_key(warrant.nonce)
+
+    def _context_nonce_key(self, nonce):
+        return canonical_sha256((CONTEXT,self.scope,nonce))
 
     def _context(self,tx,warrant):
         row=tx.get(RecordKind.OPERATION,self._context_key(warrant))
@@ -747,7 +840,7 @@ class CoreToolRoute:
                 else {3: EXACT_CONTEXT, 4: PORTABLE_CONTEXT, 5: REARM_CONTEXT}.get(grant.policy_revision, CONTEXT)),
                 'TOOL_CONTEXT_POLICY_DOWNGRADE')
         witness = tx.get(RecordKind.APPROVAL, self.journal.ledger._key(warrant))
-        if grant.policy_revision in (3, 4, 5):
+        if (self._guardian_managed and managed) or grant.policy_revision in (3, 4, 5):
             # Historical structure only: fresh dispatch checks current
             # session/revocation/consumption below. Readback stays possible.
             require(witness is not None and set(witness.payload) == {
@@ -784,7 +877,7 @@ class CoreToolRoute:
         prior,intent=self.journal._load(tx,warrant)
         if prior is not None:
             self._operation(intent['operation'],snapshot,variant=variant,historical=True,
-                            _legacy_history=not managed)
+                            _legacy_history=not managed or self._guardian_managed)
             if variant is SANDBOX:self._sandbox_scope(intent['operation'],binding,graph,trace,grant)
             if portable:self._portable_scope(intent['operation'], binding, grant, session_state, warrant=warrant)
             entry=stored_graph['entries'].get(classify_fault(trace).liability_id)
@@ -868,10 +961,14 @@ class CoreToolRoute:
         gov._epoch(state,claim.governor_epoch)
         require(claim.task_id==completion.task_id and claim.envelope_digest==envelope.envelope_digest
                 and now<claim.lease_until and now<envelope.deadline_at,'REQUIRED_TASK_INACTIVE')
+        if self._guardian_managed:
+            reservation = state['reservations'].get(job['reservation_id'])
+            require(envelope.offline_host and reservation is not None and reservation['state'] == 'DISPATCHED'
+                    and reservation['epoch'] == claim.governor_epoch and not state['kill'], 'SANDBOX_JOB_NOT_DISPATCHED')
         return job
 
     def authorize(self,principal,session_id,operation,completion,graph,trace,*,nonce,model_id,money_nano,risk_units):
-        require(self.policy_revision not in (3, 4, 5), 'EXACT_OWNER_APPROVAL_REQUIRED')
+        require(not self._guardian_managed and self.policy_revision not in (3, 4, 5), 'EXACT_OWNER_APPROVAL_REQUIRED')
         return self._authorize(principal, session_id, operation, completion, graph, trace,
             nonce=nonce, model_id=model_id, money_nano=money_nano, risk_units=risk_units, exact=False)
 
@@ -883,22 +980,24 @@ class CoreToolRoute:
         substitutes for this current-session OWNER_APPROVAL transaction.
         """
         self.core.require(principal, Capability.OWNER_APPROVAL, scope=self.scope)
-        require(self.policy_revision in (3, 4, 5), 'EXACT_OWNER_POLICY_REQUIRED')
+        require(self._guardian_managed or self.policy_revision in (3, 4, 5), 'EXACT_OWNER_POLICY_REQUIRED')
         operation = self._snapshot_operation(operation)
         with self.target_guard():
             return self._authorize(principal, session_id, operation, completion, graph, trace,
                 nonce=nonce, model_id=model_id, money_nano=money_nano, risk_units=risk_units, exact=True)
 
+    @guardian_producer
     def _authorize(self, principal, session_id, operation, completion, graph, trace,
                    *, nonce, model_id, money_nano, risk_units, exact):
         purpose = Capability.OWNER_APPROVAL if exact else Capability.COMMIT
         self.core.require(principal, purpose, scope=self.scope)
-        require(exact == (self.policy_revision in (3, 4, 5)), 'EXACT_OWNER_POLICY_REQUIRED')
+        require(exact == (self._guardian_managed or self.policy_revision in (3, 4, 5)), 'EXACT_OWNER_POLICY_REQUIRED')
         operation=self._snapshot_operation(operation)
         require(type(completion) is TaskCompletionBinding and type(graph) is DependencyGraph
                 and type(trace) is FaultTrace,'INVALID_TOOL_BINDING')
         opaque_id(nonce,'nonce')
-        snapshot=self._probe_target();self._operation(operation,snapshot)
+        snapshot=self._probe_target(principal, purpose) if self._guardian_managed else self._probe_target()
+        self._operation(operation,snapshot)
         require(model_id in principal.model_binding_ids,'MODEL_BINDING_DENIED')
         def change(tx):
             _,session_state,grant=self._session(tx,session_id)
@@ -907,6 +1006,8 @@ class CoreToolRoute:
                 value=self._sandbox_record(tx,operation)
                 require(sandbox_job.get('sandbox_binding_digest')==canonical_sha256(value),
                         'SANDBOX_JOB_BINDING_REQUIRED')
+                if self._guardian_managed:
+                    require(sandbox_job['envelope']['model_id'] == model_id, 'SANDBOX_JOB_MODEL_BINDING')
             else:sandbox_job=None
             if self.bound_variant is SANDBOX:self._sandbox_scope(operation,completion,graph,trace,grant)
             portable = self.bound_variant in (PORTABLE, PORTABLE_REARM)
@@ -1003,7 +1104,7 @@ class CoreToolRoute:
                 and operation['operation_class'] in grant.capabilities
                 and self._ddr(snapshot,completion,grant,ReservationRequest(**context['reservation']),sandbox_job)==warrant.decision_dependency_root,'STALE_TOOL_BINDING')
         self._operation(operation,snapshot)
-        if grant.policy_revision in (3, 4, 5):
+        if self._guardian_managed or grant.policy_revision in (3, 4, 5):
             # This method runs after START only in the live ACK branch.
             # A retained intent never grants another callback attempt.
             intent_row, _ = self.journal._load(tx, warrant)
@@ -1022,7 +1123,7 @@ class CoreToolRoute:
         snapshot=self._context_target_snapshot(warrant,context)
         _,_,grant=self._session(tx,context['session_id'],active=False)
         variant=tool_variant(grant.policy_revision,warrant.operation_class)
-        self._operation(operation,snapshot,variant=variant,historical=True)
+        self._operation(operation,snapshot,variant=variant,historical=True,_legacy_history=self._guardian_managed)
         require(session_id==context['session_id'] and binding==completion
                 and type(reservation) is ReservationRequest
                 and asdict(reservation)==context['reservation']
@@ -1047,6 +1148,7 @@ class CoreToolRoute:
             return self._dispatch(principal,session_id=session_id,warrant=warrant,
                 operation=operation,reservation=reservation,completion=completion,cancel=cancel)
 
+    @guardian_producer
     def _dispatch(self,principal,*,session_id,warrant,operation,reservation,completion,cancel=None):
         self.core.require(principal,Capability.COMMIT,scope=self.scope)
         portable = self.bound_variant in (PORTABLE, PORTABLE_REARM)
@@ -1054,12 +1156,18 @@ class CoreToolRoute:
         retained=self._run(principal,Capability.COMMIT,lambda tx:
             self._retained(tx,session_id,warrant,operation,reservation,completion))
         if retained is not None:return retained
-        snapshot=self._probe_target()
+        admitted = self.executor.binding_for_operation(operation) if self._guardian_managed else None
+        def check_capture():
+            if admitted is not None:
+                current = self.executor.binding_for_operation(operation)
+                require(current[0] is admitted[0] and current[1] is admitted[1], 'SANDBOX_CAPTURE_CHANGED')
+        snapshot=self._probe_target(principal, Capability.COMMIT) if self._guardian_managed else self._probe_target()
         def start(tx):
             # Competing START may have committed after the read above. Retained
             # observation never invokes target IO or activates expired authority.
             if self._retained(tx,session_id,warrant,operation,reservation,completion) is not None:
                 return {marker_key:False}
+            check_capture()
             grant,context,graph,trace=self._check(tx,session_id,warrant,operation,completion,snapshot)
             require(type(reservation) is ReservationRequest
                     and asdict(reservation)==context['reservation'],'RESERVATION_BINDING')
@@ -1094,8 +1202,14 @@ class CoreToolRoute:
             if prior is None:
                 require(money+reservation.money_nano<=grant.money_nano
                         and risk+reservation.risk_units<=grant.risk_units,'SESSION_BUDGET_EXCEEDED')
-            result=(self.journal._start_in_transaction(tx,warrant,operation,reservation,local_zero=True)
-                    if portable else self.journal.start_in_transaction(tx,warrant,operation,reservation))
+            if self._guardian_managed:
+                from runtime.mission._guardian_sandbox import start_facts
+                facts = start_facts(tx, self, warrant, context, operation, state)
+                result = self.journal._start_in_transaction(tx, warrant, operation, reservation,
+                                                           local_zero=False, managed_effect=facts)
+            else:
+                result=(self.journal._start_in_transaction(tx,warrant,operation,reservation,local_zero=True)
+                        if portable else self.journal.start_in_transaction(tx,warrant,operation,reservation))
             if result[marker_key]:
                 if self.target_settlement is not None:
                     self.target_settlement.start_in_transaction(tx, warrant, operation, snapshot)
@@ -1104,6 +1218,8 @@ class CoreToolRoute:
                 if portable:
                     from runtime.mission.portable_target import _PortableStartAck
                     result['_portable_ack'] = _PortableStartAck.issue_in_transaction(self, tx, warrant)
+                if self._guardian_managed and tx._guardian_managed_attempt() != 1:
+                    result[marker_key] = False
             return result
         result=self._run(principal,Capability.COMMIT,start)
         def readback(tx):
@@ -1114,53 +1230,92 @@ class CoreToolRoute:
             return {'mode': self._mode(tx,warrant), **self.journal._public(state)}
         if result[marker_key]:
             # Only this ACK grants the one attempt. Never recover an attempt from durable START.
-            fresh=self._probe_target()
+            fresh=self._probe_target(principal, Capability.COMMIT) if self._guardian_managed else self._probe_target()
             def prepare(tx):
+                check_capture()
                 grant,context,_,_=self._check(tx,session_id,warrant,operation,completion,fresh)
                 if self.bound_variant is SANDBOX:
                     return self._sandbox_request(tx,grant,context,warrant)
                 if self.target_settlement is not None and not portable:
                     self.target_settlement.before_release_in_transaction(tx, warrant, operation, fresh)
                 return ToolDispatchLimits(grant.deadline_seconds,grant.output_bytes,grant.egress)
-            prepared=self._run(principal,Capability.COMMIT,prepare)
-            try:
-                with failure_boundary('TOOL_EXECUTOR_UNKNOWN', preserve=(CommitOutcomeUnknown,) if portable else ()):
-                    if self.bound_variant is SANDBOX:
-                        from runtime.mission.sandbox_linux import LinuxSandboxBroker
-                        if type(self.executor) is LinuxSandboxBroker:
-                            def release_check():
-                                snapshot=self._probe_target()
-                                def check(tx):
-                                    grant,context,_,_=self._check(tx,session_id,warrant,operation,completion,snapshot)
-                                    current=self._sandbox_request(tx,grant,context,warrant)
-                                    require(current==prepared,'SANDBOX_REQUEST_BINDING')
-                                return self._run(principal,Capability.COMMIT,check)
-                            if cancel is None:self.executor.dispatch(prepared,release_check)
-                            else:self.executor.dispatch(prepared,release_check,cancel=cancel)
-                        else:self.executor(prepared)
-                    else:
-                        if portable:
-                            from runtime.mission.portable_target import (
-                                CorePortableWriteRelease,
-                            )
-                            release = CorePortableWriteRelease.from_live_ack(self, principal, session_id,
-                                warrant, operation, completion, prepared, result['_portable_ack'], cancel=cancel)
-                            try:
-                                acknowledgment = self.executor.dispatch(
-                                    self._snapshot_operation(operation), warrant, prepared, release)
-                            finally:
-                                release.close()
+            factory = self.runner._factory
+            protected = type(factory) is LocalCoreRecordFactory and factory._guardian_store is not None
+            # The protected exact TEST route is synchronous. Keep its final
+            # check and inert attempt ordered with the same SQLite STOP writer.
+            with factory.lock if protected and not self._guardian_managed else nullcontext():
+                prepared=self._run(principal,Capability.COMMIT,prepare)
+                try:
+                    with failure_boundary('TOOL_EXECUTOR_UNKNOWN',
+                            preserve=(CommitOutcomeUnknown,) if portable or self._guardian_managed else ()):
+                        if self.bound_variant is SANDBOX:
+                            from runtime.mission.sandbox_linux import LinuxSandboxBroker
+                            if type(self.executor) is LinuxSandboxBroker:
+                                release_checks = 0
+                                def release_check():
+                                    nonlocal release_checks
+                                    snapshot = (self._probe_target(principal, Capability.COMMIT)
+                                                if self._guardian_managed else self._probe_target())
+                                    def check(tx):
+                                        check_capture()
+                                        grant,context,_,_=self._check(tx,session_id,warrant,operation,completion,snapshot)
+                                        current=self._sandbox_request(tx,grant,context,warrant)
+                                        require(current==prepared,'SANDBOX_REQUEST_BINDING')
+                                        if self._guardian_managed:
+                                            return self.clock(), min(grant.expires_at, context['job_claim']['lease_until'],
+                                                int(warrant.expires_at.timestamp()))
+                                    if self._guardian_managed:
+                                        require(release_checks < 2, 'SANDBOX_RELEASE_ALREADY_CHECKED')
+                                        release_checks += 1
+                                        if release_checks == 2:
+                                            def release(tx):
+                                                require(tx._guardian_managed_attempt() == 1, 'SANDBOX_RELEASE_RETRY_HELD')
+                                                window = check(tx)
+                                                self.target_settlement.before_release_in_transaction(tx, warrant, operation, snapshot)
+                                                return window
+                                            checked_at, expires = self._run(principal, Capability.COMMIT, release)
+                                            now = self.clock()
+                                            require(checked_at <= now < expires
+                                                    and now - checked_at <= self.journal.governor.policy.max_clock_step_seconds,
+                                                    'SANDBOX_RELEASE_WINDOW_EXPIRED')
+                                            return None
+                                    return self._run(principal,Capability.COMMIT,check)
+                                receipt = (self.executor.dispatch(prepared, release_check) if cancel is None
+                                           else self.executor.dispatch(prepared, release_check, cancel=cancel))
+                                if self._guardian_managed:
+                                    from runtime.mission._guardian_sandbox import clean_receipt
+                                    if release_checks == 2 and clean_receipt(receipt):
+                                        raw, retained_receipt, _ = self._read_sandbox_receipt(operation, warrant, prepared)
+                                        require(retained_receipt == receipt, 'SANDBOX_ACK_READBACK_CHANGED')
+                                        acknowledgment = TargetExecutionAck(warrant.operation_hash, warrant.digest(),
+                                            self._target_descriptor.digest(), warrant.target_fingerprint.removeprefix('sha256:'),
+                                            'sandbox-' + prepared.digest[:32], hashlib.sha256(raw).hexdigest())
+                                        def record_sandbox_ack(tx):
+                                            self.target_settlement.record_ack_in_transaction(tx, warrant, acknowledgment)
+                                        self._run(principal, Capability.COMMIT, record_sandbox_ack)
+                            else:self.executor(prepared)
                         else:
-                            acknowledgment = self.executor(self._snapshot_operation(operation),warrant,prepared)
-                        if self.target_settlement is not None and acknowledgment is not None:
-                            self._target_descriptor.require_ack(warrant, acknowledgment)
-                            def record_ack(tx):
-                                self.target_settlement.record_ack_in_transaction(tx, warrant, acknowledgment)
-                            self._run(principal, Capability.COMMIT, record_ack)
-            except (ValueError, RepairBoundaryError):
-                # An adapter exception proves no terminal result. Preserve
-                # native UNKNOWN without logging callback data or retrying.
-                return self._run(principal, Capability.COMMIT, readback)
+                            if portable:
+                                from runtime.mission.portable_target import (
+                                    CorePortableWriteRelease,
+                                )
+                                release = CorePortableWriteRelease.from_live_ack(self, principal, session_id,
+                                    warrant, operation, completion, prepared, result['_portable_ack'], cancel=cancel)
+                                try:
+                                    acknowledgment = self.executor.dispatch(
+                                        self._snapshot_operation(operation), warrant, prepared, release)
+                                finally:
+                                    release.close()
+                            else:
+                                acknowledgment = self.executor(self._snapshot_operation(operation),warrant,prepared)
+                            if self.target_settlement is not None and acknowledgment is not None:
+                                self._target_descriptor.require_ack(warrant, acknowledgment)
+                                def record_ack(tx):
+                                    self.target_settlement.record_ack_in_transaction(tx, warrant, acknowledgment)
+                                self._run(principal, Capability.COMMIT, record_ack)
+                except (ValueError, RepairBoundaryError):
+                    # Preserve UNKNOWN on an adapter error without a retry.
+                    return self._run(principal, Capability.COMMIT, readback)
         return self._run(principal, Capability.COMMIT, readback)
 
     def inspect(self,principal,warrant):
@@ -1173,12 +1328,13 @@ class CoreToolRoute:
             return {'mode':self._mode(tx,warrant),**self.journal._public(state)}
         return self._run(principal,Capability.READ,read)
 
-    def reconcile(self,principal,warrant,epoch):
+    def reconcile(self,principal,warrant,epoch,*,collected_receipt_digest=None):
         self.core.require(principal,Capability.COMMIT,scope=self.scope)
         with self.target_guard():
-            return self._reconcile(principal,warrant,epoch)
+            return self._reconcile(principal,warrant,epoch,collected_receipt_digest=collected_receipt_digest)
 
-    def _reconcile(self,principal,warrant,epoch):
+    @guardian_producer
+    def _reconcile(self,principal,warrant,epoch,*,collected_receipt_digest=None):
         def read(tx):
             context,_,_,trace=self._context(tx,warrant)
             self._context_target_snapshot(warrant,context)
@@ -1203,6 +1359,41 @@ class CoreToolRoute:
             mode=self._run(principal,Capability.COMMIT,lambda tx:self._mode(tx,warrant))
         if intent['resolution'] is not None:return {'mode':mode,**self.journal._public(intent)}
         require(self.verifier is not None,'INDEPENDENT_READBACK_REQUIRED')
+        if self._guardian_managed:
+            from runtime.mission._guardian_sandbox import verify_target_receipt
+
+            require(warrant.digest() not in self._uncertain_settlements, 'SANDBOX_SETTLEMENT_ACK_UNKNOWN')
+            operation = intent['operation']
+            snapshot = self._probe_target(principal, Capability.COMMIT)
+            def read_managed(tx):
+                context, completion, _, _ = self._context(tx, warrant)
+                self._check(tx, context['session_id'], warrant, operation, completion, snapshot)
+                self.journal.governor._epoch(self.journal.governor._load(tx), epoch)
+                row, state = self.target_settlement._flight(tx, warrant)
+                require(state['in_flight']['phase'] == 'RELEASED' and state['in_flight']['ack'] is not None,
+                        'SANDBOX_MANAGED_ACK_REQUIRED')
+                return self._historical_request(tx, operation, warrant), row, state
+            request, target_row, target_state = self._run(principal, Capability.COMMIT, read_managed)
+            observed = verify_target_receipt(self, warrant, operation, request, target_row, target_state)
+            if collected_receipt_digest is not None:
+                require(observed.resolution.receipt.digest == collected_receipt_digest, 'VALIDATION_CORE_RECEIPT')
+            def settle_managed(tx):
+                context, completion, _, _ = self._context(tx, warrant)
+                self._check(tx, context['session_id'], warrant, operation, completion, snapshot)
+                job = self._native_job(tx, completion, dispatch=True)
+                current, _ = self.target_settlement._flight(tx, warrant)
+                require(current.payload_digest == target_row.payload_digest, 'SANDBOX_TARGET_CHANGED')
+                self.target_settlement.apply_resolution_in_transaction(tx, warrant, epoch, observed)
+                self.liability.apply_resolution_in_transaction(tx, warrant.task_id,
+                    classify_fault(trace).liability_id, datetime.fromtimestamp(self.clock(), UTC), observed.resolution, entry)
+                return self.journal.apply_resolution_in_transaction(tx, warrant, epoch, observed.resolution,
+                    managed=(self, job, observed.target))
+            try:
+                result = self._run(principal, Capability.COMMIT, settle_managed)
+            except CommitOutcomeUnknown:
+                self._uncertain_settlements.add(warrant.digest())
+                raise
+            return {'mode': mode, **result}
         try:
             with failure_boundary('TOOL_READBACK_UNAVAILABLE'):
                 if self.sandbox_jobs:

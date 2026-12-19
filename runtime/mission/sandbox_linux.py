@@ -747,13 +747,20 @@ def git_storage_identity(root):
     Identity contains only stable storage directories, not mutable object bytes.
     This preflight is paired with kernel confinement at use; it is not a lock.
     """
+    def owner_policy(name, info):
+        # The private root excludes group traversal, even if Git retained
+        # group permissions on its descendants from the operator's umask.
+        forbidden = 0o7022 if name else 0o7077
+        return info.st_uid == os.getuid() and not info.st_mode & forbidden
+
+    return _scan_git_storage(root, owner_policy)
+
+
+def _scan_git_storage(root, owner_policy):
+    """Scan a pinned repository using the ownership rules for its selected role."""
     origin = os.fstat(root)
-    require(
-        stat.S_ISDIR(origin.st_mode)
-        and origin.st_uid == os.getuid()
-        and not origin.st_mode & 0o7077,
-        "GIT_REPOSITORY_OWNER_DENIED",
-    )
+    require(stat.S_ISDIR(origin.st_mode) and owner_policy("", origin),
+            "GIT_REPOSITORY_OWNER_DENIED")
     origin_mount = mountid(root)
     identities = {}
     count = 0
@@ -787,13 +794,10 @@ def git_storage_identity(root):
                 )
                 try:
                     info = os.fstat(fd)
-                    # Git may retain group bits from the operator's umask.
-                    # The mandatory private 0700 root excludes group traversal.
                     require(
-                        info.st_uid == os.getuid()
+                        owner_policy(name, info)
                         and info.st_dev == origin.st_dev
-                        and mountid(fd) == origin_mount
-                        and not info.st_mode & 0o7022,
+                        and mountid(fd) == origin_mount,
                         "GIT_STORAGE_OWNER_OR_MOUNT",
                     )
                     if stat.S_ISDIR(info.st_mode):
@@ -822,6 +826,8 @@ def git_storage_identity(root):
                             info.st_dev,
                             info.st_ino,
                             info.st_mode,
+                            info.st_uid,
+                            info.st_gid,
                             info.st_nlink,
                             info.st_size,
                             info.st_mtime_ns,
@@ -831,6 +837,8 @@ def git_storage_identity(root):
                             named.st_dev,
                             named.st_ino,
                             named.st_mode,
+                            named.st_uid,
+                            named.st_gid,
                             named.st_nlink,
                             named.st_size,
                             named.st_mtime_ns,
@@ -1022,6 +1030,7 @@ class LinuxSandboxBroker:
         self._closed = False
         self._active_cancel = None
         self._quarantined = False
+        self._guardian_target_lock = None
         if binding_policy is not None:
             require(config.profile_digest == binding_policy.profile_digest
                     and config.registry.workspace == binding_policy.workspace,
@@ -1062,6 +1071,16 @@ class LinuxSandboxBroker:
                     is route.journal.governor.runner
                 and route.workspace==self.binding_policy.workspace,
                 'SANDBOX_BINDING_OWNER')
+
+    def guardian_target_guard(self):
+        require(self._guardian_target_lock is not None, 'SANDBOX_TARGET_GUARD_REQUIRED')
+        return self._guardian_target_lock
+
+    def guardian_target_roots(self):
+        """The recipe uses a pinned, read-only source. Its artifacts live in the run."""
+        self._source_check()
+        source = self.binding_policy.source_snapshot
+        return source.export_tree_sha256, source.digest
 
     def _source_check(self):
         policy=self.binding_policy
@@ -2121,13 +2140,17 @@ class LinuxSandboxBroker:
         )
         config=self.config
         binding=None
+        route = self._binding_owner
+        if self._guardian_target_lock is not None or route is not None and route.core.has_deployment_store:
+            require(route is not None, 'SANDBOX_BINDING_OWNER')
+            route.runner._factory._guardian_binding.require_managed_dispatch(route, request, release_check)
         if self.binding_policy is not None:
             binding,capture=self.binding_for_operation(SandboxOperation(request.operation_bytes).to_dict())
             config=self.revalidate_capture(capture)
             original_release=release_check
             def bound_release():
-                require(self.binding_for_operation(SandboxOperation(request.operation_bytes).to_dict())
-                        ==(binding,capture),'SANDBOX_OPERATION_BINDING')
+                current, selected = self.binding_for_operation(SandboxOperation(request.operation_bytes).to_dict())
+                require(current is binding and selected is capture, 'SANDBOX_OPERATION_BINDING')
                 self.revalidate_capture(capture)
                 require(cancel is None or not cancel.cancelled,'SANDBOX_CANCELLED')
                 result=original_release()
@@ -2519,8 +2542,16 @@ class LinuxSandboxBroker:
                             and profile['descriptor_limit'] == descriptor_limit, 'KERNEL_DESCRIPTOR_PROFILE_MISMATCH')
                 receipt['observations']['descriptor_limits_before_project_ack'] = _observe_descriptor_limits(
                     procdir, peerpidfd, expected=descriptor_limit)
-                release_check()
-                peer.sendall(b"Y")
+                # Linearize the protected final target transition and the one
+                # project-code ACK with the SQLite STOP writer.
+                route = self._binding_owner
+                if route is not None and route._guardian_managed:
+                    with route.runner._factory.lock:
+                        release_check()
+                        peer.sendall(b"Y")
+                else:
+                    release_check()
+                    peer.sendall(b"Y")
                 receipt["project_code_started"] = True
                 peer.close()
                 peer = None

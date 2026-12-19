@@ -1,0 +1,514 @@
+"""One conversational OpenRouter generation for the private MOD LIVE profile."""
+import hashlib
+import http.client
+import json
+import re
+import ssl
+import threading
+import time
+from decimal import Decimal, localcontext
+
+from runtime.memory_patch.contracts.serialization import canonical_sha256
+from runtime.mission.modular_capabilities import DISCOVER
+from runtime.mission.modular_hsce import BIND, READ_TOOLS
+from runtime.mission.spark_tool_contract import transport_name
+from runtime.mission.warrant import WarrantError
+from runtime.secret_redaction import contains_sensitive_material
+
+from .config import read_openrouter_api_key
+from .exact import (ExactCallError, ProviderResult, _SettlementHTTPResponse, _read_paid_frame,
+                    exact_request_body, sanitize_diagnostics)
+from .model_capabilities import ModelCapabilities
+from .openrouter_catalog import HOST, coding_routes, discover
+from .paid_openrouter import _format_usd, _object
+from .tool_calling import ToolCall
+
+_MAX_PUBLIC_READ_BATCH = 8
+_PUBLIC_READ_WIRE_NAMES = frozenset(transport_name(name) or name for name in READ_TOOLS) | {BIND, DISCOVER}
+
+
+def _tool_call(row):
+    return ToolCall.from_provider('openrouter', row)
+
+
+def _select_public_read_call(calls, budget):
+    if len(calls) > _MAX_PUBLIC_READ_BATCH:
+        raise ExactCallError('MOD_AGENT_TOOL_BATCH_LIMIT')
+    proposals = [_tool_call(row) for row in calls]
+    ids = {call.call_id for call in proposals}
+    if len(ids) != len(proposals) or ids & budget.proposed_call_ids:
+        raise ExactCallError('INVALID_TOOL_CALL')
+    budget.proposed_call_ids.update(ids)
+    if len(proposals) > 1:
+        budget.selected_call_sha256 = canonical_sha256(proposals[0].to_wire())
+        budget.model[-1]['tool_call_projection'] = {
+            'batch_sha256': budget.proposal_sha256,
+            'selected_call_sha256': budget.selected_call_sha256,
+            'discarded_count': len(proposals) - 1,
+            'discarded': [
+                {'proposal_sha256': canonical_sha256(call.to_wire()), 'dispatch_state': 'NOT_SENT'}
+                for call in proposals[1:]
+            ],
+            'reason': 'MOD_AGENT_PUBLIC_READ_SERIAL_PROJECTION',
+        }
+        budget.persist()
+    return proposals[0]
+
+
+def _routing_ceiling(prices):
+    """Convert token prices to USD per million and keep the per-request ceiling in USD."""
+    with localcontext(prec=50):
+        ceiling = {name: _format_usd(Decimal(prices[name]).scaleb(6))
+                   for name in ('prompt', 'completion')}
+    ceiling['request'] = prices.get('request', '0')
+    return ceiling
+
+
+class ModularOpenRouter:
+    def __init__(self):
+        self._catalog = {}
+        self._refresh = threading.Lock()
+        self._reason = 'REFRESH_REQUIRED'
+        self.catalog_evidence = None
+        self._catalog_view = None
+        self._coding_routes = {}
+
+    def catalog(self, *, refresh=False):
+        if refresh and self._refresh.acquire(blocking=False):
+            try:
+                view = discover(read_openrouter_api_key, scoped=True)
+                self._catalog_view = view
+                if view['reason'] is not None:
+                    self._coding_routes = {}
+                self._catalog = {
+                    row['id']: row for row in view['models']
+                    if row['kind'] == 'EXACT' and 'text' in row['input_modalities']
+                    and 'text' in row['output_modalities']
+                    and {'max_tokens', 'max_completion_tokens'}.intersection(row['supported_parameters'])
+                }
+                self._reason = view['reason'] or (None if self._catalog else 'MOD_NO_CHAT_MODELS')
+                self.catalog_evidence = {key: view[key] for key in
+                                         ('source', 'retrieved_at', 'credential_status',
+                                          'authentication_status', 'reason')}
+            finally:
+                self._refresh.release()
+        return list(self._catalog.values()), self._reason
+
+    def observe_coding_routes(self, model_id):
+        # Serialize refresh with catalogue replacement. No inference is performed here.
+        with self._refresh:
+            if self._catalog_view is None:
+                raise ExactCallError('CODING_ROUTE_CATALOG_REQUIRED')
+            try:
+                routes = coding_routes(self._catalog_view, model_id, resolve=read_openrouter_api_key)
+            except ExactCallError:
+                self._coding_routes = {}
+                raise
+            now = time.monotonic()
+            self._coding_routes = {route['route_sha256']: (now + 900, route) for route in routes}
+            return routes
+
+    def coding_route(self, model_id, digest):
+        row = self._coding_routes.get(digest)
+        if row is None or row[0] <= time.monotonic() or row[1]['id'] != model_id or model_id not in self._catalog:
+            raise ExactCallError('CODING_ROUTE_NOT_OBSERVED')
+        from runtime.memory_patch.contracts.serialization import canonical_sha256
+
+        route = row[1]
+        if canonical_sha256(route, exclude_fields=('route_sha256',)) != digest:
+            raise ExactCallError('CODING_ROUTE_NOT_OBSERVED')
+        return route
+
+    def generate(self, request, cancel):
+        from runtime.mission.agent_identity import InvocationRole
+        from runtime.mission.model_entrypoint import ModelEntrypoint
+
+        model = self._catalog.get(request.requested_model)
+        if (model is None or request.provider_connection_id != 'openrouter'
+                or request.transport_scope != 'LIVE' or request.direct_chat
+                or request.free_openrouter_route or request.response_schema_json and (
+                    request.invocation is None or request.invocation.role is not InvocationRole.INTENT_PLANNER
+                    or 'response_format' not in model['supported_parameters'])):
+            raise ExactCallError('MOD_MODEL_UNAVAILABLE')
+
+        deadline = time.monotonic() + request.timeout_seconds
+        key = read_openrouter_api_key()
+        if any(key in message.content for message in request.messages):
+            raise ExactCallError('MOD_PROTECTED_VALUE')
+        payload = self._body(request, model)
+        self._bound_output(payload, request, model)
+        body = json.dumps(payload, allow_nan=False).encode('utf-8')
+        receipt = ModelEntrypoint.wire(request, body)
+        planner = request.invocation.role is InvocationRole.INTENT_PLANNER
+        options = {}
+        post_intent = False
+
+        def mark_post():
+            nonlocal post_intent
+            ModelEntrypoint.record(request, receipt, state='POST_INTENT')
+            post_intent = True
+
+        if planner:
+            ModelEntrypoint.record(request, receipt, state='WIRE_VALIDATED')
+            options['before_send'] = mark_post
+        try:
+            raw = _complete(body, key, request.max_response_bytes, cancel, deadline, **options)
+            result = _decode_chat(raw, request, key)
+        except ExactCallError as error:
+            if planner:
+                # 5xx, timeouts and in-band errors can have unknown outcomes.
+                status = error.safe_metadata.get('http_status')
+                rejected = (status in (400, 401, 403, 404, 405, 413, 415, 422, 429)
+                            and error.code == f'PROVIDER_HTTP_{status}')
+                ModelEntrypoint.record(request, receipt, error=error,
+                                       state='REJECTED' if rejected else
+                                       'STOPPED' if cancel.cancelled and not post_intent else 'UNKNOWN')
+            raise
+        ModelEntrypoint.observe(request, receipt, usage=result.usage, cost=result.cost_usd)
+        return result
+
+    @staticmethod
+    def _body(request, model):
+        payload = json.loads(exact_request_body(request))
+        payload.pop('temperature')
+        if 'max_completion_tokens' in model['supported_parameters']:
+            payload['max_completion_tokens'] = payload.pop('max_tokens')
+        payload['provider'] = {'allow_fallbacks': False, 'require_parameters': True}
+        if model.get('upstream') is not None:
+            payload['provider'].update(only=[model['upstream']], order=[model['upstream']])
+        if model['price_class'] == 'FREE':
+            payload['provider']['max_price'] = {'prompt': '0', 'completion': '0', 'request': '0'}
+        payload['plugins'] = [{'id': name, 'enabled': False}
+                              for name in ('web', 'file-parser', 'response-healing')]
+        return payload
+
+    @staticmethod
+    def _bound_output(payload, request, model, tools=(), turns=()):
+        # Count additional tool schemas and observations in conservative input units.
+        extra = sum(len(json.dumps(item, ensure_ascii=False).encode()) + 64
+                    for item in [*tools, *turns])
+        available = request.max_output_tokens
+        if model.get('context_length'):
+            available = min(available, model['context_length'] - request.input_bound() - extra)
+        if model.get('max_completion_tokens'):
+            available = min(available, model['max_completion_tokens'])
+        if available < 1:
+            raise ExactCallError('MOD_MODEL_CONTEXT_LIMIT')
+        parameter = 'max_completion_tokens' if 'max_completion_tokens' in payload else 'max_tokens'
+        payload[parameter] = available
+
+    def generate_cpl(self, request, cancel, deadline, *, model_id, prices, before_send, route_sha256=None):
+        """Guard the exact priced CPL wire request at its POST boundary."""
+        from runtime.mission.model_entrypoint import ModelEntrypoint
+
+        request.validate()
+        model = (self.coding_route(model_id, route_sha256) if route_sha256 is not None
+                 else self._catalog.get(model_id))
+        if (model is None or request.requested_model != model_id or request.provider_connection_id != 'openrouter'
+                or request.transport_scope != 'LIVE' or request.direct_chat or request.free_openrouter_route
+                or request.response_schema_json and 'response_format' not in model['supported_parameters']):
+            raise ExactCallError('CPL_CODING_PROVIDER_DENIED')
+        deadline = min(deadline, time.monotonic() + request.timeout_seconds)
+        cancel.check(deadline)
+        payload = self._body(request, model)
+        self._bound_output(payload, request, model)
+        payload['provider']['max_price'] = _routing_ceiling(prices)
+        body = json.dumps(payload, allow_nan=False, ensure_ascii=False).encode()
+        key = read_openrouter_api_key()
+        if len(body) > 32768 or key.encode() in body or contains_sensitive_material(body.decode()):
+            raise ExactCallError('MOD_PROTECTED_VALUE')
+        receipt = ModelEntrypoint.wire(request, body)
+        raw = _complete(body, key, request.max_response_bytes, cancel, deadline,
+                        before_send=lambda: before_send(body))
+        value = _decode_chat(raw, request, key)
+        if value.finish_reason != 'stop' or value.cost_usd is None:
+            raise ExactCallError('CPL_CODING_PROVIDER_RECEIPT_REQUIRED')
+        ModelEntrypoint.observe(request, receipt, usage=value.usage, cost=value.cost_usd)
+        return value
+
+    @staticmethod
+    def supports_agent(model):
+        return ModelCapabilities.from_catalog('openrouter', model).supports_choice('auto')
+
+    def generate_agent(self, request, turns, tools, cancel, deadline, *, final, observe, required=False, guard=None,
+                       serial_tools=False, route_sha256=None, budget=None, forced_tool=None, native_public_read=False):
+        from runtime.mission.agent_identity import InvocationRole
+        from runtime.mission.model_entrypoint import InvocationPhase, ModelEntrypoint
+
+        model = (self.coding_route(request.requested_model, route_sha256) if route_sha256 is not None
+                 else self._catalog.get(request.requested_model))
+        if (model is None or tools and not self.supports_agent(model) or request.provider_connection_id != 'openrouter'
+                or request.transport_scope != 'LIVE' or request.direct_chat
+                or request.free_openrouter_route or request.response_schema_json):
+            raise ExactCallError('MOD_AGENT_MODEL_UNAVAILABLE')
+        deadline = min(deadline, time.monotonic() + request.timeout_seconds)
+        cancel.check(deadline)
+        if budget is not None:
+            budget.proposal_sha256 = None
+            budget.selected_call_sha256 = None
+        phase = InvocationPhase.FINAL if final else InvocationPhase.AFTER_TOOL if turns else InvocationPhase.INITIAL
+        choice = ('none' if final else 'required' if required else 'auto') if tools else None
+        if forced_tool is not None:
+            if budget is None or final:
+                raise ExactCallError('MODEL_TOOL_GRANT_MISMATCH')
+            choice = {'type': 'function', 'function': {'name': forced_tool}}
+        if tools and not ModelCapabilities.from_catalog('openrouter', model).supports_choice(
+                'function' if isinstance(choice, dict) else choice):
+            raise ExactCallError('MODEL_TOOL_CHOICE_UNSUPPORTED')
+        request = ModelEntrypoint.round(request, tools, choice, phase)
+        if native_public_read and (budget is None or serial_tools or route_sha256 is not None
+                                   or request.invocation.role is not InvocationRole.PRIMARY_AGENT
+                                   or set(request.invocation.grant.names) - _PUBLIC_READ_WIRE_NAMES):
+            raise ExactCallError('MODEL_TOOL_GRANT_MISMATCH')
+        key = read_openrouter_api_key()
+        payload = self._body(request, model)
+        if serial_tools:
+            payload['provider']['max_price'] = _routing_ceiling(model['pricing_usd'])
+        prices = None
+        if budget is not None:
+            prices = _agent_prices(model)
+            payload['provider']['max_price'] = _routing_ceiling(prices)
+        observations = [turn.to_wire() for turn in turns]
+        payload['messages'].extend(observations)
+        if tools:
+            payload.update(tools=tools, tool_choice=choice)
+            # With require_parameters, sending an unadvertised parameter can
+            # eliminate every route. The response check still enforces one call.
+            if 'parallel_tool_calls' in model['supported_parameters']:
+                payload['parallel_tool_calls'] = False
+        self._bound_output(payload, request, model, tools, observations)
+        body = json.dumps(payload, allow_nan=False, ensure_ascii=False).encode('utf-8')
+        if len(body) > 32768:
+            raise ExactCallError('INPUT_LIMIT_EXCEEDED')
+        if key.encode() in body or contains_sensitive_material(body.decode()):
+            raise ExactCallError('MOD_PROTECTED_VALUE')
+        receipt = ModelEntrypoint.wire(request, body, observations=observations)
+        if budget is not None:
+            receipt['parallel_tool_calls'] = payload.get('parallel_tool_calls')
+        options = {} if guard is None else {'before_send': guard}
+        if budget is not None:
+            output_bound = payload.get('max_completion_tokens', payload.get('max_tokens'))
+            with localcontext(prec=70):
+                ceiling = (Decimal(prices['prompt']) * request.max_input_tokens
+                           + Decimal(prices['completion']) * output_bound + Decimal(prices['request']))
+
+            def before_send():
+                if guard is not None:
+                    guard()
+                budget.reserve_model(ceiling, receipt)
+
+            options['before_send'] = before_send
+        try:
+            raw = _complete(body, key, request.max_response_bytes, cancel, deadline, **options)
+            reply, finish, payload = _completion(raw, request)
+            cost, metadata = _telemetry(payload, key)
+            if budget is not None:
+                route = payload.get('provider')
+                if (budget.model and type(route) is str and 0 < len(route) <= 80
+                        and all(c.isalnum() or c in ' ._-' for c in route)
+                        and key not in route and not contains_sensitive_material(route)):
+                    budget.model[-1]['observed_route'] = route
+                budget.settle_model(receipt, 'OBSERVED', cost=cost, usage=metadata.get('usage'))
+                if finish == 'tool_calls' or reply.get('tool_calls') or reply.get('function_call'):
+                    encoded = json.dumps([reply.get('tool_calls'), reply.get('function_call')],
+                                         default=str, sort_keys=True, ensure_ascii=True).encode()
+                    budget.proposal_sha256 = hashlib.sha256(encoded).hexdigest()
+            ModelEntrypoint.observe(request, receipt, usage=metadata.get('usage'), cost=cost)
+            observe(metadata.get('request_id'), cost, metadata.get('usage'))
+            if finish != 'tool_calls':
+                if forced_tool is not None:
+                    raise ExactCallError('MOD_AGENT_FORCED_TOOL_NOT_RETURNED')
+                return _text(reply, finish, request, key), finish, None
+            calls = reply.get('tool_calls')
+            if serial_tools:
+                if final:
+                    raise ExactCallError('CODING_TOOL_CALL_AFTER_LIMIT')
+                if reply.get('function_call'):
+                    raise ExactCallError('CODING_LEGACY_FUNCTION_CALL')
+                if type(calls) is not list or not calls:
+                    raise ExactCallError('CODING_TOOL_CALL_LIST_REQUIRED')
+                if len(calls) > 1:
+                    raise ExactCallError('CODING_MULTIPLE_TOOL_CALLS')
+            if (final or reply.get('function_call') or native_public_read and reply.get('function_call') is not None
+                    or type(calls) is not list or not calls):
+                raise ExactCallError('MOD_AGENT_TOOL_CALL_UNSUPPORTED')
+            if len(calls) > 1 and (not native_public_read or forced_tool is not None or not tools):
+                raise ExactCallError('MOD_AGENT_MULTIPLE_TOOL_CALLS' if budget is not None else
+                                     'MOD_AGENT_TOOL_CALL_UNSUPPORTED')
+            tool = (_select_public_read_call(calls, budget) if native_public_read else _tool_call(calls[0]))
+            if tool.name not in request.invocation.grant.names:
+                raise ExactCallError('MOD_AGENT_TOOL_DENIED')
+            if any(key in value or contains_sensitive_material(value) for value in (tool.call_id, tool.arguments_json)):
+                raise ExactCallError('MOD_PROTECTED_VALUE')
+            return None, finish, tool
+        except ExactCallError as error:
+            if budget is not None and budget.model and budget.model[-1]['state'] == 'POST_INTENT':
+                status = error.safe_metadata.get('http_status')
+                rejected = status in (400, 401, 403, 404, 405, 413, 415, 422, 429)
+                budget.settle_model(receipt, 'REJECTED' if rejected else 'UNKNOWN', reason=error.code)
+            raise
+        except WarrantError:
+            # Preserve the Guardian denial for the owning turn boundary.
+            raise
+        except (ValueError, TypeError, RecursionError, ArithmeticError):
+            if budget is not None and budget.model and budget.model[-1]['state'] == 'POST_INTENT':
+                budget.settle_model(receipt, 'UNKNOWN', reason='INVALID_PROVIDER_RESPONSE')
+            raise ExactCallError('INVALID_PROVIDER_RESPONSE') from None
+
+
+def _agent_prices(model):
+    prices = model.get('pricing_usd', {})
+    # Only bounded text and client tools enter this path. Unknown billing
+    # rules, pricing overrides and extra reasoning fees require another route.
+    try:
+        regular = {key: Decimal(prices[key]) for key in ('prompt', 'completion')}
+        regular['request'] = Decimal(prices.get('request', '0'))
+        reasoning = Decimal(prices.get('internal_reasoning', '0'))
+        if model.get('pricing_override_count', 0) != 0 or reasoning != 0 or any(
+                not value.is_finite() or value < 0 for value in regular.values()):
+            raise ValueError
+    except (KeyError, ArithmeticError, TypeError, ValueError):
+        raise ExactCallError('MOD_AGENT_PRICE_UNKNOWN') from None
+    return {key: _format_usd(value) for key, value in regular.items()}
+
+
+def _complete(body, key, limit, cancel, deadline, *, host=HOST, path='/api/v1/chat/completions',
+              before_send=None):
+    cancel.check(deadline)
+    connection = http.client.HTTPSConnection(host, timeout=max(.001, deadline - time.monotonic()),
+                                             context=ssl.create_default_context())
+    connection.response_class = _SettlementHTTPResponse
+    connection.auto_open = 0
+    watchdog = threading.Timer(max(.001, deadline - time.monotonic()), cancel.interrupt_transport)
+    watchdog.daemon = True
+    try:
+        cancel.attach(connection)
+        watchdog.start()
+        connection.connect()
+        transport = connection.sock
+        cancel.track_socket(transport)
+
+        def check():
+            cancel.check(deadline)
+            transport.settimeout(max(.001, deadline - time.monotonic()))
+
+        check()
+        if before_send is not None:
+            before_send()
+            check()
+        connection.request('POST', path, body, {
+            'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json',
+            'Accept': 'application/json', 'Accept-Encoding': 'identity',
+        })
+        check()
+        with connection.getresponse() as response:
+            check()
+            if response.status != 200:
+                raise ExactCallError(f'PROVIDER_HTTP_{response.status}',
+                                     safe_metadata=_error_metadata(response, check))
+            return _read_paid_frame(response, limit, check)
+    except TimeoutError:
+        raise ExactCallError('TRANSPORT_TIMEOUT') from None
+    except WarrantError:
+        raise
+    except (OSError, http.client.HTTPException, ValueError):
+        code = 'TRANSPORT_TIMEOUT' if time.monotonic() >= deadline else 'TRANSPORT_ERROR'
+        raise ExactCallError(code) from None
+    finally:
+        watchdog.cancel()
+        cancel.detach()
+        connection.close()
+
+
+def _error_metadata(response, check):
+    """Bounded diagnostics. Preserve the HTTP status, never upstream free text."""
+    metadata = {'provider': 'openrouter', 'http_status': response.status,
+                'provider_error_code': f'PROVIDER_HTTP_{response.status}'}
+    check()
+    try:
+        # One sentinel byte detects an oversized body. Existing transport
+        # watchdog and socket deadline still apply to this optional read.
+        raw = response.read(8193)
+    except (OSError, http.client.HTTPException, ExactCallError, ValueError):
+        raw = b''
+    try:
+        check()  # STOP/deadline is not swallowed by diagnostic parsing.
+    except ExactCallError as error:
+        raise ExactCallError(error.code, safe_metadata=metadata) from None
+    try:
+        error = _object(raw, 8192).get('error')
+        if type(error) is dict:
+            param = error.get('param')
+            if type(param) is str:
+                metadata['error_param'] = param
+            code = error.get('code')
+            if type(code) is int and 400 <= code <= 599:
+                metadata['provider_error_code'] = f'PROVIDER_CODE_{code}'
+    except (ValueError, TypeError, RecursionError, ArithmeticError, UnicodeError):
+        pass
+    return sanitize_diagnostics(metadata)
+
+
+def _completion(raw, request):
+    return _completion_payload(_object(raw, request.max_response_bytes), request)
+
+
+def _completion_payload(payload, request):
+    error = payload.get('error')
+    choices = payload.get('choices')
+    choice = choices[0] if type(choices) is list and len(choices) == 1 and type(choices[0]) is dict else {}
+    if error is None:
+        error = choice.get('error')
+    if error is not None:
+        code = error.get('code') if type(error) is dict else None
+        param = error.get('param') if type(error) is dict else None
+        metadata = {'provider': 'openrouter', 'http_status': 200}
+        if type(code) is int and 400 <= code <= 599:
+            metadata['provider_error_code'] = f'PROVIDER_CODE_{code}'
+        if type(param) is str:
+            metadata['error_param'] = param
+        # This is an error object within HTTP 200, not a transport HTTP 400.
+        raise ExactCallError('MOD_PROVIDER_ERROR', safe_metadata=metadata)
+    if payload.get('model') != request.requested_model:
+        raise ExactCallError('MODEL_IDENTITY_MISMATCH')
+    message = choice.get('message')
+    if type(message) is not dict or message.get('role') != 'assistant':
+        raise ExactCallError('INCOMPLETE_COMPLETION')
+    return message, choice.get('finish_reason'), payload
+
+
+def _text(message, finish, request, key):
+    if finish not in ('stop', 'length') or message.get('tool_calls') or message.get('function_call'):
+        raise ExactCallError('INCOMPLETE_COMPLETION')
+    content = message.get('content')
+    if type(content) is not str or not content.strip() or len(content.encode()) > request.max_output_tokens * 16:
+        raise ExactCallError('MOD_NO_TEXT_REPLY')
+    if key in content or contains_sensitive_material(content):
+        raise ExactCallError('MOD_SENSITIVE_RESPONSE')
+    return content.strip()
+
+
+def _telemetry(payload, key):
+    telemetry = payload.get('usage')
+    billed = telemetry.get('cost') if type(telemetry) is dict else None
+    cost = None
+    if type(billed) in (str, Decimal, int) and re.fullmatch(r'[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]{1,2})?', str(billed)[:37]):
+        amount = Decimal(billed)
+        if amount.is_finite() and amount >= 0 and -30 <= amount.adjusted() <= 9:
+            cost = _format_usd(amount)
+    metadata = sanitize_diagnostics({'request_id': payload.get('id'), 'usage': telemetry})
+    if key in str(metadata):
+        metadata = {}
+    return cost, metadata
+
+
+def _decode_chat(raw, request, key):
+    try:
+        message, finish, payload = _completion(raw, request)
+        content = _text(message, finish, request, key)
+        cost, metadata = _telemetry(payload, key)
+        return ProviderResult(content, 'openrouter', request.requested_model, request.requested_model,
+                              'EXACT_MATCH', metadata.get('request_id'), metadata.get('usage'), finish,
+                              'LIVE', cost_usd=cost)
+    except (ValueError, TypeError, RecursionError, ArithmeticError):
+        raise ExactCallError('INVALID_PROVIDER_RESPONSE') from None

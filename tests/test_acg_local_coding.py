@@ -441,12 +441,13 @@ class LocalCodingTests(unittest.TestCase):
         from runtime.meta_hackathon.native_authority import NativeLifecycle, NativePhase
 
         runner = SimpleNamespace(_factory=SimpleNamespace(lock=RLock()))
-        lifecycle = NativeLifecycle(SimpleNamespace(runner=runner, spec=SimpleNamespace(selected_coding=True)))
+        spec = SimpleNamespace(selected_coding=True, openrouter_coding=False)
+        lifecycle = NativeLifecycle(SimpleNamespace(runner=runner, spec=spec))
         selected, legacy = CancellationToken(), CancellationToken()
         lifecycle._phase = NativePhase.ACTIVE
         lifecycle._handles = {
-            'coding': SimpleNamespace(role='CODING_WORKER', cancel=selected),
-            'legacy': SimpleNamespace(role='LEGACY_MISSION', cancel=legacy),
+            'coding': SimpleNamespace(role='CODING_WORKER', kind='', cancel=selected),
+            'legacy': SimpleNamespace(role='LEGACY_MISSION', kind='', cancel=legacy),
         }
         lifecycle.invalidate_admission()
         self.assertEqual(lifecycle.phase, NativePhase.FENCED)

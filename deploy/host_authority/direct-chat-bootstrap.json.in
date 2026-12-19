@@ -1,0 +1,26 @@
+{
+  "schema": "aioa.direct-chat.bootstrap-description.v2",
+  "status": "BLOCKED_AUTH",
+  "installable_now": false,
+  "dispatch_authority": false,
+  "root_entry": ["/usr/bin/python3.12", "-I", "-S", "-B", "/opt/aioa-direct-chat/image/direct-chat-supervisor.py"],
+  "role_entry": "/opt/aioa-direct-chat/image/direct-chat-role.py",
+  "subject_verifier": "/opt/aioa-direct-chat/image/direct-chat-auth-verifier.py",
+  "guardian_startup_adapter": "runtime.host_authority_platform.guardian_startup.prepare_guardian",
+  "protected_question": "runtime.webapp._serve_protected_question",
+  "systemd_unit": "aioa-direct-chat-supervisor.service",
+  "fixed_inputs": {
+    "enrollment": "/etc/aioa-direct-chat/enrollment.json",
+    "activation": "/etc/aioa-direct-chat/activation.json",
+    "attestation": "/etc/aioa-direct-chat/qualification.json",
+    "image": "/opt/aioa-direct-chat/image",
+    "guardian": "/var/lib/aioa-direct-chat/guardian",
+    "question": "/var/lib/aioa-direct-chat/question",
+    "seat_lease": "/run/aioa-direct-chat-host/seat-lease.json",
+    "authentication_receipt": "/run/aioa-direct-chat-host/polkit-receipt.json"
+  },
+  "loopback_proposal_and_readback_port": 40918,
+  "control_listener": null,
+  "automatic_restart": false,
+  "replay": false
+}

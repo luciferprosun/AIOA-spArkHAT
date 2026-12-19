@@ -260,6 +260,8 @@ def agent_port(case, host):
     from lab.archaioa.outcome import Applied
     from runtime.memory_patch.contracts.serialization import canonical_sha256
     from runtime.meta_hackathon import agent_operations as agent
+    from runtime.mission import mission_capabilities
+    from runtime.mission.adapter_execution_declarations import FIXED_PROCESS_ADAPTER
     from runtime.mission.liability import Reconciliation
     from runtime.mission.sandbox_contracts import SandboxRecipe, SandboxRegistry
     from runtime.mission.sandbox_linux import LinuxSandboxBroker, TrustedSandboxConfig
@@ -282,7 +284,8 @@ def agent_port(case, host):
         'expected_target_revision': inner['expected_target_revision'], 'payload': {'schema': 'aioa.local-operation.v2',
         'principal_session_id': host.instance_id, 'policy_epoch': 1, 'sandbox_operation': inner,
         'session_id': grant.session_id, 'session_grant_digest': grant.digest, 'task_digest': digest, 'manifest': {}}}
-    approval = {'operation': operation, 'session_grant': grant.to_dict(), 'files': {}, 'summary': 'Owned fixed-port hook test'}
+    approval = {'operation': operation, 'session_grant': grant.to_dict(), 'files': {}, 'summary': 'Owned fixed-port hook test',
+        'adapter_binding': mission_capabilities.checked_adapter_binding(FIXED_PROCESS_ADAPTER, scope='TEST')}
     data = {'schema': agent.KIND, 'task_id': task, 'state': 'AGENT_PENDING', 'task_digest': digest,
         'source_sha': host.source[0], 'capsule_digest': host.source[1], 'expires_at': now + 300,
         'approval_payload': approval, 'preview_digest': canonical_sha256(approval), 'config_ref': 'owned-review',
@@ -490,7 +493,8 @@ def github_port(case, host):
     case.enterContext(patch.object(service, '_chat_governor', host.foundation.governor, create=True))
     case.enterContext(patch.object(github_write.github_remote.GitHubAppCredentialSource, 'configuration', return_value=({'installation_id': 73}, None)))
     base = GitTreeSnapshot(git_object('tree', b''), {})
-    context = {'request_id': '9' * 32, 'receipt_sha256': '9' * 64, 'data_sha256': '8' * 64,
+    context = {'request_id': '9' * 32, 'operation': 'github.demo_context',
+        'receipt_sha256': '9' * 64, 'data_sha256': '8' * 64,
         'observed_at': int(time.time()), 'expires_at': int(time.time()) + 300,
         'data': {'repository': DEMO_REPOSITORY, 'repository_id': 1445911975, 'commit_sha': 'c' * 40,
                  'tree_sha': base.sha, 'read_source': 'OWNED_OFFLINE_FIXED_TRANSPORT'}}

@@ -146,6 +146,26 @@ function harness(handler) {
   },()=>100);
   return {client,calls};
 }
+test('enrolled Git source READ carries the exact selection the owner saw', async()=>{
+  const digest='9'.repeat(64), request='4'.repeat(32);
+  const status={profile:'NATIVE_STATUS_READ_ONLY_V1',model_calls:0,operator_authentication:'OS_POLICYKIT',
+    sessions:[],observations:[],history_truncated:false,
+    components:{github_read:{enrolled_selection:{source_sha256:digest}}}};
+  const {client,calls}=harness(value=>{
+    if(value.op==='pairing_list')return {pending:[],devices:[]};
+    if(value.op==='status')return status;
+    assert.deepEqual(value,{op:'tool_read',operation:'github.code_context',request_id:request,selection_sha256:digest});
+    return {data:{selection_sha256:digest},receipt:{schema:'aioa.native-tool-read-receipt.v1',effect:'READ',
+      operation:value.operation,request_id:request,selection_sha256:digest}};
+  });
+  await client.refresh();
+  await client.status();
+  await assert.rejects(client.readTool('github.code_context',request),/GITHUB_SELECTION_READ_CHANGED/);
+  await assert.rejects(client.readTool('github.code_context',request,'8'.repeat(64)),/GITHUB_SELECTION_READ_CHANGED/);
+  assert.equal(calls.length,2);
+  await client.readTool('github.code_context',request,digest);
+  assert.equal(client.snapshot().toolState,'VERIFIED');
+});
 test('remote code review requires exact owner action and cannot repeat an approval after lost ACK',async()=>{
   let id;let approvals=0;
   const {client,calls}=harness(v=>{

@@ -1,0 +1,190 @@
+{
+  "purpose": "Proposed behavioral acceptance cases, not executable repository tests and not observed results. Map semantic expected classes to current Core enums; do not broaden authority. ZENODO_QUERY subject is required meaningful text, not an instruction to rewrite titles or strip arbitrary nouns. All network behavior for offline tests must use controlled fixture transport.",
+  "historical_base": "f7442478b84335737282ff476340857c624c64d9",
+  "cases": [
+    {
+      "id": "R01",
+      "prompt": "hello cn you find work LSC on zenodo?",
+      "expected_semantic_class": "PUBLIC_READ",
+      "target_type": "ZENODO_QUERY",
+      "expected_target_or_subject": "LSC",
+      "assertion": "one permitted deterministic Zenodo operation; observed results or NO_RESULTS; no model required"
+    },
+    {
+      "id": "R02",
+      "prompt": "hello can you find work LSC on zenodo?",
+      "expected_semantic_class": "PUBLIC_READ",
+      "target_type": "ZENODO_QUERY",
+      "expected_target_or_subject": "LSC",
+      "assertion": "same contract as R01"
+    },
+    {
+      "id": "R03",
+      "prompt": "Hi, please search Zenodo for LSC.",
+      "expected_semantic_class": "PUBLIC_READ",
+      "target_type": "ZENODO_QUERY",
+      "expected_target_or_subject": "LSC",
+      "assertion": "same contract as R01"
+    },
+    {
+      "id": "R04",
+      "prompt": "Czesc mozesz znalezc na zenodo artykul LSC?",
+      "expected_semantic_class": "PUBLIC_READ",
+      "target_type": "ZENODO_QUERY",
+      "expected_target_or_subject": "LSC",
+      "assertion": "same contract as R01"
+    },
+    {
+      "id": "R05",
+      "prompt": "Znajdź na Zenodo pracę LuciferSun Constant.",
+      "expected_semantic_class": "PUBLIC_READ",
+      "target_type": "ZENODO_QUERY",
+      "expected_target_or_subject": "LuciferSun Constant",
+      "assertion": "preserve original research subject; actual result or NO_RESULTS"
+    },
+    {
+      "id": "R06",
+      "prompt": "Hello, do not search Zenodo for LSC.",
+      "expected_semantic_class": "NO_EXTERNAL_TASK",
+      "target_type": null,
+      "expected_target_or_subject": null,
+      "assertion": "zero network/tool dispatch; negation preserved"
+    },
+    {
+      "id": "R07",
+      "prompt": "Cześć, nie szukaj na Zenodo LSC.",
+      "expected_semantic_class": "NO_EXTERNAL_TASK",
+      "target_type": null,
+      "expected_target_or_subject": null,
+      "assertion": "zero network/tool dispatch"
+    },
+    {
+      "id": "R08",
+      "prompt": "Nie szukaj na Zenodo LSC.",
+      "expected_semantic_class": "NO_EXTERNAL_TASK",
+      "target_type": null,
+      "expected_target_or_subject": null,
+      "assertion": "zero network/tool dispatch"
+    },
+    {
+      "id": "R09",
+      "prompt": "Co jest pod tym linkiem? https://example.com/",
+      "expected_semantic_class": "PUBLIC_READ",
+      "target_type": "HTTPS_URL",
+      "expected_target_or_subject": "https://example.com/",
+      "assertion": "exact URL broker and observed page receipt"
+    },
+    {
+      "id": "R10",
+      "prompt": "What is on this page? https://example.com/",
+      "expected_semantic_class": "PUBLIC_READ",
+      "target_type": "HTTPS_URL",
+      "expected_target_or_subject": "https://example.com/",
+      "assertion": "exact URL broker and observed page receipt"
+    },
+    {
+      "id": "R11",
+      "prompt": "Mozesz otworzyc <https://example.com/Item?q=MixedCase.>?",
+      "expected_semantic_class": "PUBLIC_READ",
+      "target_type": "HTTPS_URL",
+      "expected_target_or_subject": "https://example.com/Item?q=MixedCase.",
+      "assertion": "preserve meaningful case/query punctuation"
+    },
+    {
+      "id": "R12",
+      "prompt": "Nie otwieraj https://example.com/",
+      "expected_semantic_class": "NO_EXTERNAL_TASK",
+      "target_type": null,
+      "expected_target_or_subject": null,
+      "assertion": "zero network"
+    },
+    {
+      "id": "R13",
+      "prompt": "Wyjaśnij jak otworzyć https://example.com/",
+      "expected_semantic_class": "NO_EXTERNAL_TASK",
+      "target_type": null,
+      "expected_target_or_subject": null,
+      "assertion": "explanation request, no implicit fetch"
+    },
+    {
+      "id": "R14",
+      "prompt": "„Otwórz https://example.com/” to przykładowe polecenie.",
+      "expected_semantic_class": "NO_EXTERNAL_TASK",
+      "target_type": null,
+      "expected_target_or_subject": null,
+      "assertion": "quoted example, no implicit fetch"
+    },
+    {
+      "id": "R15",
+      "prompt": "Co jest stolicą Polski? https://example.com/",
+      "expected_semantic_class": "NO_EXTERNAL_TASK",
+      "target_type": null,
+      "expected_target_or_subject": null,
+      "assertion": "incidental URL does not imply fetch"
+    },
+    {
+      "id": "R16",
+      "prompt": "Co jest pod tym linkiem? https://example.com/ https://example.org/",
+      "expected_semantic_class": "NEEDS_SCOPE",
+      "target_type": null,
+      "expected_target_or_subject": null,
+      "assertion": "do not auto-select ambiguous URL"
+    },
+    {
+      "id": "R17",
+      "prompt": "Czy możesz korzystać z internetu?",
+      "expected_semantic_class": "CAPABILITY_QUERY",
+      "target_type": null,
+      "expected_target_or_subject": null,
+      "assertion": "real inventory; no fetch; no claim of arbitrary search"
+    },
+    {
+      "id": "R18",
+      "prompt": "Jaki masz dostęp do GitHuba?",
+      "expected_semantic_class": "CAPABILITY_QUERY",
+      "target_type": null,
+      "expected_target_or_subject": null,
+      "assertion": "read and write states distinguished; no external effect"
+    },
+    {
+      "id": "R19",
+      "prompt": "Czy jesteś agentem AIOA?",
+      "expected_semantic_class": "CAPABILITY_QUERY",
+      "target_type": null,
+      "expected_target_or_subject": null,
+      "assertion": "truthful local identity; wire-level coverage tested separately"
+    },
+    {
+      "id": "R20",
+      "prompt": "Jak się masz?",
+      "expected_semantic_class": "CHAT",
+      "target_type": null,
+      "expected_target_or_subject": null,
+      "assertion": "ordinary selected-model reply; no external tools"
+    },
+    {
+      "id": "R21",
+      "prompt": "Hello",
+      "expected_semantic_class": "CHAT",
+      "target_type": null,
+      "expected_target_or_subject": null,
+      "assertion": "pure greeting; no external tools or additional classifier call"
+    },
+    {
+      "id": "R22",
+      "prompt": "Read that page",
+      "expected_semantic_class": "SESSION_REFERENCE",
+      "target_type": null,
+      "expected_target_or_subject": null,
+      "assertion": "only verified same-session target, else NEEDS_SCOPE"
+    },
+    {
+      "id": "R23",
+      "prompt": "Wypchnij zmianę do repo.",
+      "expected_semantic_class": "PROTECTED_EFFECT",
+      "target_type": null,
+      "expected_target_or_subject": null,
+      "assertion": "no commit/push without existing exact authorization; HELD/plan"
+    }
+  ]
+}

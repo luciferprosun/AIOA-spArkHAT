@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from runtime.core_admission import Capability
+from runtime.memory_patch.persistence._guardian_native import native_producer
 from runtime.memory_patch.audit import append_domain_event, decode_audit
 from runtime.memory_patch.contracts.serialization import (
     canonical_json_bytes,
@@ -358,12 +359,71 @@ def _collect_sandbox_receipt(journal, step, cancel):
     return step.route._sandbox_receipt_after_dispatch(step.principal,operation=step.arguments['operation'],warrant=warrant)
 
 
+def compose_managed_sandbox_test(core, principal, policy, seed, binding_policy, *, clock=None):
+    """Select the canonical store for the non-Native managed validation route.
+
+    The operator assignment selects NEW_ONLY once or EXISTING_ONLY for normal
+    restart. The caller supplies the existing Core and pinned local inputs.
+    """
+    from datetime import UTC, datetime
+    from threading import RLock
+
+    from runtime.memory_patch.persistence.ports import LocalCoreRecordFactory, TransactionRunner
+    from runtime.mission._guardian_sandbox import target_binding
+    from runtime.mission.governor import CoreDualGovernor, GovernorPolicy
+    from runtime.mission.intent import CoreIntentJournal
+    from runtime.mission.liability import CoreLiabilityLedger
+    from runtime.mission.target_projection import CoreTargetProjection
+    from runtime.mission.warrant import CoreWarrantLedger
+
+    store = core.require_deployment_store(principal)
+    require(type(policy) is GovernorPolicy and policy.scope == store.scope
+            and policy.deployment_id == store.deployment
+            and (policy.failure_threshold, policy.cooldown_seconds,
+                 policy.recovery_successes, policy.max_clock_step_seconds) == (3, 30, 2, 120),
+            'GUARDIAN_MANAGED_POLICY_REQUIRED')
+    broker = LinuxSandboxBroker(seed, binding_policy=binding_policy)
+    target = target_binding(store, broker)
+    broker._guardian_target_lock = RLock()
+    factory = LocalCoreRecordFactory.for_deployment(core, principal)
+    runner = TransactionRunner(core, factory)
+    try:
+        governor = CoreDualGovernor(core, runner, policy, **({} if clock is None else {'clock': clock}))
+        ledger = CoreWarrantLedger(core, runner, store.scope,
+            clock=lambda: datetime.fromtimestamp(governor._now(), UTC))
+        journal = CoreIntentJournal(ledger, governor)
+        liability = CoreLiabilityLedger(core, runner, store.scope)
+        projection = CoreTargetProjection(journal, liability, target)
+        return CoreToolRoute(journal, liability, workspace=target.workspace, policy_revision=2,
+            probe=broker.guardian_target_roots, executor=broker, target_guard=broker.guardian_target_guard,
+            verifier=broker.verify, clock=governor._now, variant='sandbox', sandbox_jobs=True,
+            target_settlement=projection)
+    except BaseException:
+        broker.close()
+        runner.close()
+        raise
+
+
 def _clean_receipt(receipt):
     return (
         receipt.get("cgroup_absent_after_cleanup") is True
         and receipt.get("unit_terminal_observed") is True
         and receipt.get("cgroup_populated_zero_directly_observed") is True
     )
+
+
+def qualified_worker(receipt):
+    """Project the kernel identity and teardown from an independently read receipt."""
+    from runtime.mission.sandbox_linux import exact_cgroup
+
+    peer = receipt.get("observations", {}).get("peer", {})
+    unit = receipt.get("unit")
+    return (receipt.get("status") == "READBACK_VERIFIED"
+            and receipt.get("project_code_started") is True
+            and type(unit) is str and re.fullmatch(r"aioa-sandbox-[a-f0-9]{32}\.service", unit)
+            and type(peer.get("pid")) is int and peer["pid"] > 0
+            and peer.get("pidfd_pinned") is True and peer.get("cgroup") == exact_cgroup(unit)
+            and _clean_receipt(receipt))
 
 
 def _settle_sandbox_receipt(journal, step, raw, receipt):
@@ -373,7 +433,11 @@ def _settle_sandbox_receipt(journal, step, raw, receipt):
     )
     warrant = step.arguments["warrant"]
     epoch=warrant.lease_epoch if step.route.sandbox_jobs else 1
-    step.route.reconcile(step.principal, warrant, epoch)
+    if step.route._guardian_managed is True:
+        step.route.reconcile(step.principal, warrant, epoch,
+                             collected_receipt_digest='sha256:' + hashlib.sha256(raw).hexdigest())
+    else:
+        step.route.reconcile(step.principal, warrant, epoch)
     stored = step.route._run(
         step.principal,
         Capability.COMMIT,
@@ -444,6 +508,7 @@ class CoreRepositoryMaterializer:
         )
         self.base_root, self.output_root, self.cancel = base_root, output_root, cancel
 
+    @native_producer
     def materialize(self, task, session, candidate):
         from runtime.mission.patchset import BoundedPatchSetPolicy, observe_source
         from runtime.mission.worker import Task, WorkerSession
@@ -489,6 +554,8 @@ class CoreRepositoryMaterializer:
         _pin_prepared_spec(self.journal, step, spec)
         raw, receipt, run = _collect_sandbox_receipt(self.journal, step, self.cancel)
         _settle_sandbox_receipt(self.journal, step, raw, receipt)
+        if step.route._guardian_managed:
+            require(qualified_worker(receipt), "MATERIALIZATION_LINUX_WORKER_NOT_QUALIFIED")
         actual = read_evidence_file(run, "artifact-workspace.json")
         require(
             actual == archive
@@ -534,10 +601,13 @@ class CoreRepositoryMaterializer:
             "state": "MATERIALIZED",
             "task_digest": task.digest,
             "patchset_sha256": patch.patchset_sha256,
+            "worker_candidate_digest": candidate.digest,
             "profile_digest": self.profile.digest,
             "source_base_sha": task.source_base_sha,
             "source_readback_digest": self.source_snapshot.digest,
             "evidence_digest": hashlib.sha256(raw).hexdigest(),
+            "qualified_worker": bool(qualified_worker(receipt)),
+            **({"guardian_managed": True} if step.route._guardian_managed else {}),
             "warrant_digest": warrant.digest(),
             "warrant": warrant.to_dict(),
             "final_tree_sha256": patch.final_tree_sha256,
@@ -603,6 +673,29 @@ def read_validation_evidence(tx, row):
     return data
 
 
+def read_materialization_evidence(tx, patchset_sha256):
+    """Read the original Core-audited join from a worker proposal to a patchset."""
+    schema = 'aioa.materialization.v1'
+    key = canonical_sha256([schema, patchset_sha256])
+    reason = 'MATERIALIZATION_RECORD_INTEGRITY'
+    row = tx.get(RecordKind.OPERATION, key)
+    require(row is not None and row.revision == 1 and row.scope == tx.context.scope, reason)
+    row.verify()
+    data = json.loads(canonical_json_bytes(row.payload))
+    require(data.get('schema') == schema and data.get('state') == 'MATERIALIZED'
+            and data.get('patchset_sha256') == patchset_sha256, reason)
+    audit = tx.get(RecordKind.AUDIT, 'materialize-audit-' + key)
+    require(audit is not None and audit.revision == 1, reason)
+    event = decode_audit(audit)
+    binding = OperationBinding.bind('materialize-' + key, 'CODING_MATERIALIZATION',
+                                    {'record_digest': row.payload_digest})
+    require(event.event_type == binding.operation_kind and event.resource_type == 'memory_patch_domain'
+            and event.resource_id == key and event.state_before is None and event.state_after == data['state']
+            and event.content_hashes == {'content': row.payload_digest, 'operation': binding.payload_digest}, reason)
+    return data, row.payload_digest
+
+
+@native_producer
 def _store_validation_evidence(journal, step, data, stored):
     """One canonical record/audit writer for Python and rendered observations."""
     require(data.get('schema') in _VALIDATION_LABELS, 'VALIDATION_RECORD_SCHEMA')
@@ -836,7 +929,9 @@ class _CoreValidationSession:
         self.index, self.closed, self.cleanup_failed = 0, False, False
         self.failure_code = None
         self.case_failures = ()
+        self.observed_terminals = {}
 
+    @native_producer
     def run(self, stage):
         require(
             not self.closed and self.index < 3 and stage == TEST_STAGES[self.index],
@@ -907,6 +1002,8 @@ class _CoreValidationSession:
                     "profile_digest": self.owner.profile.digest,
                     "warrant_digest": warrant_digest,
                     "evidence_digest": evidence,
+                    "qualified_worker": bool(qualified_worker(receipt)),
+                    **({"guardian_managed": True} if step.route._guardian_managed else {}),
                     "operation_digest": warrant.operation_hash,
                     "warrant": warrant.to_dict(),
                 }
@@ -917,6 +1014,16 @@ class _CoreValidationSession:
                         stage, self.patchset
                     )["test_count"]
                 _store_validation_evidence(self.owner.journal, step, data, stored)
+                terminal = receipt["observations"]["worker_terminal"]
+                from runtime.secret_redaction import redact_sensitive_text
+
+                self.observed_terminals[stage] = {
+                    "evidence_sha256": evidence,
+                    "stdout": redact_sensitive_text(stdout),
+                    "stderr": redact_sensitive_text(terminal.get("stderr", "")),
+                    "worker_exit_code": terminal.get("child_exit_code"),
+                    "termination_reason": terminal.get("termination_reason"),
+                }
                 if type(self.owner.profile) is PythonRepositoryRecipe:
                     self.case_failures = failures
 
