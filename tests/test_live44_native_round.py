@@ -21,6 +21,9 @@ from runtime.mission.warrant import approval_digest
 from runtime.memory_patch.errors import CommitOutcomeUnknown
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1]/"deploy/host_authority/live44"), *sys.path]):
+    import live44_registry as registry
+    import live44_decisions as decisions
+    import live44_custody as custody
     import native_flow as n
     import h2_subject as p
     import h2_pending as m
@@ -291,13 +294,53 @@ class RoundTrip(unittest.TestCase):
         self.assertEqual(self.t.s.index,5)
         self.t.unused()
 
+    def platform_decision(self,item):
+        t=self.t
+        # Reuse the sandbox's signed fixtures, without an installed registry or a live authority.
+        from test_live44_custody import example,temporary_key
+        _,trust,control,accounts,_,files,_=example()
+        ex=item.value.execution
+        record=self.c.e
+        binding=dict(head=ex.release.head,tree=ex.release.tree,component_sha256=ex.component_sha256,
+                     host_image_sha256=digest("offline image"),h1_subject_sha256=digest("offline binding"))
+        pubs,identity=registry.reg.unpack(record,trust,control["h1_roles"])
+        control.update(release=binding,identity_sha256=digest(identity))
+        for role,pub in pubs.items():
+            control["roles"][role]["fingerprint"]=registry.reg.fingerprint(pub)["raw_sha256"]
+        roster=custody.roster(record,trust,control,accounts,binding,files,
+                              sha256(ex.host.boot_id.encode("ascii")).hexdigest())
+        target=registry.binding(record,trust,roster,custody.image.PARENT)
+        fd,pub=self.enterContext(temporary_key())
+        fingerprint=registry.reg.fingerprint(pub)["raw_sha256"]
+        now=int(time.time())
+        body=dict(schema=registry.REGISTRY,issuer_role="OWNER",generation=1,previous_sha256=None,
+                  owner_key_sha256=fingerprint,binding=target,issued_at=now,expires_at=now+180,
+                  members=[],revoked=dict(keys=[],identities=[],decisions=[]))
+        signer=signed.issuer._SealedKey(self.f.verifier,pub,digest(record),registry.REGISTRY,fd)
+        try:
+            packet=json.loads(signer._seal(registry.REGISTRY,body))
+        finally:
+            signer.close()
+        pin=dict(public_key=pub,fingerprint=fingerprint,owner_sha256=record["owner_sha256"],
+                 host_sha256=record["host_sha256"],generation=1,registry_sha256=digest(packet))
+        snapshot=(pin,packet,record,trust,roster,{})
+        self.enterContext(patch.object(registry,"_snapshot",return_value=snapshot))
+        self.enterContext(patch.object(registry,"RUN",self.c.fixture.readback.layout.center))
+        current=registry.current(record,trust,roster,custody.image.PARENT,self.f.verifier)
+        self.enterContext(patch.object(registry,"installed_current",return_value=current))
+        manifest=decisions.h2(current,record,t.offer,ex,sha256(item.owner).hexdigest(),
+                              sha256(item.result).hexdigest())
+        return json.loads(self.f._sign("platform",manifest)[0])
+
     def install(self):
         def readback(start):
             return self.binding,None if start is None else core.marker_digest(self.ev.value,n.h._authorization(self.ev.value),start)
         t=self.t
         self.binding=core.context_digest(self.pins,self.c.q,self.ev)
+        signed_decision=self.platform_decision(self.ev)
         self.service=core.GuardedCore(t.s,self.c.e,self.c.q,self.c.r,self.pins,self.ev,
-                t.core.local_operator(Capability.OWNER_APPROVAL),t.core.local_operator(Capability.COMMIT),readback)
+                t.core.local_operator(Capability.OWNER_APPROVAL),t.core.local_operator(Capability.COMMIT),readback,
+                signed_decision)
         self.addCleanup(self.service.revoke)
 
     def command(self,payload=None):
@@ -430,6 +473,14 @@ class RoundTrip(unittest.TestCase):
         with self.assertRaises((_Held,PlatformHeld)):observer.check()
         self.assertTrue(self.service.endpoint.terminal)
 
+    def test_signed_registry_withdrawn_before_claim(self):
+        self.ready()
+        (registry.RUN/"STOP").touch()
+        with self.assertRaises(_Held):
+            self.claim()
+        self.assertTrue(self.service.stop.is_set())
+        self.t.unused()
+
     def test_replay_claim_held(self):
         self.ready()
         self.claim()
@@ -514,12 +565,18 @@ class RoundTrip(unittest.TestCase):
         proof=receipts._receipts(key,self.t.ex,self.c.r,events)
         self.assertEqual(proof,dict(pam=json.loads(item.pam),presentation=json.loads(item.presentation)))
         pam,platform=Mock(),Mock()
+        authority=self.platform_decision(item)
+        replies=[]
         def receive(link,kind,limit,guard):
             guard()
             if link is pam:
                 self.assertEqual(kind,"native-proof")
                 return proof
             self.assertIs(link,platform)
+            replies.append(kind)
+            if kind=="native-authority":
+                self.assertEqual(decode_control(control_frame(kind,authority)),(kind,authority))
+                return authority
             self.assertEqual(kind,"native-signed")
             label,row,_=platform.send.call_args.args
             self.assertEqual(label,"native-decision")
@@ -529,6 +586,8 @@ class RoundTrip(unittest.TestCase):
         with patch.object(receipts,"_receive",side_effect=receive):
             ev=receipts._finish(self.flow,pam,platform,item.value.layout,item.value.h1,events)
         self.assertEqual(ev,item)
+        self.assertEqual(replies,["native-authority","native-signed"])
+        self.assertEqual(self.flow.decision_id,authority["body"]["decision_id"])
         self.t.unused()
 
     def test_drain_proof_binds_fence_profile_and_mount(self):

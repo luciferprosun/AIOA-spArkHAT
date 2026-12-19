@@ -245,7 +245,7 @@ class Supervisor:
         role_peers(flow.enrollment,self.ex,flow.pins,peers)
         pin_roles(links,peers,a._live_deadline(self.deadline))
         self.handles=bind_processes(flow.pins,self.ex,peers,links,processes)
-        self.origin=recheck_origin(evidence.value,flow.verifier,flow.enrollment)
+        self.origin=recheck_origin(evidence.value,flow.verifier,flow.enrollment,flow.authority)
         self.check()
         verify_result(flow.verifier,flow.enrollment,flow.qualification,flow.pending,flow.pins,evidence)
         _warrant(a._check_enrollment(flow.enrollment),self.offer,warrant)
@@ -270,6 +270,8 @@ class Supervisor:
 
     def check(self,*,cleanup=False):
         f=self.flow
+        f.authority.check(f.decision_id)
+        require(f.authority_packet["body"]["decision_id"]==f.decision_id,"SUPERVISOR_DECISION_DRIFT")
         f.accepted(self.evidence)
         require(not self.stopped.is_set() and not f.stop.is_set() and self.ports==_protected_ports()
                 and linux.boot_id()==self.ex.host.boot_id and time.monotonic_ns()<self.deadline
@@ -284,7 +286,7 @@ class Supervisor:
                     *self.peers[name]),"SUPERVISOR_LINK_CHANGED")
             handle.check()
         if not cleanup:
-            require(self.origin==recheck_origin(self.evidence.value,f.verifier,f.enrollment)
+            require(self.origin==recheck_origin(self.evidence.value,f.verifier,f.enrollment,f.authority)
                     and f.current()==f.pins and policy_readback(self.pam_paths)==f.pins.policy_sha256
                     and _session(self.ex,self.operator)==(f.pending["user"],f.pending["session_id"]),
                     "SUPERVISOR_SESSION_CHANGED")
@@ -314,6 +316,7 @@ class Supervisor:
             self.check()
             from protected_core import finish_frame
             payload=finish_frame(self.flow.pending,self.flow.pins,self.evidence)
+            self.links["core"].send("h-two-authority",self.flow.authority_packet,a._live_deadline(self.deadline))
             self.links["core"].send("h-two-finish",payload,a._live_deadline(self.deadline))
         except BaseException:
             self.stop()

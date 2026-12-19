@@ -65,7 +65,7 @@ def _match_spent(directory,proof):
     return _stamp(info)
 
 
-def recheck_origin(value,verifier,enrollment):
+def recheck_origin(value,verifier,enrollment,authority=None):
     """Supervisor's independent check, including the durable marker inaccessible to the operator."""
     from runtime.host_authority_platform.launch_contract import STATE
     from runtime.host_authority_platform.supervisor import _root_directory
@@ -78,7 +78,9 @@ def recheck_origin(value,verifier,enrollment):
     try:
         _require_supported_mount(fd)
         require(stat.S_IMODE(os.fstat(fd).st_mode)==0o700,"H1_HISTORY_PERMISSIONS")
+        from live44_decisions import archive_h1
         stamp=_match_spent(fd,proof)
+        archive_h1(fd,proof,verifier,enrollment,authority=authority)
         require(digest(keys)==digest(a._root_json(paths[0])) and digest(proof)==digest(a._root_json(paths[1]))
                 and stamp==_match_spent(fd,proof) and time.monotonic_ns()<value.h1.expires_ns,
                 "H1_PROTECTED_HISTORY_CHANGED")

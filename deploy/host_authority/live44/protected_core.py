@@ -60,7 +60,7 @@ def context_digest(pins,qualification,evidence):
 
 class GuardedCore:
     """Install only on Core's private supervisor path. The operator can supply only request frames."""
-    def __init__(self,prompt,enrollment,qualification,pending,pins,evidence,approver,committer,readback):
+    def __init__(self,prompt,enrollment,qualification,pending,pins,evidence,approver,committer,readback,authority_packet):
         require(type(prompt) is _PromptState and prompt.index==len(_STAGES) and not prompt.failed
                 and prompt.snapshot is not None, "CORE_PROMPT_INCOMPLETE")
         service=prompt.service
@@ -72,6 +72,7 @@ class GuardedCore:
         self.sent=False
         self.seen_ready=False
         self.uncertain=False
+        self.receipt_attempted=False
         self.start=None
         self.binding=context_digest(pins,qualification,evidence)
         self.delta=linux.boottime_ns()-time.monotonic_ns()
@@ -83,6 +84,13 @@ class GuardedCore:
                     and prompt.offer==a._decode(a._Offer,pending["offer"])
                     and prompt.snapshot[2]==prompt.warrant.digest(),"CORE_PROMPT_DRIFT")
             verify_result(service._signer.verifier,enrollment,qualification,pending,pins,evidence)
+            import live44_registry as registry
+            import live44_decisions as decisions
+            self.authority=registry.installed_current()
+            self.authority_packet=authority_packet
+            self.decision_id=decisions.accept_h2(self.authority,service._signer.verifier,enrollment,
+                                                  authority_packet,prompt.offer,evidence)
+            self.decision_sha=digest(authority_packet)
             self.auth=h._authorization(evidence.value)
             self._current()
             self._unused()
@@ -114,6 +122,8 @@ class GuardedCore:
         return a._limit_ns(until)
 
     def _current(self):
+        self.authority.check(self.decision_id)
+        require(digest(self.authority_packet)==self.decision_sha,"CORE_DECISION_CHANGED")
         s,p=self.service,self.prompt
         require(not self.stop.is_set() and time.monotonic_ns()<self._until()
                 and (self.endpoint is None or not self.endpoint.terminal)
@@ -131,6 +141,8 @@ class GuardedCore:
         require(s._authority(p.offer,p.reader)==p.snapshot[1] and not self.stop.is_set()
                 and abs(linux.boottime_ns()-time.monotonic_ns()-self.delta)<10_000_000
                 and time.monotonic_ns()<self._until(),"CORE_EPOCH_OR_STOP")
+
+        self.authority.check(self.decision_id)
 
     def revoke(self):
         self.stop.set()
@@ -326,12 +338,13 @@ def accept_finish(prompt,link,approver,committer):
         a._assert_running(digest(launch))
         require(os.getresuid()==(enrollment["core_uid"],)*3 and launch["core"]["pid"]==os.getpid(),
                 "CORE_SUPERVISION_REQUIRED")
+        _,authority,_=link.receive(a._live_deadline(prompt.offer.expires_ns),kind="h-two-authority")
         _,frame,_=link.receive(a._live_deadline(prompt.offer.expires_ns),kind="h-two-finish")
         pending,pins,evidence=recover_finish(frame,launch,prompt)
         require(pins.supervisor_pid==link.peer[0],"CORE_PARENT_DRIFT")
         binding=context_digest(pins,qualification,evidence)
         channel=SupervisorReadback(link,binding,prompt.offer.expires_ns)
-        controller=GuardedCore(prompt,enrollment,qualification,pending,pins,evidence,approver,committer,channel)
+        controller=GuardedCore(prompt,enrollment,qualification,pending,pins,evidence,approver,committer,channel,authority)
         a._assert_running(digest(launch))
         link.send("h-two-installed",dict(context=binding),a._live_deadline(prompt.offer.expires_ns))
         return controller

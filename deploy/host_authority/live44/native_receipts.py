@@ -48,13 +48,24 @@ def _pending(pins):
     return pending,data,ex
 
 
-def listen(link,pins,guard,limit,view,confirm,conversation):
+def _input(pins,adoption):
+    if adoption is None:
+        return _pending(pins),None
+    from live44_prompt import participant
+    return participant(pins,adoption)
+
+
+def listen(link,pins,guard,limit,view,confirm,conversation,*,adoption=None):
     require(type(link) is ControlLink and link.peer[:2]==(pins.agent_pid,pins.agent_uid)
             and os.getpid()==pins.seat_pid, "NATIVE_SEAT_CHANNEL")
     request=_receive(link,"seat-prepare",limit,guard)
-    pending,_,_=_pending(pins)
+    (pending,_,_),check=_input(pins,adoption)
     require(request==dict(pending=digest(pending),seat=pins.seat_sha256),"NATIVE_SEAT_REQUEST")
-    seat_once(pending,pins,link,guard,view,confirm,conversation)
+    def current():
+        if check is not None:
+            check()
+        return guard()
+    seat_once(pending,pins,link,current,view,confirm,conversation)
 
 
 def _events(kind,data,pins,ex,pending,seen,now):
@@ -93,19 +104,23 @@ def _receipts(key,ex,pending,seen):
     return dict(pam=pam,presentation=json.loads(key._seal(_PRESENTED,shown)))
 
 
-def attest_once(parent,seat,pins,guard,limit,credential):
+def attest_once(parent,seat,pins,guard,limit,credential,*,adoption=None):
     """The protected PAM role receives no password, cookie, platform key or operator socket."""
     require(type(parent) is type(seat) is ControlLink and parent.peer==(os.getppid(),0,0)
             and parent.peer[0]==pins.supervisor_pid and os.getpid()==pins.agent_pid
             and os.getresuid()==(pins.agent_uid,)*3 and parent.identity!=seat.identity,
             "NATIVE_ATTEST_ROLE")
     request=_receive(parent,"native-prepare",limit,guard)
-    pending,data,ex=_pending(pins)
+    (pending,data,ex),check=_input(pins,adoption)
     limit=min(pending["deadline_ns"],limit)
     binding=dict(pending=digest(pending),seat=pins.seat_sha256)
     require(request==binding and seat.peer==(pins.seat_pid,ex.host.uid,ex.host.gid),"NATIVE_ATTEST_ROLE")
     def current():
-        require(guard()==pins and (pending,data,ex)==_pending(pins),"NATIVE_ATTEST_DRIFT")
+        require(guard()==pins,"NATIVE_ATTEST_DRIFT")
+        if check is None:
+            require((pending,data,ex)==_pending(pins),"NATIVE_ATTEST_DRIFT")
+        else:
+            check()
         for peer in (parent,seat):
             peer._check(a._live_deadline(limit))
             _live_channel(peer.sock)
@@ -131,9 +146,17 @@ def attest_once(parent,seat,pins,guard,limit,credential):
             and uint(done["returned"],seen["completed"]["authenticated"],time.monotonic_ns()),
             "NATIVE_ATTEST_RETURN")
     current()
-    key=_SealedKey(a.SignatureVerifier(data),data["pam_public_key"],digest(data),a._PAM,credential)
+    if check is not None:
+        from live44_prompt import pam_body,xf
+    domain=a._PAM if check is None else xf.PAM
+    key=_SealedKey(a.SignatureVerifier(data),data["pam_public_key"],digest(data),domain,credential)
     try:
-        replies=_receipts(key,ex,pending,seen)
+        if check is None:
+            replies=_receipts(key,ex,pending,seen)
+        else:
+            body=pam_body(pending,seen)
+            current()
+            replies=dict(pam=json.loads(key._seal(domain,body)))
     finally:
         key.close()
     current()
@@ -148,14 +171,14 @@ def attest_once(parent,seat,pins,guard,limit,credential):
     seat.close()
     parent.send("native-idle",retired,a._live_deadline(limit))
     from native_dispatch import closed
-    until_ns=a._decode(a._Offer,pending["offer"]).expires_ns
+    until_ns=a._decode(a._Offer,pending["offer"]).expires_ns if check is None else limit
     def idle():
         require(linux.boot_id()==ex.host.boot_id and parent.peer==(os.getppid(),0,0),
                 "NATIVE_PARENT_CHANGED")
     _wait(parent,until_ns,idle)
-    _,end,_=parent.receive(a._live_deadline(until_ns),kind="h-two-close")
+    _,end,_=parent.receive(a._live_deadline(until_ns),kind="h-two-close" if check is None else "h-one-close")
     require(end==accepted,"NATIVE_CLOSE_DRIFT")
-    closed(parent,end,until_ns)
+    closed(parent,end,until_ns,kind="h-two-closed" if check is None else "h-one-closed")
 
 
 def _finish(flow,agent,platform,layout,history,events):
@@ -176,6 +199,10 @@ def _finish(flow,agent,platform,layout,history,events):
     # No local substitute for the separately enrolled platform decision.
     request=dict(pending=digest(pending),pins=asdict(flow.pins),events=events,returned=flow.returned,**proof)
     platform.send("native-decision",request,a._live_deadline(until_ns))
+    import live44_registry as registry
+    import live44_decisions as decisions
+    authority=registry.installed_current()
+    packet=_receive(platform,"native-authority",until_ns,flow.live)
     response=_receive(platform,"native-signed",until_ns,flow.live)
     fields(response,("request","owner","result"))
     require(response["request"]==digest(request),"NATIVE_PLATFORM_DRIFT")
@@ -184,7 +211,10 @@ def _finish(flow,agent,platform,layout,history,events):
     approval=h._NativeApproval(flow.ex,offer.layout_sha256,offer.h1_adoption_sha256,receipt,
              offer.attempt,"AUTHORIZE_ONCE",h._SCOPE,*_CAPS,offer.issued_ns,offer.expires_ns,offer.write_close_mode)
     value=h._Readback(layout,flow.ex,history,approval)
-    return flow.accept_signed(value,dict(owner=response["owner"],result=response["result"],**proof))
+    result=flow.accept_signed(value,dict(owner=response["owner"],result=response["result"],**proof))
+    flow.decision_id=decisions.accept_h2(authority,flow.verifier,flow.enrollment,packet,offer,result)
+    flow.authority,flow.authority_packet=authority,packet
+    return result
 
 
 def authorize(stack,core,execution,offer,warrant,pins,current,agent,platform,layout,history):

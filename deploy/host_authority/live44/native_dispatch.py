@@ -10,6 +10,7 @@ import time
 
 from native_flow import a,h,linux,_signed,_nonzero,policy_readback
 from native_receipts import authorize
+import live44_decisions as decisions
 from release_target import require_target, check_ci
 from protected_core import _PromptState, _STAGES, accept_finish
 from protected_supervisor import (Supervisor, WitnessDriver, pin_roles, role_peers, bind_processes,
@@ -75,7 +76,8 @@ def closed(parent,record,until,*,kind="h-two-closed"):
             return
 
 
-def retire(links,records,until,stop):
+def retire(links,records,until,stop,supervisor):
+    receipt=None
     require(set(links)==set(records) and links and not stop.is_set(),"DISPATCH_RETIRE_ROLES")
     pending=dict(links)
     for role,link in pending.items():
@@ -83,13 +85,25 @@ def retire(links,records,until,stop):
         link.send("h-two-close",records[role],a._live_deadline(until))
     while pending:
         role=readable(pending,until,stop)
+        if role=="core" and receipt is None:
+            _,receipt,_=pending[role].receive(a._live_deadline(until),kind="h-two-receipt")
+            f=supervisor.flow
+            f.authority.check(f.decision_id)
+            decisions.check_receipt(f.verifier,a._check_enrollment(f.enrollment),receipt,
+                                    f.authority_packet,supervisor.offer,supervisor.warrant,
+                                    digest(supervisor.claim_record["claim"]),records["core"]["retirement"],
+                                    supervisor.start)
+            continue
         _,reply,_=pending.pop(role).receive(a._live_deadline(until),kind="h-two-closed")
         require(canonical_bytes(reply)==canonical_bytes(records[role]),"DISPATCH_CLOSE_DRIFT")
+    require(receipt is not None and not stop.is_set(),"DISPATCH_MISSING_RECEIPT")
+    supervisor.flow.authority.check(supervisor.flow.decision_id)
     # A pinned inherited duplicate must not keep the peer waiting for EOF.
     # Only close these private control directions after all roles acknowledged.
     for link in links.values():
         require(not stop.is_set() and time.monotonic_ns()<until,"DISPATCH_STOP")
         link.sock.shutdown(socket.SHUT_WR)
+    return receipt
 
 
 def checked_pair(body,rights,grant):
@@ -126,8 +140,29 @@ def _close_operator(operator,offer,retirement,until,stop):
     operator.send("h-two-retire",data,a._live_deadline(until))
     readable(dict(operator=operator),until,stop)
     _,reply,_=operator.receive(a._live_deadline(until),kind="h-two-retired")
-    require(not stop.is_set() and canonical_bytes(reply)==canonical_bytes(data),
+    cases=reply["cases_sha256"]
+    require(not stop.is_set() and _nonzero(cases)
+            and canonical_bytes(reply)==canonical_bytes(dict(data,cases_sha256=cases)),
             "CORE_OPERATOR_RETIREMENT_DRIFT")
+    return cases
+
+
+def _cases_sha256(receipts):
+    """The operator and independent reviewer can recompute the same ordered evidence digest."""
+    from runtime.browser_agent.sparkhat_browser._h2_broker import _CaseReceipt, _BrowserWitness
+    from runtime.browser_agent.sparkhat_browser._h2_http import _load_cases
+    from runtime.memory_patch.contracts.serialization import canonical_sha256
+    steps=_load_cases()["ordered_steps"]
+    require(len(receipts)==len(steps)==17,"OPERATOR_CASE_COUNT")
+    rows=[]
+    for receipt,step in zip(receipts,steps,strict=True):
+        require(type(receipt) is _CaseReceipt and type(receipt.browser) is _BrowserWitness
+                and receipt.case_id==receipt.browser.case_id==step["id"]
+                and receipt.browser.vector_sha256==canonical_sha256(step["vector"])
+                and receipt.browser.record_sha256==canonical_sha256(receipt.browser.record),
+                "OPERATOR_CASES_UNVERIFIED")
+        rows.append((receipt.case_id,receipt.browser.vector_sha256,receipt.browser.record_sha256))
+    return digest(rows)
 
 
 def _operator_departure(core,offer,result,stop):
@@ -143,7 +178,7 @@ def _operator_departure(core,offer,result,stop):
     _,request,_=core.receive(a._live_deadline(until),kind="h-two-retire")
     require(not stop.is_set() and canonical_bytes(request)==canonical_bytes(data),
             "OPERATOR_RETIREMENT_DRIFT")
-    closed(core,data,until,kind="h-two-retired")
+    closed(core,dict(data,cases_sha256=_cases_sha256(result["cases"])),until,kind="h-two-retired")
     require(not stop.is_set() and time.monotonic_ns()<until,"DISPATCH_STOP")
 
 
@@ -186,7 +221,9 @@ def core_once(prompt,parent,operator,observer,transport,approver,committer,stop)
                         "CORE_CLOSE_ORDER")
                 core.revoke()
                 until=core.start+CLEANUP_NS
-                _close_operator(operator,prompt.offer,end["retirement"],until,stop)
+                cases=_close_operator(operator,prompt.offer,end["retirement"],until,stop)
+                proof=decisions.complete(core,end["retirement"],stop,cases)
+                parent.send("h-two-receipt",proof,a._live_deadline(until))
                 closed(parent,end,until)
                 operator.sock.shutdown(socket.SHUT_WR)
                 return
@@ -402,10 +439,13 @@ def drive(s,collector,stop):
                 _,end,_=witness.receive(deadline,kind="h-two-done")
                 require(end==dict(grant=s.grant,groups=s.groups,retirement=retirement)
                         and _nonzero(retirement),"DISPATCH_STOP_PROOF")
-                retire(dict(links,agent=s.links["agent"]),dict(agent=dict(pending=digest(s.flow.pending)),
+                receipt=retire(dict(links,agent=s.links["agent"]),dict(agent=dict(pending=digest(s.flow.pending)),
                                   core=dict(context=s.ctx,retirement=retirement),witness=dict(grant=s.grant),
-                                  collector=dict(grant=s.grant)),s.deadline,stop)
-                return dict(state="EVIDENCE_PENDING_REVIEW",retirement_sha256=retirement)
+                                  collector=dict(grant=s.grant)),s.deadline,stop,s)
+                s.flow.authority.check(s.flow.decision_id)
+                require(not stop.is_set() and time.monotonic_ns()<s.deadline,"DISPATCH_STOP")
+                return dict(state="EVIDENCE_PENDING_REVIEW",retirement_sha256=retirement,
+                            decision=s.flow.authority_packet,receipt=receipt)
             else:
                 raise RuntimeError("DISPATCH_UNEXPECTED_FRAME")
     finally:
@@ -426,6 +466,7 @@ def supervise_once(*,pins,execution,offer,warrant,layout,history,core,links,peer
     with ExitStack() as stack:
         for link in (*links.values(),*extra.values()):
             stack.callback(link.close)
+        authority=decisions.registry.installed_current()
         enrollment=a._root_json(a._ENROLL)
         role_peers(enrollment,execution,pins,peers)
         seal=require_target(execution,enrollment)
@@ -435,6 +476,7 @@ def supervise_once(*,pins,execution,offer,warrant,layout,history,core,links,peer
         daemon=os.pidfd_open(pins.authority_pid)
         stack.callback(os.close,daemon)
         def current():
+            authority.check()
             require(not stop.is_set() and policy_readback(pam_paths)==pins.policy_sha256
                     and seal==require_target(execution,enrollment),
                     "DISPATCH_STOP_OR_POLICY_DRIFT")
@@ -449,6 +491,8 @@ def supervise_once(*,pins,execution,offer,warrant,layout,history,core,links,peer
         current()
         flow,evidence=authorize(stack,core,execution,offer,warrant,pins,current,links["agent"],
                                 extra["platform"],layout,history)
+        authority.check(flow.decision_id)
+        require(flow.authority.seal==authority.seal,"DISPATCH_REGISTRY_CHANGED")
         # The keyless listener is unregistered and its private socket has closed.
         more.pop("seat")
         s=Supervisor(stack,flow,evidence,links,peers,pam_paths,operator_pidfd,role_specs,

@@ -51,7 +51,11 @@ def authority(connection, pins):
 class Check:
     """Supervisor. The cancellation handle applies to one outstanding call on this system connection."""
     def __init__(self,connection,flow,agent):
-        require(type(flow) is NativeRound and type(agent) is ControlLink
+        self.h1=type(flow) is not NativeRound
+        if self.h1:
+            from live44_prompt import H1Window
+            require(type(flow) is H1Window,"NATIVE_FOREIGN_WINDOW")
+        require(type(agent) is ControlLink
                 and agent.peer[:2]==(flow.pins.agent_pid,flow.pins.agent_uid)
                 and os.getpid()==flow.pins.supervisor_pid and os.getresuid()==(0,0,0),
                 "NATIVE_SUPERVISOR_LINK")
@@ -71,8 +75,12 @@ class Check:
             limit=(self.flow.pending["deadline_ns"]-time.monotonic_ns())//1_000_000
             require(0<limit<=60000,"NATIVE_DEADLINE")
             self.token=Gio.Cancellable()
-            self.bus.call(self.flow.pins.daemon,OBJECT,AUTHORITY,"CheckAuthorization",
-                          check_args(self.flow.ex,self.flow.pending,self.id),
+            if self.h1:
+                from live44_prompt import check_args as adoption_args
+                args=adoption_args(self.flow.ex,self.flow.pending["adoption"],self.id)
+            else:
+                args=check_args(self.flow.ex,self.flow.pending,self.id)
+            self.bus.call(self.flow.pins.daemon,OBJECT,AUTHORITY,"CheckAuthorization",args,
                           GLib.VariantType.new("((bba{ss}))"),Gio.DBusCallFlags.NO_AUTO_START,
                           limit,self.token,self._done,None)
         except BaseException:
@@ -154,7 +162,12 @@ class Agent:
                 "NATIVE_AGENT_LINK")
         self.bus,self.link,self.pending,self.pins=bus,link,pending,pins
         self.guard,self.view,self.confirm,self.conversation=guard,view,confirm,conversation
-        self.expected=review_bytes(pending)
+        self.h1="adoption" in pending
+        if self.h1:
+            from live44_prompt import adoption_display
+            self.expected=adoption_display(pending)
+        else:
+            self.expected=review_bytes(pending)
         self.state="idle"
         self.cookie=self.call=self.session=None
         self.handlers=[]
@@ -197,7 +210,11 @@ class Agent:
             require(method=="BeginAuthentication" and self.state=="idle"
                     and args.get_type_string()=="(sssa{ss}sa(sa{sv}))","NATIVE_BEGIN_CHANGED")
             values=args.unpack()
-            self.cookie=begin_fields(self.pending,self.pins.supervisor_pid,values)
+            if self.h1:
+                from live44_prompt import begin_fields as adoption_fields
+                self.cookie=adoption_fields(self.pending["adoption"],self.pins.supervisor_pid,values)
+            else:
+                self.cookie=begin_fields(self.pending,self.pins.supervisor_pid,values)
             uid=self.pending["execution"]["host"]["uid"]
             self._ack("begin",dict(sender=sender,cookie=self.cookie,pending=digest(self.pending),uid=uid,
                       caller_pid=self.pins.supervisor_pid,subject_pid=self.pending["execution"]["pid"]))
