@@ -13,6 +13,7 @@ from runtime.browser_agent import public_navigation as nav
 from runtime.browser_agent.sparkhat_browser import c5_e2e, document_tabs, p2_route
 from runtime.host_authority_platform.wire import digest, hex_id, uint
 from runtime.memory_patch.contracts.serialization import canonical_sha256
+from runtime.memory_patch.errors import MemoryPatchError
 from runtime.mission import spark_tool_contract as spark
 from runtime.mission.modular_connect import BrowserPage, ConnectRegistry, Service
 from runtime.mission.modular_hsce import Relation, TaskFrame
@@ -454,9 +455,16 @@ class CoreTurn:
         reader = self.core.local_operator(Capability.READ)
         self.core.require(reader, Capability.READ, scope=question.scope)
         check(program.model in reader.model_binding_ids, 'READ_MODEL_DENIED')
-        state = self.host.journal.governor.inspect(reader)
-        check(not state['kill'] and state['epoch'] == self.epoch, 'READ_EPOCH_CHANGED')
+        self.reader, self.governor = reader, self.host.journal.governor
+        self._check_epoch()
         self._bound()
+
+    def _check_epoch(self):
+        # The retained C5 phase has no further READ warrant to catch a change of epoch.
+        check(self.host.journal.governor is self.governor, 'READ_EPOCH_CHANGED')
+        state = self.governor.inspect(self.reader)
+        check(type(state) is dict and state.get('kill') is False and uint(state.get('epoch'), 1)
+              and state['epoch'] == self.epoch, 'READ_EPOCH_CHANGED')
 
     def _bound(self):
         from runtime.browser_agent.sparkhat_browser.owner_interval import _writer
@@ -483,7 +491,8 @@ class CoreTurn:
             check(self.runtime._spark_turn is self and self.registry.program is self.program,
                   'SPARK_PROGRAM_REVOKED')
             self._bound()
-        except (ExactCallError, OSError, ValueError):
+            self._check_epoch()
+        except (ExactCallError, MemoryPatchError, OSError, ValueError):
             self.program.stop.set()
             raise ExactCallError('SPARK_PROGRAM_REVOKED') from None
 

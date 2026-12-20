@@ -1,10 +1,13 @@
 """Cross-check projections across UI, worker and supervisor without signing or launching anything."""
 from copy import deepcopy
+from pathlib import Path
+import sys
 from time import monotonic
 import unittest
 from unittest.mock import patch
 
-import live44_observation as host
+with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1] / 'deploy/host_authority/live44'), *sys.path]):
+    import live44_observation as host
 import test_live44_journey as sample
 import test_live44_correspondence as pair
 from test_live44_owner_steps import response

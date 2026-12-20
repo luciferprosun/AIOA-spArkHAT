@@ -66,6 +66,51 @@ class RuntimeBoundary(unittest.TestCase):
                                model='', prompt_sha256='', profile='', lease='', deadline=0)
 
 
+class LiveEpochTests(unittest.TestCase):
+    def test_retained_guard_observes_kill_epoch_and_read_failure(self):
+        from nv03_support import DurableFactory
+        from runtime.core_admission import Capability
+        from runtime.memory_patch.persistence.ports import TransactionRunner
+        from runtime.mission.governor import CoreDualGovernor, GovernorPolicy, Limits
+        from test_dual_governor import SCOPE, core
+
+        # No program is armed. Exercise the periodic guard against real local governor transitions.
+        for change in ('kill', 'epoch', 'close', 'replace'):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                admission = core()
+                runner = TransactionRunner(admission, DurableFactory(Path(directory)/'journal.json'))
+                try:
+                    limit = Limits(100, 10)
+                    policy = GovernorPolicy(SCOPE, 'local-core', limit, limit, limit)
+                    governor = CoreDualGovernor(admission, runner, policy)
+                    manager = admission.local_operator(Capability.MANAGE)
+                    epoch = governor.start_epoch(manager)
+                    program = SimpleNamespace(stop=Event())
+                    journal = SimpleNamespace(governor=governor)
+                    ctx = SimpleNamespace(runtime=SimpleNamespace(), registry=SimpleNamespace(program=program),
+                                          program=program, epoch=epoch, host=SimpleNamespace(journal=journal),
+                                          reader=admission.local_operator(Capability.READ), governor=governor,
+                                          _bound=lambda: None)
+                    ctx.runtime._spark_turn = ctx
+                    ctx._check_epoch = lambda: CoreTurn._check_epoch(ctx)
+                    CoreTurn.current(ctx)
+                    self.assertFalse(program.stop.is_set())
+                    if change == 'kill':
+                        governor.set_kill(manager, True)
+                    elif change == 'epoch':
+                        governor.start_epoch(manager)
+                    elif change == 'close':
+                        runner.close()
+                    else:
+                        journal.governor = None
+                    with self.assertRaisesRegex(ExactCallError, 'SPARK_PROGRAM_REVOKED'):
+                        CoreTurn.current(ctx)
+                    self.assertTrue(program.stop.is_set())
+                finally:
+                    runner.close()
+                    admission.close()
+
+
 class SessionBoundary(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
