@@ -44,16 +44,16 @@ _COMPONENTS = (
         "_h2_authority.py", "_h2_transport.py", "_h2_observation.py", "_h2_barrier.py", "_h2_bootstrap.py", "_h2_xfce.py", "_h2_remote.py",
         "allowlist.py", "browser.py", "egress.py",
         "p1_launch.py", "profile.py", "session_urls.py", "p1_bridge.py", "p2_route.py",
-        "document.py", "document_pair.py", "document_tabs.py", "c5_e2e.py", "c5_tabs.py", "c5_review.py",
-        "core.py", "manual_return.py", "handover.py", "owner_tools.py", "native_quarantine.py",
+        "document.py", "document_pair.py", "document_tabs.py", "c5_e2e.py", "c5_tabs.py", "c5_review.py", "c5_session.py", "c5_return.py",
+        "core.py", "manual_return.py", "handover.py", "owner_tools.py", "native_quarantine.py", "e2_control.py", "owner_interval.py", "e4_capture.py",
         "download_stream.py", "download_sink.py", "_private_fs.py", "p1_worker.py", "p1_broker.py",
     )),
     "public_navigation.py",
 )
 _CORE_COMPONENTS = ("host_authority_platform/launch_channel.py", "host_authority_platform/image_manifest.py",
-                    "meta_hackathon/runtime_adapter.py",
+                    "meta_hackathon/runtime_adapter.py", "main.py", "mission/question.py", "mission/modular_chat.py",
                     "mission/modular_connect.py", "mission/modular_web_agent.py", "mission/modular_read.py",
-                    "mission/spark_p1_qualification.py", "mission/spark_tool_contract.py", "tools/public_web.py")
+                    "mission/spark_p1_qualification.py", "mission/spark_journey.py", "mission/spark_tool_contract.py", "tools/public_web.py")
 
 
 @dataclass(frozen=True)

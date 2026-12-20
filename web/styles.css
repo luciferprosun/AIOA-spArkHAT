@@ -1473,6 +1473,35 @@ html:has(body.mission-control) { scrollbar-color: #303b56 var(--cosmic-backgroun
   overflow-wrap: anywhere;
 }
 
+.modular-console .owner-review:not([hidden]) {
+  display: grid;
+  gap: .45rem;
+  padding: 1rem;
+  color: #f3f6ff;
+  background: #132339;
+  border: 1px solid #6ba3cf;
+  border-radius: .9rem;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.owner-review bdi {
+  display: inline;
+  white-space: pre-wrap;
+  unicode-bidi: isolate;
+  font: .9rem/1.5 ui-monospace, monospace;
+}
+.owner-actions {
+  display: flex;
+  gap: .65rem;
+  flex-wrap: wrap;
+  margin-top: .5rem;
+}
+.owner-actions button {
+  min-height: 44px;
+  flex: 1 1 10rem;
+}
+.owner-review summary { cursor: pointer; }
+
 .modular-model-controls select {
   min-height: 44px;
 }

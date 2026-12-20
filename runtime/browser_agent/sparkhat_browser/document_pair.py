@@ -19,7 +19,12 @@ from .document import PROFILE, BrokerDocument, _dom_evidence
 
 
 def _inputs(meta, bodies, stop):
-    fields(meta, ('binding', 'expires_ns', 'documents'))
+    expected = ('binding', 'expires_ns', 'documents')
+    if 'retained' in meta:
+        from .c5_session import VERSION
+        require(meta['retained'] == VERSION, 'C5_UNKNOWN_VERSION')
+        expected += ('retained',)
+    fields(meta, expected)
     docs = meta['documents']
     require(type(docs) is list and len(docs) == len(bodies) == 2, 'C5_PAIR_REQUIRED')
     documents = []
@@ -94,6 +99,43 @@ class _Pages:
             fence.confirm(fence.binding, pins)
             return watch.sample(pins, pins[-1].target)
 
+    def heading_digest(self):
+        """Keep the text in the isolated page. Return only a commitment to one visible public h1."""
+        from .document import _dom_pin
+
+        page, response, data = self.handles[1]
+        require(self.browser.page is page and response.frame is page.main_frame, 'C5_HEADING_TARGET')
+        script = """(() => {
+            const all = document.querySelectorAll('h1');
+            const h = all[0];
+            if (all.length !== 1 || h.closest('[hidden],[inert],[aria-hidden=true],form,[contenteditable]')
+                || h.querySelector('input,textarea,select,button,script,style,[hidden],[aria-hidden=true]')
+                || !h.checkVisibility({opacityProperty:true,visibilityProperty:true})
+                || !h.getClientRects().length || document.visibilityState !== 'visible') return null;
+            const text = h.innerText;
+            return text.length <= 512 ? text : null;
+        })()"""
+        session = self.browser.context.new_cdp_session(page)
+        try:
+            self.browser.profile.require_running()
+            before = _dom_pin(session, data['url'])
+            world = session.send('Page.createIsolatedWorld', {'frameId':before[2]})['executionContextId']
+            def capture():
+                self.fence._live(self.fence.binding)
+                reply = session.send('Runtime.evaluate', dict(contextId=world, expression=script, returnByValue=True))
+                value = reply.get('result',{}).get('value')
+                require('exceptionDetails' not in reply and type(value) is str and 0 < len(value) <= 512,
+                        'C5_HEADING_REQUIRED')
+                normalized = ' '.join(value.split())
+                require(0 < len(normalized.encode()) <= 256 and normalized.isprintable(), 'C5_HEADING_REQUIRED')
+                return digest(normalized)
+            heading = capture()
+            require(heading == capture() and before == _dom_pin(session, data['url'])
+                    and self.browser.page is page and not page.is_closed(), 'C5_HEADING_DRIFT')
+            return heading
+        finally:
+            session.detach()
+
     def _reject_download(self, download):
         self.fence.stop.set()
         download.cancel()
@@ -121,17 +163,25 @@ def _render(browser, engine, fence, meta, documents):
     context.route('**/*', pages.route)
     context.route_web_socket('**/*', lambda ws: ws.close(code=1008))
     context.on('serviceworker', lambda *_: fence.stop.set())
-    samples = [pages.open(watch, row, doc) for row, doc in zip(meta['documents'], documents, strict=True)]
-    samples.extend(pages.focus(i, watch) for i in (0, 1))
-    fence.check(fence.binding, pages.pins())
-    watch.stop()
+    extra = {}
+    if 'retained' in meta:
+        from .c5_session import hold_pages
+        samples, extra['tip'] = hold_pages(pages, watch, documents, meta)
+    else:
+        samples = [pages.open(watch, row, doc) for row, doc in zip(meta['documents'], documents, strict=True)]
+        samples.extend(pages.focus(i, watch) for i in (0, 1))
+        fence.check(fence.binding, pages.pins())
+        watch.stop()
     context.close()
     browser._context = browser._page = None
     remaining = cdp.send('Target.getTargets')['targetInfos']
     require(not any(t['type'] == 'page' for t in remaining), 'C5_TARGETS_REMAIN')
-    fence._live(fence.binding)
+    if 'retained' in meta:
+        require(fence.stopped and fence.stop.is_set() and monotonic_ns() < fence.expires, 'C5_STOP_UNKNOWN')
+    else:
+        fence._live(fence.binding)
     return dict(binding=fence.binding, pages=[asdict(p) for p in fence.pages], dom=pages.proofs,
-                samples=samples, **watch.drained())
+                samples=samples, **extra, **watch.drained())
 
 
 def worker():
@@ -160,10 +210,13 @@ def worker():
         finally:
             fence.close()
             engine.close()
+    if 'retained' in meta:
+        from .c5_session import await_terminal
+        await_terminal()
     print(json.dumps(evidence, separators=(',', ':')))
 
 
-def _plan(page, broker, session, protected, request, binding):
+def _plan(page, broker, session, protected, request, binding, *, observed=None):
     """Match both private responses and the published DOM commitments before consuming the claim."""
     from runtime.browser_agent.public_navigation import NavigationRequest, PublicNavigationBroker, _chromium_receipt
     from runtime.memory_patch.contracts.serialization import canonical_sha256
@@ -187,7 +240,8 @@ def _plan(page, broker, session, protected, request, binding):
                 and scope.url == readback.document.final_url
                 and NavigationRequest.from_owner(session, scope.request_id,
                     {'origin': page.origin, 'url': scope.url}, protected) == scope, 'C5_RECEIPT_DRIFT')
-        require(refs.generation == index + 1 and refs.mission == page.spark_references.mission
+        require(type(refs.generation) is int and refs.generation == 1 and refs.tab == scope.request_id
+                and refs.mission == page.spark_references.mission
                 and refs.session == session and refs.dom_sha256 == canonical_sha256(readback.dom)
                 and refs.egress_sha256 == page.egress_sha256 == canonical_sha256(egress)
                 and sha256(body).hexdigest() == readback.document.document_sha256 == refs.document_sha256,
@@ -202,21 +256,34 @@ def _plan(page, broker, session, protected, request, binding):
             and second[2] == page.spark_references and second[2].dom_sha256 == page.dom_sha256
             and len({request.request_id, first[0].request_id, second[0].request_id}) == 3,
             'C5_LINK_CHANGED')
+    task = digest([session, first[2].mission])
+    if observed is not None:
+        from runtime.mission.spark_journey import Observed
+        require(type(observed) is Observed and observed.page is page, 'C5_PAIR_CHANGED')
+        task = observed.current(session, broker)
     require(binding['release'] == digest(egress.source) and binding['core'] == canonical_sha256(egress)
-            and binding['task'] == digest([session, first[2].mission])
+            and binding['task'] == task
             and binding['plan'] == digest(receipts), 'C5_PLAN_DRIFT')
     return rows, tuple(bodies), digest([request.digest, binding, rows, receipts])
 
 
-def _readback(raw, meta, lifecycle, responses):
+def _readback(raw, meta, lifecycle, responses, *, dialogue=None):
     from .c5_tabs import PagePin
     from .document import _checked_dom
 
-    result = json.loads(raw)
-    fields(result, ('binding', 'pages', 'dom', 'samples', 'state', 'event_hash', 'live_verified'))
+    from runtime.host_authority_platform.wire import unique_object, reject_number
+    result = json.loads(raw, object_pairs_hook=unique_object, parse_float=reject_number, parse_constant=reject_number)
+    expected = ('binding', 'pages', 'dom', 'samples', 'state', 'event_hash', 'live_verified')
+    retained = 'retained' in meta
+    require(retained == (dialogue is not None), 'C5_REVIEW_REQUIRED')
+    fields(result, (*expected, 'tip') if retained else expected)
+    if retained:
+        from .c5_session import Dialogue
+        require(type(dialogue) is Dialogue, 'C5_REVIEW_REQUIRED')
+        dialogue.verify_shutdown(result)
     require(result['state'] == 'HELD' and result['live_verified'] is False
             and result['binding'] == digest(meta['binding']) and _seal(result['event_hash'])
-            and len(result['dom']) == len(result['pages']) == 2 and len(result['samples']) == 4,
+            and len(result['dom']) == len(result['pages']) == 2 and len(result['samples']) == (7 if retained else 4),
             'C5_READBACK_UNKNOWN')
     pages = tuple(PagePin(**row) for row in result['pages'])
     a, b = pages
@@ -226,6 +293,10 @@ def _readback(raw, meta, lifecycle, responses):
         dom = _checked_dom(value, lifecycle)
         require(pin.url == digest(doc['url']) and tuple(dom['visible_sha256']) == response[1].dom.visible_sha256,
                 'C5_LINK_CHANGED')
+    if retained:
+        return dict(state='HELD', live_verified=False, binding=result['binding'], pages=result['pages'],
+                    samples=result['samples'], event_hash=result['event_hash'], process_sha256=dom['process_sha256'],
+                    worker_cleanup=lifecycle.cleanup, tip=result['tip'])
     previous = 0
     for sample, slot, count in zip(result['samples'], (0, 1, 0, 1), (1, 2, 2, 2), strict=True):
         fields(sample, ('targets', 'active', 'created_total', 'peak', 'sequence', 'mutations', 'event_hash'))
@@ -240,7 +311,7 @@ def _readback(raw, meta, lifecycle, responses):
                 worker_cleanup=lifecycle.cleanup)
 
 
-def render_pair(route, page, session, protected, binding, cancel, deadline):
+def render_pair(route, page, session, protected, binding, cancel, deadline, *, control=None):
     from contextlib import ExitStack
     from runtime.browser_agent import chrome_process_read as chrome
     from runtime.mission.modular_commander import _browser_slot
@@ -250,10 +321,20 @@ def render_pair(route, page, session, protected, binding, cancel, deadline):
     require(type(route) is NativeRoute and route.operation == PAIR and not route.closed, 'C5_ROUTE_REQUIRED')
     route.check()
     cancel.check(deadline)
-    rows, bodies, effect = _plan(page, route.broker, session, protected, route.request, binding)
+    observed = None
+    if control is not None:
+        from .c5_return import Retained
+        require(type(control) is Retained and control.binding == binding and control.observed.page is page,
+                'C5_PRIVATE_CHANNEL')
+        observed = control.observed
+    rows, bodies, effect = _plan(page, route.broker, session, protected, route.request, binding, observed=observed)
     require(effect == route.effect and route.parent == page.spark_references.snapshot_sha256, 'C5_PLAN_DRIFT')
     meta = dict(documents=rows, binding=binding,
                 expires_ns=min(int(deadline * 1_000_000_000), route.expected['expires_ns']))
+    if control is not None:
+        from .c5_session import VERSION
+        meta['retained'] = VERSION
+        control.start(route, rows, cancel, deadline)
     _inputs(meta, bodies, Event())
     site = reviewed_private_site(route.binding.private_site_sha256)
     lifecycle = chrome.ChromiumLifecycle(cancel)
@@ -273,15 +354,23 @@ def render_pair(route, page, session, protected, binding, cancel, deadline):
                 '--ro-bind-data', str(header), '/document.json',
                 '--ro-bind-data', str(fds[0]), '/response0.bin',
                 '--ro-bind-data', str(fds[1]), '/response1.bin', *chrome._PRIVATE_PROFILE,
-                '--', interpreter, '-B', '-c', chrome._CHROME_ENTRY, interpreter, '-B', '-c',
+                '--', interpreter, '-B', '-c', chrome._LAB_ENTRY if control is not None else chrome._CHROME_ENTRY,
+                interpreter, '-B', '-c',
                 'from runtime.browser_agent.sparkhat_browser.document_pair import worker; worker()']
         try:
             cancel.check(deadline)
-            status, raw, _ = chrome.run_bounded(argv, lifecycle, 20, max_bytes=32768,
-                                                pass_fds=(header, *fds), hard_deadline=deadline)
+            if control is None:
+                status, raw, _ = chrome.run_bounded(argv, lifecycle, 20, max_bytes=32768,
+                                                    pass_fds=(header, *fds), hard_deadline=deadline)
+            else:
+                status, raw, _ = chrome._run_isolated_chromium(
+                    argv, lifecycle, deadline, 32768, (header, *fds), fence=control.lock, terminal=True,
+                    converse=lambda exchange: control.converse(exchange, lifecycle))
         finally:
             if lifecycle.proof.get('command_released') and lifecycle.cleanup != 'VERIFIED':
                 chrome._PREVIEW_CLEANUP_HELD.set()
         cancel.check(deadline)
         require(status == 0 and lifecycle.cleanup == 'VERIFIED', 'C5_CLEANUP_UNKNOWN')
-        return _readback(raw, meta, lifecycle, page.responses)
+        result = _readback(raw, meta, lifecycle, page.responses,
+                           dialogue=control.dialogue if control is not None else None)
+        return control.finish(result) if control is not None else result

@@ -231,9 +231,9 @@ class NativeBoundaryTests(unittest.TestCase):
                               ci_sha256=fixtures._write(layout.ci, dict(fixture.ci, parent=parent, result=result)))
             target.check_ci(layout, release)
 
-        reviewed = "ea86c892e61d81c20adeb38d2fa9d977fb8d461d"
+        reviewed = "2665482e679624397e02f5ae6662cbef6299f568"
         verify(reviewed)
-        for stale in ("a705628a9832978a95fddfe4090ab2b467cba4bb",
+        for stale in ("ea86c892e61d81c20adeb38d2fa9d977fb8d461d", "a705628a9832978a95fddfe4090ab2b467cba4bb",
                       "f25e76f9a5bc933adbfd582a2e83a230fea4f4f3", "9c92f6e3d540da4929119860f27248e8f668f6eb",
                       "37930fc1377ddfec1b3144cbdcd9db0f042b9702", "a8ea57afbceaeb0fd9fddc67dddaf910c956faba"):
             with self.assertRaisesRegex(PlatformHeld, "H2_PUBLICATION_PARENT_DRIFT"):

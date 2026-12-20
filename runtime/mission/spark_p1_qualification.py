@@ -81,6 +81,9 @@ class SparkP1Qualification:
                 self.active = None
 
     def stop(self, owner=None):
+        program = getattr(self.chat.connect, 'program', None)
+        if program is not None and owner in (None, program.session) and not program.stop.is_set():
+            self.chat.connect.stop(program.session)
         if self.egress_binding is not None and owner in (None, self.egress_binding.owner_session):
             self.egress_binding = None
             self._settled_bridge = None
@@ -152,7 +155,11 @@ class SparkP1Qualification:
                     or field and (type(body[field]) is not str or not SHA256.fullmatch(body[field]))):
                 raise ExactCallError('P1_REQUEST_DENIED')
             if action == 'stop':
-                return self.stop(owner) or status
+                bound = self.egress_binding is not None and self.egress_binding.owner_session == owner
+                stopped = self.stop(owner)
+                if bound:
+                    return {'state': 'STOP_REQUESTED', 'trial_consumed': True}
+                return stopped or status
             if action == 'plan':
                 if self.active or status.get('trial_consumed'):
                     raise ExactCallError('P1_PLAN_UNAVAILABLE')

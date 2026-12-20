@@ -999,7 +999,49 @@ class QuestionMission:
             session.identity_sha256, request_id, arguments, session.expires, protected, guard, choose,
             fixture_runner=fixture_runner)
 
+    def manual_interval(self, token, *, lane, profile_sha256, until_ns, channel):
+        """For the protected process manager only. There is deliberately no web route for admission or Resume."""
+        from runtime.browser_agent.sparkhat_browser.owner_interval import ProtectedInterval
+        from runtime.host_authority_platform.launch_channel import ControlLink
+
+        if type(channel) is not ControlLink:
+            raise ExactCallError('OWNER_PROTECTED_LINK')
+        try:
+            with self._lock:
+                session = self._sessions.get(token)
+                chat = self.modular
+                if (not session or chat is None or chat.read_host is None or self.modular_native_host is not None
+                        or len(self._sessions) != 1 or type(until_ns) is not int or until_ns > session.expires * 10**9):
+                    raise ExactCallError('OWNER_ISOLATED_SESSION_REQUIRED')
+                principal = self.core.local_operator(Capability.OWNER_APPROVAL)
+                reader = self.core.local_operator(Capability.READ)
+                host = chat.read_host
+                host.current()
+                epoch = host.journal.governor.inspect(reader)['epoch']
+
+            def guard():
+                if (self._closed or self.runtime.safeguards.kill_switch or self.modular is not chat
+                        or chat.read_host is not host or self._sessions.get(token) is not session
+                        or len(self._sessions) != 1 or session.expires <= time.monotonic()):
+                    raise ExactCallError('OWNER_PAUSE_REVOKED')
+                self.core.require(principal,Capability.OWNER_APPROVAL,scope=self.scope)
+                state = host.journal.governor.inspect(reader)
+                if state['kill'] or state['epoch'] != epoch:
+                    raise ExactCallError('OWNER_PAUSE_REVOKED')
+
+            guard()
+            return ProtectedInterval(gate=chat.connect.interlock,session=session.identity_sha256,
+                                     lane=lane,profile=profile_sha256,until=until_ns,channel=channel,guard=guard).run()
+        finally:
+            channel.close()
+
     def request(self, token, method, path, payload=None):
+        if self.modular is None:
+            return self._request(token,method,path,payload)
+        with self.modular.connect.interlock.traffic(method,path):
+            return self._request(token,method,path,payload)
+
+    def _request(self, token, method, path, payload=None):
         if self.modular is not None:
             from runtime.mission.modular_chat import CHAT, CODING, CONNECTIONS, MISSION, READS, SPARK_P1, WRITES, READ_APPROVAL
 
@@ -1120,12 +1162,39 @@ class QuestionMission:
             if path == READ_APPROVAL:
                 check_connection()
                 return self.modular.read_host.request(session.identity_sha256, principal, method, payload)
-            return self.modular.request(session.identity_sha256, path, payload, session_token=token,
-                                        session_expires=session.expires,
-                                        allowed_hats=principal.hat_ids,
-                                        owner=principal if capability is Capability.OWNER_APPROVAL else None,
-                                        connect_guard=check_connection if path in (CONNECTIONS, SPARK_P1) else None,
-                                        document_guard=check_document if path == CHAT else None)
+            def dispatch(document):
+                return self.modular.request(session.identity_sha256,path,payload,session_token=token,
+                    session_expires=session.expires,allowed_hats=principal.hat_ids,
+                    owner=principal if capability is Capability.OWNER_APPROVAL else None,
+                    connect_guard=check_connection if path in (CONNECTIONS,SPARK_P1) else None,
+                    document_guard=document)
+
+            program = self.modular.connect.program
+            if path == CHAT and (program is not None or self.runtime._spark_turn is not None):
+                if (program is None or p1 is None or read_host is None or self._read_epoch is None
+                        or program.session != session.identity_sha256):
+                    raise ExactCallError('SPARK_PROGRAM_UNBOUND')
+                approver = self.core.local_operator(Capability.OWNER_APPROVAL)
+                def review_guard():
+                    check_document()
+                    self.core.require(approver,Capability.OWNER_APPROVAL,scope=self.scope)
+                    if (self.modular.spark_p1 is not p1 or self.modular.read_host is not read_host
+                            or self.modular.connect.program is not program or program.stop.is_set()):
+                        raise ExactCallError('SPARK_PROGRAM_REVOKED')
+
+                def protected(value):
+                    from runtime.secret_redaction import contains_sensitive_material
+                    return contains_sensitive_material(value) or any(
+                        secret and secret in value for secret in (self.modular.operator_secret,token))
+
+                review_guard()
+                check_p1_broker()
+                state = read_host.journal.governor.inspect(reader)
+                if state['kill'] or state['epoch'] != self._read_epoch:
+                    raise ExactCallError('READ_EPOCH_CHANGED')
+                return self.runtime.run_spark_program(self, program, session.identity_sha256, payload,
+                                                      session.expires, protected, review_guard, dispatch)
+            return dispatch(check_document if path == CHAT else None)
         if self.private_chat_readiness and method != 'GET':
             raise ExactCallError('PRIVATE_CHAT_READINESS_ONLY')
         if self.openrouter_catalog_enabled and method == 'GET' and path in (CATALOG_PATH, REFRESH_PATH):
@@ -1266,6 +1335,8 @@ class QuestionMission:
     def stop_read_requests(self):
         self._stop_accepting()
         with self.modular.lock:
+            if self.modular.connect.program is not None:
+                self.modular.connect.stop(self.modular.connect.program.session)
             for cancel in self.modular.pending.values():
                 cancel.cancel()
 

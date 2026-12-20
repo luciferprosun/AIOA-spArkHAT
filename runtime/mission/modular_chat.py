@@ -238,6 +238,11 @@ class ModularChat:
             else 'HELD' for mode in RuntimeMode},
             'modules': self.modules.view(current_mode, self.swarm is not None and not managed),
             'tools': [], 'automatic_retry': False}
+        if self.read_host is not None and not managed:
+            status['owner_read_review'] = True
+            status['read_only_profile'] = self.read_only
+            if self.web_agent and self.connect.browser_broker is not None and (not self.read_only or self.spark_p1):
+                status['owner_pair_review'] = True
         if self.spark_p1 is not None and not managed:
             status['spark_p1_qualification'] = True
         if managed:
@@ -461,6 +466,18 @@ class ModularChat:
         named_spark = requests_spark_browser(prompt)
         native_spark = (self.read_only and self.spark_p1 is not None and intent.exact_read
                         and not intent.issue and not intent.plan_read and '?' not in intent.exact_read)
+        if self.connect._pair_turns:
+            from runtime.mission.spark_journey import named_pair
+            if (session not in self.connect._pair_turns or body['id'] != self.connect._pair_turns[session][0]
+                    or not native_allowed or not named_spark or not self._spark_ready()
+                    or not named_pair(prompt, denies) or intent.github or intent.capability_question
+                    or intent.skill != Skill.WEB or intent.issue not in (None, 'MOD_EXACT_SOURCE_REQUIRED')
+                    or set(body) != {'id', 'prompt', 'model', 'mode'}
+                    or context is not None or mission is not None or name is not None):
+                raise ExactCallError('SPARK_EXACT_TASK_REQUIRED')
+            # Only spark_browser.read is projected for this private pair. HSCE and both reviews still run.
+            intent = Intent(Skill.CHAT, native_auto=True)
+            native_spark = True
         # Only the existing protected entry points stay in the legacy router.
         # Its public search/URL/continuation predictions cannot select the public tool inventory.
         if (native_allowed and (mission is None or default_mission) and (name is None or name == 'research')
@@ -535,6 +552,12 @@ class ModularChat:
 
     def request(self, session, path, body, *, session_token=None, allowed_hats=frozenset({'research'}),
                 owner=None, session_expires=None, connect_guard=None, document_guard=None, report=None):
+        with self.lock:
+            paused = self.connect.interlock.status(session)
+            if paused and path == PROGRESS:
+                return 200, {'task_id':None,'events':[],'owner_pause':paused}
+            if path != '/api/mod/stop':
+                self.connect.interlock.guard()
         if self.read_only:
             if (path not in (READ, CATALOG, PROGRESS, CHAT, '/api/mod/stop')
                     and not (path == SPARK_P1 and self.spark_p1 is not None)):
@@ -562,7 +585,27 @@ class ModularChat:
         if path == SPARK_P1:
             if self.spark_p1 is None or connect_guard is None:
                 raise ExactCallError('P1_QUALIFICATION_UNAVAILABLE')
-            return 200, self.spark_p1.request(session, body, session_expires, connect_guard)
+            if (self.read_only and type(body) is dict and body.get('action') in
+                    ('show_second','return_first','owner_stop')):
+                if (owner is None or body.get('service') != 'browser_document' or not self._spark_ready()
+                        or self.read_host is None):
+                    raise ExactCallError('C5_OWNER_REQUIRED')
+                connect_guard()
+                self.connect.browser_broker.qualified_egress(session)
+                return self.connect._owner_step(session, body, session_expires, connect_guard)
+            result = self.spark_p1.request(session, body, session_expires, connect_guard)
+            if self.read_only and result.get('trial_consumed'):
+                # Never infer current authority from a receipt on disk.
+                with self.lock:
+                    current = (self.spark_p1.has_current_binding()
+                               and self.spark_p1.egress_binding.owner_session == session
+                               and self._spark_ready())
+                    program = self.connect.program
+                    attached = (current and program is not None and program.session == session
+                                and not program.stop.is_set() and not program.consumed
+                                and time.monotonic_ns() < program.until)
+                    result = dict(result, current_session=current, program_attached=attached)
+            return 200, result
         if path == CATALOG:
             return self.catalog()
         with self.lock:
@@ -572,7 +615,12 @@ class ModularChat:
                 return 200, self.status(allowed_hats=allowed_hats)
             if path == PROGRESS and self.web_agent:
                 task = self.agent_progress.get(session)
-                return 200, {'task_id': task[0], 'events': list(task[1])} if task else {'task_id': None, 'events': []}
+                result = {'task_id': task[0], 'events': list(task[1])} if task else {'task_id': None, 'events': []}
+                if self.read_host is not None and not managed and (not self.read_only or self.spark_p1):
+                    pair = self.connect.pair_status(session)
+                    if pair:
+                        result['c5'] = pair
+                return 200, result
             if path == CODING and self.coding:
                 if body is not None and self.swarm and self.swarm.busy:
                     raise ExactCallError('MOD_BUSY')
@@ -681,6 +729,8 @@ class ModularChat:
                         raise ExactCallError('ZENODO_RECORD_SCOPE')
                     download_scope = record, f'zenodo-{identity}.pdf'
                     zenodo_download = record, filename, summary
+            capture = self.connect.capture_target(session,body.get('id') if type(body) is dict else None,
+                                                  download_scope,zenodo_download)
             if (download_scope or pdf_followup) and denies & {'no_files', 'no_download'}:
                 raise ExactCallError('MOD_AGENT_OWNER_DENY')
             if download_scope:
@@ -824,6 +874,8 @@ class ModularChat:
             zenodo_read = bool(zenodo_query and intent.zenodo_read)
             github_auto = bool(unified and intent.github_tools and 'github' in body)
             download_auto = bool(unified and download_scope and not (zenodo_download and zenodo_download[2]))
+            if capture is not None and not download_auto:
+                raise ExactCallError('E4_EXACT_ONLY')
             capability_auto = bool(unified and intent.capability_question)
             bound_read = bool(unified and intent.exact_read and document_guard)
             plan_read = bool(unified and intent.plan_read)
@@ -1075,11 +1127,20 @@ class ModularChat:
                         spark_only=named_spark,
                     )
                     system = native.instructions()
+                def ports_for_attempt():
+                    if capture is None:
+                        return workspace.download_ports()
+                    with self.lock:
+                        if self.connect._capture is not capture or self.pending.get(session) is not cancel:
+                            raise ExactCallError('E4_ATTEMPT_LOST')
+                        document_guard()
+                        return capture.ports(session,body['id'],*download_scope,workspace.download_ports)
+
                 agent_turn = WebAgentTurn(None if pdf_requested else document_tools, commander,
                                           url_scope=public_urls(prompt) if unified else None,
                                           require_read=unified and intent.skill in (Skill.WEB, Skill.PDF),
                                           bound_document=bound_document, zenodo=zenodo,
-                                          download=(*download_scope, body['id'], workspace.download_ports)
+                                          download=(*download_scope, body['id'], ports_for_attempt)
                                           if download_scope else None, zenodo_download=zenodo_download,
                                           native=native, read_turn=read_turn)
             if coding_mode:
@@ -1247,6 +1308,13 @@ class ModularChat:
                           bound_read or bound_pdf or compatible or download_scope or deterministic or planned_search
                           or native_auto or commander is not None or unified and agent_mode and intent.skill == Skill.WEB)
                       else CancellationToken())
+            if self.connect._pair_turns:
+                if (session not in self.connect._pair_turns or not named_spark or not native_auto
+                        or not agent_turn or not agent_turn.native or not agent_turn.native.spark_document
+                        or not agent_turn.native.spark_only or read_turn is None or managed):
+                    raise ExactCallError('SPARK_PAIR_TURN_CHANGED')
+                self.connect.bind_pair_turn(session, body['id'], read_turn, protected_url, document_guard,
+                                            session_expires)
             # Owner-wide durable fence. Never read or dispatch a previous claim.
             if self.live is None and sum(1 for _ in self.state.glob('turn-*.json')) >= 128:
                 raise ExactCallError('MOD_ITERATION_LIMIT')
@@ -1500,6 +1568,10 @@ class ModularChat:
                     cancel, protected, progress, replacement=intent.github_replacement)
             elif download_auto:
                 reply, finish, agent_state = agent_turn.run_public_download(cancel, protected, progress)
+                if capture is not None and agent_turn.download_receipt:
+                    capture.held(agent_turn.download_receipt)
+                    reply = 'Pomiar E4 oczekuje na niezależny odbiór. Plik pozostaje w kwarantannie.'
+                    agent_state = agent_turn.execution['status'] = 'E4_CAPTURE_HELD'
             elif pdf_followup:
                 try:
                     reply, agent_state, pdf = agent_turn.analyze_verified_pdf(
@@ -1789,11 +1861,14 @@ class ModularChat:
                     response['report_draft'] = broker_report
                 if download_scope and agent_turn.download_receipt:
                     receipt = agent_turn.download_receipt
-                    workspace.downloads[receipt.operation_id] = receipt
-                    response['artifact_draft'] = {
-                        'origin': receipt.origin, 'operation_id': receipt.operation_id, 'name': receipt.name,
-                        'bytes': receipt.size, 'sha256': receipt.sha256, 'media_type': receipt.mime,
-                    }
+                    if capture is not None:
+                        response['e4_capture'] = capture.acknowledge(receipt)
+                    else:
+                        workspace.downloads[receipt.operation_id] = receipt
+                        response['artifact_draft'] = {
+                            'origin': receipt.origin, 'operation_id': receipt.operation_id, 'name': receipt.name,
+                            'bytes': receipt.size, 'sha256': receipt.sha256, 'media_type': receipt.mime,
+                        }
                 if commander:
                     response['commander_results'] = commander.results
                 return 200, response
@@ -2210,6 +2285,7 @@ class ModularChat:
 
     def close(self):
         with self.lock:
+            self.connect.interlock.stop()
             self.closed = True
             if self.swarm and self.swarm.current:
                 self.swarm.stop(self.swarm.current.session)

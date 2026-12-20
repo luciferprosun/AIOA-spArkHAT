@@ -15,7 +15,7 @@ import re
 import threading
 import time
 import traceback
-from contextlib import redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -191,6 +191,7 @@ class AgentRuntime:
             agent_bindings.validate()
         self._agent_bindings = agent_bindings
         self._read_agent = None
+        self._spark_turn = None
         self._agent_closed = False
         self._inspection_only = inspection_only
         self._mission_context = mission_context
@@ -262,11 +263,54 @@ class AgentRuntime:
     def bind_read_agent(self, binding):
         from runtime.mission.read_agent import CoreReadAgent
 
-        if (self._agent_closed or self._read_agent is not None or not self._inspection_only
+        if (self._agent_closed or self._read_agent is not None or self._spark_turn is not None or not self._inspection_only
                 or type(binding) is not CoreReadAgent or binding.core is not self._memory_patch_admission
                 or binding.loop is not self._cpl_service or self.executor is not None):
             raise ValueError('EXISTING_CORE_READ_AGENT_BINDING_REQUIRED')
         self._read_agent = binding
+
+    @contextmanager
+    def bind_spark_program(self, question, program, *, watch):
+        """Borrow one protected READ turn. No separate executor, owner decision or grant."""
+        from providers.exact import ExactCallError
+        from runtime.mission.question import QuestionMission
+        from runtime.mission.spark_journey import CoreTurn, Program
+
+        if (type(question) is not QuestionMission or question.runtime is not self
+                or type(program) is not Program or question.modular is None):
+            raise ExactCallError('SPARK_PROGRAM_UNBOUND')
+        chat = question.modular
+        with ExitStack() as lifetime:
+            # Follow the session -> chat lock order. Never hold either while waiting for the Owner.
+            with question._lock, chat.lock:
+                if self._spark_turn is not None:
+                    raise ExactCallError('SPARK_PROGRAM_BUSY')
+                turn = CoreTurn(self, question, program, watch)
+                lifetime.enter_context(chat.connect.arm_program(program))
+                self._spark_turn = turn
+            try:
+                turn.current()
+                yield
+            finally:
+                with chat.lock:
+                    program.stop.set()
+                    if self._spark_turn is turn:
+                        self._spark_turn = None
+
+    def run_spark_program(self, question, program, session, body, expires, protected, guard, dispatch):
+        from providers.exact import ExactCallError
+        from runtime.mission.spark_journey import CoreTurn
+
+        turn = self._spark_turn
+        if (type(turn) is not CoreTurn or turn.runtime is not self or turn.question is not question
+                or turn.program is not program or program.session != session):
+            raise ExactCallError('SPARK_PROGRAM_UNBOUND')
+
+        def current():
+            guard()
+            turn.current()
+
+        return program.execute(turn.registry, session, body, expires, protected, current, dispatch)
 
     def agent_run(self, *, session=None, principal=None, run_id=None, approval=None, session_expires=None,
                   guest=False):
@@ -397,6 +441,9 @@ class AgentRuntime:
 
     def close(self):
         self._agent_closed = True
+        turn = self._spark_turn
+        if turn is not None:
+            turn.program.stop.set()
         if self._read_agent is not None:
             self._read_agent.close()
         if self._coding_tasks is not None and self._owns_coding_tasks:

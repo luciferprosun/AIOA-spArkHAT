@@ -200,6 +200,7 @@ class ReadTurn:
         self.base = None
         self.ordinal = 0
         self.managed = self.route_guard = self.sealed_receipt = self.verified_result = None
+        self.spark_path = None
         self._terminal = False
         self._active = None
 
@@ -264,7 +265,7 @@ class ReadTurn:
                     warrant_sha256=review.warrant.digest(), target_revision=review.warrant.expected_target_revision)
 
 
-    def _prepare(self, frame, tool, args, outcome, backend, deadline, budget):
+    def _prepare(self, frame, tool, args, outcome, backend, deadline, budget, *, pair_preview=None):
         host = self.host
         host.current()
         self._guard()
@@ -312,6 +313,10 @@ class ReadTurn:
                     base=self.base.digest() if self.base else None, expires=expiry.isoformat(),
                     month=budget.month if brave else None, brave_requests=int(brave), brave_limit=budget.brave_cap if brave else None,
                     nominal_usd='0.005' if brave else '0', risk_units=1)
+        if pair_preview is not None:
+            check(not self.managed and tool == SPARK_READ and pair_preview['target'] == target
+                  and pair_preview['read'] == outcome, 'SPARK_PREVIEW_LOST')
+            view['spark_pair'] = pair_preview
         if self.managed:
             from providers.tool_calling import NATIVE_FIXTURE_FAMILIES
             endpoint, capability_revision, proposal = self.managed
@@ -348,12 +353,23 @@ class ReadTurn:
         try:
             check(not self._terminal and self._active is None, 'READ_TURN_HELD')
             cancel.check(deadline)
-            review = self._prepare(frame, tool, args, outcome, backend, deadline, budget)
+            journey = self.spark_path
+            preview = None
+            if journey is not None:
+                from runtime.mission.spark_journey import Journey
+                check(type(journey) is Journey and journey.turn is self, 'SPARK_PRIVATE_LINK_REQUIRED')
+                preview = journey.preview(frame, tool, args, outcome, cancel, deadline)
+            review = self._prepare(frame, tool, args, outcome, backend, deadline, budget, pair_preview=preview)
             host.wait(self.session, review, cancel, deadline)
             view = json.loads(review.view)
-            with host.gate.hold():
+            check(self.spark_path is journey and view.get('spark_pair') == preview, 'SPARK_PREVIEW_LOST')
+            question = nullcontext()
+            if journey is not None:
+                question = journey.prepare(frame, tool, args, outcome, review, cancel, deadline)
+            with question, host.gate.hold():
                 host.current()
                 check(host._releasing is None, 'READ_BUSY')
+                check(self.spark_path is journey, 'SPARK_PREVIEW_LOST')
                 self._guard()
                 cancel.check(deadline)
                 check(view['arguments'] == args and view['binding'] == digest(frame.journal())

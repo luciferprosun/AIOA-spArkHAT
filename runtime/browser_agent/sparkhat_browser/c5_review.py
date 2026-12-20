@@ -12,6 +12,17 @@ BIND=("release","plan","process","task","profile","core","observer","lease")
 
 
 def inspect(rows,binding):
+    return _inspect(rows, binding, None)
+
+
+def inspect_return(rows, binding, *, subject_sha256, decision_sha256):
+    """The v1 entry point cannot accept the v2 proof or a change of active target."""
+    require(_nonzero(subject_sha256, decision_sha256) and subject_sha256 != decision_sha256,
+            "C5_RETURN_DECISION")
+    return _inspect(rows, binding, (subject_sha256, decision_sha256))
+
+
+def _inspect(rows, binding, focus):
     fields(binding,BIND)
     require(all(_nonzero(v) for v in binding.values()) and binding["observer"]!=binding["core"]
             and type(rows) is list and len(rows)==len(STEPS),"C5_OBSERVATION_REQUIRED")
@@ -19,6 +30,8 @@ def inspect(rows,binding):
     previous="0"*64
     last=0
     pair=active=None
+    ordered=None
+    seen=set()
     for i,(tag,row) in enumerate(zip(STEPS,rows,strict=True)):
         fields(row,("context","previous","sequence","time_ns","event","targets","active",
                     "created_total","peak","lost","changes_after_stop","proof"))
@@ -38,10 +51,26 @@ def inspect(rows,binding):
         if tag=="second":
             require(first in ids,"C5_FIRST_REPLACED")
             pair,active=frozenset(ids),row["active"]
+            if focus is not None:
+                require(ids[0]==first and active==ids[1], "C5_INITIAL_FOCUS")
+                ordered=tuple(ids)
         if tag in ("deny-third","deny-popup","followup","stop"):
+            if focus is not None:
+                require(tuple(ids)==ordered, "C5_RETURN_REORDERED")
+                if tag=="followup":
+                    active=first
             require(frozenset(ids)==pair and row["active"]==active,"C5_TARGET_SWAP")
         proof=row["proof"]
-        if tag.startswith("deny-"):
+        if focus is not None and tag=="followup":
+            fields(proof,("schema","reference","subject_sha256","decision_sha256","from_target",
+                          "to_target","switches","network_requests","renders","new_targets","retries"))
+            require(proof["schema"]=="aioa.live44.c5.focus-result.v2"
+                    and _nonzero(proof["reference"]) and proof["subject_sha256"]==focus[0]
+                    and proof["decision_sha256"]==focus[1] and proof["from_target"]==ordered[1]
+                    and proof["to_target"]==first and uint(proof["switches"],1,1)
+                    and all(uint(proof[k],0,0) for k in ("network_requests","renders","new_targets","retries")),
+                    "C5_RETURN_CHANGED")
+        elif tag.startswith("deny-"):
             fields(proof,("precreation","wire_requests","target_mutations","decision"))
             require(proof["precreation"] is True and uint(proof["wire_requests"],0,0)
                     and uint(proof["target_mutations"],0,0) and _nonzero(proof["decision"]),
@@ -58,5 +87,9 @@ def inspect(rows,binding):
         else:
             fields(proof,("reference",))
             require(_nonzero(proof["reference"]),"C5_PROOF_REFERENCE_MISSING")
+        if focus is not None:
+            ref=proof.get("reference",proof.get("decision",proof.get("stop_readback")))
+            require(ref not in seen and ref not in focus,"C5_PROOF_REPLAY")
+            seen.add(ref)
         previous,last=digest(row),row["time_ns"]
     return dict(last_sha256=previous,coverage="ORDER_AND_COUNTERS_ONLY",status="HELD",live_verified=False)

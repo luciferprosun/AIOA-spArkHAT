@@ -2964,6 +2964,375 @@ const modularSessionStorage = (() => {
   try { return globalThis.sessionStorage; } catch { return undefined; }
 })();
 
+// A read is only proposed by a model. Only a separate, current Owner event can submit the displayed digest.
+function sparkMeasurement(value) {
+  if (value?.state !== 'HELD' || value.live_verified !== false || value.automatic_retry !== false ||
+      value.cleanup !== 'VERIFIED' || typeof value.measurement_sha256 !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(value.measurement_sha256) || /^0+$/.test(value.measurement_sha256)) return null;
+  return {state: 'HELD', live_verified: false, automatic_retry: false, cleanup: 'VERIFIED',
+    measurement_sha256: value.measurement_sha256};
+}
+
+function mountSparkQualification({node, button, details, get, post, isolated}) {
+  const panel = details('Spark Browser P1 qualification');
+  const label = node('p');
+  label.setAttribute('role', 'status');
+  const evidence = node('pre');
+  const actions = node('div');
+  const refresh = button('Odśwież stan P1');
+  const stop = button('STOP • przerwij kwalifikację');
+  stop.classList.add('button-danger');
+  stop.hidden = true;
+  panel.append(label, evidence, actions, refresh, stop);
+  let generation = 0;
+  let pending = false;
+  function show(state, ticket) {
+    const historical = state.trial_consumed && state.state === 'LIVE_PASS' && state.current_session !== true;
+    const hint = !isolated ? '' : historical ? 'Wynik archiwalny. Brak aktywnej sesji P1.' :
+      state.current_session === true ? (state.program_attached === true ?
+        'Host podłączył jedną misję. Nadal wymagane są zgody Core i Guardian.' :
+        'P1 aktywne w tej sesji. Oczekiwanie na chroniony host P2.') : '';
+    label.textContent = [state.state, state.reason, hint].filter(Boolean).join(' · ');
+    evidence.textContent = JSON.stringify(state, null, 2);
+    stop.hidden = state.current_session !== true &&
+      !['PLANNED', 'COMPOSED', 'RUNNING', 'STOP_REQUESTED'].includes(state.state);
+    if (state.trial_consumed || state.current_session === true) return;
+    function action(text, payload) {
+      const control = button(text);
+      control.addEventListener('click', event => {
+        if (!event.isTrusted || control.disabled || pending || ticket !== generation || !panel.open) return;
+        control.disabled = true;
+        void update(payload);
+      });
+      actions.append(control);
+    }
+    const valid = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+    if (state.state === 'PLANNED' && valid(state.plan?.plan_sha256)) {
+      action('Zatwierdź wyłącznie ten plan', {action: 'approve_plan', plan_sha256: state.plan.plan_sha256});
+    } else if (state.state === 'COMPOSED' && valid(state.composition_sha256)) {
+      action('Zatwierdź skład i uruchom 13 kontroli', {action: 'dispatch', composition_sha256: state.composition_sha256});
+    } else if (['READY', 'HELD', 'STOPPED'].includes(state.state) && state.reason !== 'P1_BUSY') {
+      action('Pokaż plan P1', {action: 'plan'});
+    }
+  }
+  async function update(payload) {
+    const stopping = payload?.action === 'stop';
+    if (pending && !stopping) return;
+    const ticket = ++generation;
+    pending = true;
+    actions.replaceChildren();
+    refresh.disabled = true;
+    stop.disabled = stopping;
+    if (payload) {
+      stop.hidden = false;
+      label.textContent = stopping ? 'STOP • oczekiwanie na potwierdzenie' : 'P1 • w toku';
+    }
+    try {
+      const result = payload ? await post('spark-p1', payload) : await get('/api/mod/spark-p1');
+      if (ticket === generation) show(result, ticket);
+    } catch (error) {
+      if (ticket === generation) label.textContent = 'Wynik nieznany. Odśwież stan P1. ' + error.message;
+    } finally {
+      if (ticket === generation) {
+        pending = false;
+        stop.disabled = refresh.disabled = false;
+      }
+    }
+  }
+  panel.addEventListener('toggle', () => { if (panel.open) void update(); });
+  refresh.addEventListener('click', () => void update());
+  stop.addEventListener('click', event => {
+    if (event.isTrusted && !stop.disabled && !stop.hidden) void update({action: 'stop'});
+  });
+  return panel;
+}
+
+function mountReadReview({node, button, details, get, post, status}) {
+  const panel = node('section');
+  panel.className = 'owner-review';
+  panel.setAttribute('aria-label', 'Zgoda na jeden odczyt');
+  panel.setAttribute('aria-live', 'polite');
+  panel.hidden = true;
+  let active = null;
+  let ticket = null;
+  function clear() {
+    if (ticket) {
+      clearTimeout(ticket.expiry);
+      for (const control of ticket.actions) control.disabled = true;
+    }
+    ticket = null;
+    panel.replaceChildren();
+    panel.hidden = true;
+  }
+  function stop() {
+    active = null;
+    clear();
+  }
+  function start(id) {
+    stop();
+    if (/^[0-9a-f]{32}$/.test(id)) active = {id, used: new Set(), reading: false, writing: false};
+  }
+  function entry(name, value) {
+    const field = node('div');
+    const exact = node('bdi', typeof value === 'string' ? value : JSON.stringify(value));
+    exact.dir = 'ltr';
+    field.append(node('strong', name + ' '), exact);
+    return field;
+  }
+  function pairScope(data) {
+    if (!Object.hasOwn(data, 'spark_pair')) return true;
+    const pair = data.spark_pair;
+    const seal = d => typeof d === 'string' && /^[a-f0-9]{64}$/.test(d);
+    if (!pair || typeof pair !== 'object' || Array.isArray(pair)
+        || data.tool !== 'spark_browser.read' || pair.schema !== 'aioa.spark.owner-pair.v2'
+        || pair.target !== data.target || pair.read !== data.outcome || !seal(pair.task_anchor)
+        || pair.method !== 'GET' || pair.automatic_retry !== false) return false;
+    if (pair.read === 1) return pair.operation === data.tool && pair.link === null && data.base === null;
+    const link = pair.link;
+    if (pair.read !== 2 || pair.operation !== 'spark_browser.click' || !link || typeof link !== 'object'
+        || typeof data.base !== 'string' || !data.base || typeof link.label !== 'string' || link.label.length > 120
+        || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(link.label)
+        || !seal(link.snapshot) || !seal(link.receipt)
+        || typeof link.reference !== 'string' || !/^[a-f0-9]{32}$/.test(link.reference)
+        || typeof link.source !== 'string' || link.source === pair.target) return false;
+    const owner = url => /^https:\/\/([a-z0-9.-]+)(?:\/[!-\x7e]*)?$/u.exec(url)?.[1];
+    return Boolean(owner(link.source)) && owner(link.source) === owner(pair.target);
+  }
+  function paint(data, task) {
+    const hash = data.review_digest;
+    const expires = Date.parse(data.expires);
+    if (data.state !== 'REVIEW_REQUIRED' || data.turn !== task.id || task.used.has(hash) || !pairScope(data)
+        || !/^sha256:[0-9a-f]{64}$/.test(hash) || !Number.isFinite(expires) || expires <= Date.now()
+        || ![data.target, data.tool, data.provider, data.scope, data.task, data.model, data.route,
+          data.nominal_usd, data.source?.head, data.source?.seal].every(s => typeof s === 'string' && s)
+        || !Array.isArray(data.constraints) || !data.arguments || typeof data.arguments !== 'object'
+        || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(data.target)
+        || (data.tool === 'spark_browser.read' && (data.arguments.url !== data.target
+          || !data.target.startsWith('https://') || data.provider !== 'spark-brokered-dom'
+          || data.nominal_usd !== '0'))) {
+      clear();
+      return;
+    }
+    const identity = JSON.stringify(data);
+    if (ticket?.identity === identity) return;
+    if (ticket?.hash === hash) {
+      task.used.add(hash);
+      clear();
+      status.textContent = 'Zmienione dane decyzji. Odczyt wstrzymany.';
+      return;
+    }
+    clear();
+    const deny = button('Odmów');
+    const link = data.spark_pair?.link;
+    const approve = button(link ? 'Zatwierdź link i jeden odczyt' : 'Zatwierdź jeden odczyt');
+    const bound = {hash, identity, actions: [deny, approve]};
+    ticket = bound;
+    const audit = details('Zakres decyzji i dowody');
+    for (const [label, value] of [
+      ['Cel', data.goal], ['Zadanie', data.task], ['Tura', data.turn], ['Zakres', data.scope],
+      ['Wynik', data.outcome], ['Ograniczenia', data.constraints], ['Źródło', data.source],
+      ['Wersja', data.revision], ['Epoka', data.epoch], ['Wiązanie', data.binding],
+      ['Limit Brave', data.brave_limit], ['Zapytania Brave', data.brave_requests],
+      ['Jednostki ryzyka', data.risk_units], ['Odcisk decyzji', hash]
+    ]) audit.append(entry(label, value));
+    const actions = node('div');
+    actions.className = 'owner-actions';
+    actions.append(deny, approve);
+    if (link) {
+      panel.append(node('strong', 'Widoczny link z pierwszej strony'), entry('Strona źródłowa', link.source),
+        entry('Etykieta ze strony • niezaufana treść', link.label || 'Brak tekstu'),
+        node('p', 'Zatwierdzasz przejście pod wskazany adres i jeden odczyt GET. Bez ponawiania.'));
+      audit.append(entry('Referencja linku', link.reference), entry('Odcisk pierwszego widoku', link.snapshot),
+        entry('Pokwitowanie pierwszego odczytu', link.receipt));
+    }
+    panel.append(node('strong', 'Jeden odczyt • decyzja Ownera'), entry('Cel odczytu', data.target),
+      entry('Argumenty', data.arguments), entry('Narzędzie', data.tool), entry('Dostawca', data.provider),
+      entry('Model i trasa', [data.model, data.route]), entry('Koszt odczytu (USD)', data.nominal_usd),
+      entry('Ważne do', data.expires), audit, actions);
+    panel.hidden = false;
+    bound.expiry = setTimeout(() => { if (bound === ticket) clear(); }, Math.max(0, expires - Date.now()));
+    async function choose(event, action) {
+      if (!event.isTrusted || active !== task || task.writing || ticket !== bound || task.used.has(hash)) return;
+      if (Date.now() >= expires) { clear(); return; }
+      task.used.add(hash);
+      task.writing = true;
+      clear();
+      try {
+        const result = await post('read-approval', {action, review_digest: hash});
+        if (result.state !== (action === 'approve' ? 'APPROVED' : 'DENIED')) throw Error('READ_UNKNOWN');
+        if (active === task) status.textContent = action === 'approve'
+          ? 'Zgoda przyjęta. Czekam na wynik odczytu.' : 'Odmowa przyjęta.';
+      } catch {
+        if (active === task) {
+          stop();
+          status.textContent = 'Nieznany wynik decyzji. Brak ponowienia. Użyj STOP.';
+        }
+      } finally { task.writing = false; }
+    }
+    deny.addEventListener('click', event => choose(event, 'deny'));
+    approve.addEventListener('click', event => choose(event, 'approve'));
+  }
+  async function poll() {
+    const task = active;
+    if (!task || task.reading || task.writing) return;
+    task.reading = true;
+    const generation = task.used.size;
+    try {
+      const data = await get('/api/mod/read-approval');
+      if (task === active && !task.writing && generation === task.used.size) paint(data, task);
+    } catch {
+      if (task === active && !task.writing && generation === task.used.size) clear();
+    } finally { task.reading = false; }
+  }
+  return {panel, start, poll, stop};
+}
+
+// An existing, privately attached retained pair can only be narrowed here. No URL ever returns to Core.
+function mountPairReview({node, button, get, post, status, controls, isolated}) {
+  const panel = node('section');
+  panel.className = 'owner-review';
+  panel.setAttribute('aria-label', 'Dwie karty w Spark');
+  panel.setAttribute('aria-live', 'polite');
+  panel.hidden = true;
+  const phases = [
+    ['AWAITING_LINK', 'show_second', 'Pokaż zatwierdzony link w drugiej karcie', 'REQUESTED'],
+    ['AWAITING_RETURN', 'return_first', 'Wróć do pierwszej karty', 'REVIEW_REQUIRED'],
+    ['AWAITING_STOP', 'owner_stop', 'STOP • zakończ pokaz', 'STOP_REQUESTED']
+  ];
+  let task = null, ticket = null;
+  function clear() {
+    if (ticket) {
+      ticket.button.disabled = true;
+      clearTimeout(ticket.timer);
+    }
+    ticket = null;
+    panel.replaceChildren();
+    panel.hidden = true;
+  }
+  function stop(message) {
+    if (task) clearTimeout(task.timer);
+    task = null;
+    clear();
+    if (message) status.textContent = message;
+    controls();
+  }
+  function begin(id) {
+    if (task) stop();
+    task = {id, watching:false, index:0, seen:new Set()};
+  }
+  function exact(label, text) {
+    const row = node('div');
+    const value = node('bdi', text);
+    value.dir = 'ltr';
+    row.append(node('strong', label + ' '), value);
+    return row;
+  }
+  function paint(current, p, tick) {
+    if (p.state === 'HELD') { clear(); return; }
+    if (p.state === 'MEASURED_HELD' && current.index === 3 && p.cleanup === 'VERIFIED'
+        && /^[a-f0-9]{64}$/.test(p.measurement_sha256)) {
+      stop('STOP potwierdzony. Sprzątanie zweryfikowane. Pomiar czeka na niezależny odbiór. ' + p.measurement_sha256);
+      return;
+    }
+    const phase = phases[current.index];
+    const hash = p.review_digest;
+    const validUrl = url => typeof url === 'string' && /^https:\/\/[!-\x7e]+$/.test(url);
+    const now = performance.now();
+    const until = Math.min(tick + p.remaining_ms, current.limit);
+    if (!phase || phase[0] !== p.state || !/^[a-f0-9]{64}$/.test(hash) || current.seen.has(hash)
+        || !validUrl(p.first) || !validUrl(p.second) || p.first === p.second || p.network_requests !== 0
+        || p.automatic_retry !== false || !Number.isInteger(p.remaining_ms)
+        || p.remaining_ms < 1 || p.remaining_ms > 20000 || now >= until
+        || (current.index === 0 ? p.heading !== null : typeof p.heading !== 'string' || !p.heading.trim())
+        || !/^[a-f0-9]{32}$/.test(p.task)) throw Error('C5_STALE');
+    const pair = JSON.stringify([p.first,p.second,p.task]);
+    if (current.pair && current.pair !== pair) throw Error('C5_CHANGED');
+    if (current.heading && current.heading !== p.heading) throw Error('C5_CHANGED');
+    current.pair = pair;
+    current.heading = p.heading;
+    current.limit = until;
+    const identity = JSON.stringify([pair,p.heading,hash,p.state]);
+    if (ticket) {
+      if (ticket.identity !== identity) throw Error('C5_CHANGED');
+      return;
+    }
+    const control = button(phase[2]);
+    const bound = {button:control, identity};
+    ticket = bound;
+    const action = node('div');
+    action.className = 'owner-actions';
+    action.append(control);
+    panel.append(node('strong', 'Spark • ' + (current.index + 1) + ' / 3'),
+      node('p', 'Dwa zatwierdzone dokumenty. Pokaz lokalny bez kolejnych żądań sieciowych.'),
+      exact('Pierwsza karta', p.first), exact('Widoczny odnośnik', p.second));
+    if (p.heading) panel.append(exact('Nagłówek h1 z drugiej karty • niezaufana treść', p.heading));
+    if (current.index === 2) panel.append(node('strong', 'Aktywna jest pierwsza karta. Czekam na STOP.'));
+    panel.append(exact('Odcisk decyzji',hash),action);
+    panel.hidden = false;
+    bound.timer = setTimeout(() => {
+      if (ticket === bound) stop('Upłynął czas na decyzję. Brak potwierdzenia zakończenia.');
+    }, until - now);
+    control.addEventListener('click', async event => {
+      if (!event.isTrusted || task !== current || ticket !== bound || current.sending || current.seen.has(hash)) return;
+      if (performance.now() >= current.limit) { stop('Decyzja wygasła.'); return; }
+      clearTimeout(current.timer);
+      current.sending = true;
+      current.seen.add(hash);
+      clear();
+      const request = {service:'browser_document', id:crypto.randomUUID().replaceAll('-', ''),
+        action:phase[1], review_digest:hash};
+      if (request.action === 'return_first') request.text = phase[2];
+      try {
+        const reply = await post(isolated ? 'spark-p1' : 'connections',request);
+        if (task !== current) return;
+        if (reply.state !== phase[3] || reply.automatic_retry !== false
+            || !/^[a-f0-9]{64}$/.test(reply.command_sha256)) throw Error('C5_UNKNOWN');
+        current.index++;
+        status.textContent = current.index === 3 ? 'Żądanie STOP przyjęte. Czekam na potwierdzenie sprzątania.'
+          : 'Decyzja przyjęta. Czekam na wynik kontroli.';
+        current.sending = false;
+        return read(current);
+      } catch {
+        if (task === current) stop('Nieznany wynik decyzji. Bez ponowienia. Użyj STOP.');
+      }
+    });
+  }
+  async function read(current) {
+    if (task !== current || current.sending || current.reading) return;
+    const tick = performance.now();
+    const index = current.index;
+    const end = current.limit + (index === 3 ? 5000 : 0);
+    if (tick >= end) { stop('Nie potwierdzono zakończenia w limicie czasu.'); return; }
+    current.reading = true;
+    try {
+      const {c5} = await get('/api/mod/progress');
+      if (task !== current || current.sending || index !== current.index) return;
+      if (!c5 || c5.turn !== current.id) {
+        stop(current.pair ? 'Brak potwierdzenia pomiaru. Sprawdź stan próby.' : null);
+        return;
+      }
+      paint(current,c5,tick);
+    } catch {
+      if (task === current && !current.sending && index === current.index) {
+        stop('Nie można zweryfikować stanu dwóch kart. Użyj STOP.');
+      }
+    } finally {
+      current.reading = false;
+      if (task === current && !current.sending) {
+        current.timer = setTimeout(() => read(current), current.pair ? 300 : 750);
+      }
+    }
+  }
+  function watch(id) {
+    if (!task || task.id !== id || task.watching) return;
+    task.watching = true;
+    task.limit = performance.now() + 60000;
+    controls();
+    return read(task);
+  }
+  return {panel, stop, begin, watch, busy: () => Boolean(task?.watching)};
+}
+
 async function mountModularChat() {
   function node(tag, value = '') {
     const element = document.createElement(tag);
@@ -3007,11 +3376,16 @@ async function mountModularChat() {
     method: 'POST', body: JSON.stringify(data)
   });
   const view = await jsonFetch('/api/mod/status');
+  const readReview = view.owner_read_review === true ?
+    mountReadReview({node, button, details, get: jsonFetch, post, status}) : null;
+  const readOnly = view.read_only_profile === true;
+  const pairReview = readReview && view.owner_pair_review === true && (!readOnly || view.spark_p1_qualification) ?
+    mountPairReview({node, button, get:jsonFetch, post, status, controls, isolated:readOnly}) : null;
   const activeRelease = view.unified?.release_identity;
   const live = view.transport === 'LIVE';
   const managedCodingModel = view.managed_coding_model;
   const muse = live && !managedCodingModel && ['/', '/index.html'].includes(location.pathname);
-  const workspace = view.agent_workspace ? mountAgentWorkspace(post, explain, (action, operation) => {
+  const workspace = !readOnly && view.agent_workspace ? mountAgentWorkspace(post, explain, (action, operation) => {
     const command = action + ' verified PDF ' + operation;
     if (prompt.value.trim() && prompt.value !== command) {
       status.textContent = 'Your draft is still in the composer. Finish it before selecting a PDF action.';
@@ -3022,7 +3396,7 @@ async function mountModularChat() {
     prompt.focus();
   }) : null;
   const coding = view.coding_workspace ? mountCodingWorkspace(post, explain) : null;
-  const commander = view.commander_workspace
+  const commander = !readOnly && view.commander_workspace
     ? mountCommanderWorkspace(view.commander_workspace, view.github_workspace, runDiagnostic) : null;
   const autonomous = view.modes.SWARM === 'READY' ? mountAutonomousMission(
     post, code => { status.textContent = explain(code); }, view.coding_workspace) : null;
@@ -3053,57 +3427,9 @@ async function mountModularChat() {
   connectionStatus.setAttribute('role', 'status');
   const reloadConnections = button('Refresh connections');
   connections.append(connectionList, reloadConnections, connectionStatus);
-  if (view.spark_p1_qualification) {
-    const qualification = details('Spark Browser P1 qualification');
-    const stateLabel = node('p');
-    stateLabel.setAttribute('role', 'status');
-    const evidence = node('pre');
-    const controls = node('div');
-    const refreshQualification = button('Refresh qualification');
-    const stopQualification = button('STOP qualification');
-    stopQualification.classList.add('button-danger');
-    stopQualification.hidden = true;
-    qualification.append(stateLabel, evidence, controls, refreshQualification, stopQualification);
-    connections.append(qualification);
-
-    function renderQualification(state) {
-      stateLabel.textContent = [state.state, state.reason].filter(Boolean).join(' · ');
-      evidence.textContent = JSON.stringify(state, null, 2);
-      controls.replaceChildren();
-      stopQualification.hidden = !['PLANNED', 'COMPOSED', 'RUNNING', 'STOP_REQUESTED'].includes(state.state);
-      if (state.trial_consumed) return;
-      const addAction = (label, action, fields = {}) => {
-        const control = button(label);
-        control.addEventListener('click', () => {
-          control.disabled = true;
-          if (action === 'dispatch') renderQualification({state: 'RUNNING', ...fields});
-          void updateQualification({action, ...fields});
-        });
-        controls.append(control);
-      };
-      if (state.state === 'PLANNED') {
-        addAction('Approve this plan and prepare composition', 'approve_plan', {plan_sha256: state.plan.plan_sha256});
-      } else if (state.state === 'COMPOSED') {
-        addAction('Approve this composition and run 13 checks', 'dispatch', {composition_sha256: state.composition_sha256});
-      } else if (['READY', 'HELD', 'STOPPED'].includes(state.state) && state.reason !== 'P1_BUSY') {
-        addAction('Review qualification plan', 'plan');
-      }
-    }
-
-    async function updateQualification(payload) {
-      try {
-        const result = payload ? await post('spark-p1', payload) : await jsonFetch('/api/mod/spark-p1');
-        renderQualification(result);
-      } catch (error) {
-        stateLabel.textContent = error.message;
-      }
-    }
-
-    qualification.addEventListener('toggle', () => {
-      if (qualification.open) void updateQualification();
-    });
-    refreshQualification.addEventListener('click', () => void updateQualification());
-    stopQualification.addEventListener('click', () => void updateQualification({action: 'stop'}));
+  if (view.spark_p1_qualification === true && !managedCodingModel) {
+    const qualification = mountSparkQualification({node, button, details, get: jsonFetch, post, isolated: readOnly});
+    (readOnly ? settings : connections).append(qualification);
   }
   const consent = node('div');
   const consentText = node('p');
@@ -3128,7 +3454,7 @@ async function mountModularChat() {
     cpl.append(labeled(role, model));
   }
   if (live) settings.append(labeled('Search catalog', search), refresh);
-  if (!managedCodingModel) settings.append(connections, hats);
+  if (!managedCodingModel && !readOnly) settings.append(connections, hats);
   settings.append(cpl);
   if (autonomous) settings.append(autonomous.configuration);
   const skills = details('Skills');
@@ -3140,7 +3466,7 @@ async function mountModularChat() {
     conversation: view.modes.DIRECT_CHAT,
     public_read: view.modes.AGENT,
     pdf_report: view.modes.AGENT === 'READY' ? view.unified.pdf_renderer : 'HELD',
-    session_files: view.agent_workspace ? 'READY · per-message sharing' : 'HELD',
+    session_files: !readOnly && view.agent_workspace ? 'READY · per-message sharing' : 'HELD',
     scoped_tool: commander ? 'Scoped tools · see readiness in Settings' : 'HELD',
     coding_draft: view.modes.CODING,
     mission: view.modes.SWARM,
@@ -3264,7 +3590,7 @@ async function mountModularChat() {
   }
 
   async function loadConnections() {
-    if (managedCodingModel) return;
+    if (managedCodingModel || readOnly) return;
     try {
       const {services} = await jsonFetch('/api/mod/connections');
       connectionList.replaceChildren();
@@ -3431,7 +3757,7 @@ async function mountModularChat() {
       .test(prompt.value.normalize('NFKD').replace(/\p{M}/gu, ''));
     const localPrompt = view.modes.AGENT === 'READY' &&
       (capabilityPrompt || /\bzenodo\b|https:\/\/|\b(?:verified|zweryfikowany) PDF [a-f0-9]{32}/i.test(prompt.value));
-    send.disabled = sending || connectBusy || active || (!models.value && !githubPrompt && !localPrompt);
+    send.disabled = sending || stopping || pairReview?.busy() || connectBusy || active || (!models.value && (readOnly || (!githubPrompt && !localPrompt)));
     stop.disabled = stopping;
     approveRead.disabled = sending || connectBusy || active;
     models.disabled = search.disabled = sending || active;
@@ -3777,6 +4103,8 @@ async function mountModularChat() {
     panel.append(log, consent, composer, status, activity);
   }
   if (workspace) workspace.show(true);
+  if (readReview) consent.before(readReview.panel);
+  if (pairReview) consent.before(pairReview.panel);
   document.body.append(panel);
   showModels();
   if (live) void loadModels();
@@ -3787,6 +4115,8 @@ async function mountModularChat() {
   }
   stop.addEventListener('click', async () => {
     stopping = true;
+    readReview?.stop();
+    pairReview?.stop();
     readClarification = null;
     clearDocumentActions();
     controls();
@@ -3845,13 +4175,17 @@ async function mountModularChat() {
     coding?.setSending(true);
     status.textContent = 'Waiting for response';
     showActivity([]);
+    readReview?.start(id);
+    pairReview?.begin(id);
     let polling = false;
     const poll = setInterval(async () => {
+      void readReview?.poll();
       if (polling) return;
       polling = true;
       try {
         const task = await jsonFetch('/api/mod/progress');
         if (sending && task.task_id === id) showActivity(task.events);
+        if (sending && task.c5?.turn === id) void pairReview?.watch(id);
       } catch {
         // The reply or mission record remains the source of truth.
       } finally { polling = false; }
@@ -3861,10 +4195,13 @@ async function mountModularChat() {
         mode: managedCodingModel ? 'CODING' : nosanaTurn ? 'DIRECT_CHAT' : 'AUTO'};
       if (request.mode === 'AUTO' && readClarification) request.read_clarification = readClarification;
       readClarification = null;
-      if (!managedCodingModel && !nosanaTurn) Object.assign(request, {workspace: selection,
+      if (!managedCodingModel && !nosanaTurn && !readOnly) Object.assign(request, {workspace: selection,
         repository_context: publicDownload || artifactRequest ? undefined : commander?.context(),
         mission, hat: profile.value || undefined});
       const result = await post('chat', request);
+      const measurement = readOnly ? sparkMeasurement(result.c5_measurement) : null;
+      if (measurement) pairReview?.stop();
+      else void pairReview?.watch(id);
       if (result.state === 'NEEDS_SCOPE') {
         restoreRecovery();
         if (/^[a-f0-9]{32}$/.test(result.read_clarification || '')) readClarification = result.read_clarification;
@@ -3937,7 +4274,13 @@ async function mountModularChat() {
         requested_output_tokens: result.requested_output_tokens, finish_reason: result.finish_reason,
         generation_sha256: result.generation_sha256, usage: result.usage, generations: result.generations,
         page_reads: result.page_reads, tool_receipts: result.tool_receipts, artifact: result.artifact_receipt,
-        report: result.report_receipt});
+        report: result.report_receipt, c5_measurement: measurement || undefined});
+      if (measurement) {
+        activity.open = true;
+        status.textContent = 'STOP potwierdzony. Sprzątanie zweryfikowane. Pomiar czeka na niezależny odbiór. '
+          + measurement.measurement_sha256;
+        return;
+      }
       status.textContent = [labels[skill], result.state,
         result.provider === 'nosana' ? 'Nosana' : '',
         result.cost_usd != null ? result.cost_usd + ' USD' :
@@ -3967,6 +4310,7 @@ async function mountModularChat() {
       if (!beforeDispatch) void checkMission();
     } finally {
       clearInterval(poll);
+      readReview?.stop();
       sending = false;
       coding?.setSending(false);
       controls();

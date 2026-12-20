@@ -231,7 +231,7 @@ def _cleanup_chromium(process, initfd, proof):
     return bool(proof.get('namespace_exited') and proof['group_empty'])
 
 
-def _run_isolated_chromium(argv, cancel, deadline, max_bytes, pass_fds, *, converse=None, fence=None):
+def _run_isolated_chromium(argv, cancel, deadline, max_bytes, pass_fds, *, converse=None, fence=None, terminal=False):
     with ExitStack() as stack:
         info, info_write = _pipe(stack)
         gate_read, gate = _pipe(stack)
@@ -260,7 +260,8 @@ def _run_isolated_chromium(argv, cancel, deadline, max_bytes, pass_fds, *, conve
                     with fence:
                         cancel._parent_cancel.check(deadline)
                         cancel.release(gate, deadline)
-                    _lab_conversation(process, gate, cancel._parent_cancel, deadline, converse, fence)
+                    _lab_conversation(process, gate, cancel._parent_cancel, deadline, converse, fence,
+                                      terminal=terminal)
             raw, stderr = _collect_output(process, cancel, deadline, max_bytes)
         finally:
             try:
@@ -272,7 +273,7 @@ def _run_isolated_chromium(argv, cancel, deadline, max_bytes, pass_fds, *, conve
         return process.returncode, raw, stderr
 
 
-def _lab_conversation(process, gate, cancel, deadline, converse, fence):
+def _lab_conversation(process, gate, cancel, deadline, converse, fence, *, terminal=False):
     pending = bytearray()
     diagnostics = 0
     with selectors.DefaultSelector() as selector:
@@ -304,6 +305,10 @@ def _lab_conversation(process, gate, cancel, deadline, converse, fence):
             return bytes(line)
 
         converse(exchange)
+        # Exclude another command after the final ACK. A retained worker waits for this
+        # EOF before writing its cleanup result, even if the kernel coalesces pipe writes.
+        if terminal:
+            gate.close()
 
 
 def sandbox_command(output, width, height, source_sha):

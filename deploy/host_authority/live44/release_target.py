@@ -11,24 +11,27 @@ from runtime.host_authority_platform.supervisor import _root_bytes
 from runtime.host_authority_platform.wire import require,digest,canonical_bytes
 
 # Pin the immediate Git parent. Never substitute the cumulative review base.
-PARENT="ea86c892e61d81c20adeb38d2fa9d977fb8d461d"
-SUPERSEDED=("a705628a9832978a95fddfe4090ab2b467cba4bb",
+PARENT="2665482e679624397e02f5ae6662cbef6299f568"
+SUPERSEDED=("ea86c892e61d81c20adeb38d2fa9d977fb8d461d", "a705628a9832978a95fddfe4090ab2b467cba4bb",
             "f25e76f9a5bc933adbfd582a2e83a230fea4f4f3", "9c92f6e3d540da4929119860f27248e8f668f6eb",
             "37930fc1377ddfec1b3144cbdcd9db0f042b9702", "a8ea57afbceaeb0fd9fddc67dddaf910c956faba")
-OLD_TREE="dd53dbc5e0c2f350943c47fc00999591ce6d1cd4"
-OLD_COMPONENT="11b1c1454cf177e708f071fb8dc3b5a23cda4e092e85c8e768ac73f829990d19"
+OLD_TREE="9dd82a495db69be17bc9e932a338718a9162309c"
+PRIOR_TREE="dd53dbc5e0c2f350943c47fc00999591ce6d1cd4"
+OLD_COMPONENT="041fd2befddece2fee760ab0f9151930cd282a4fcf0cc7104f75fadcf2f8e4f9"
+PRIOR_COMPONENT="11b1c1454cf177e708f071fb8dc3b5a23cda4e092e85c8e768ac73f829990d19"
 DOMAIN="aioa.live44.h2.reviewed-host-image.v1"
 FILES=("h1_reservation","h2_completion","h2_pending","h2_recovery","h2_subject","native_collector",
        "native_dispatch","native_flow","native_gio","native_receipts","native_roles","protected_core","protected_pair",
        "protected_supervisor","release_target","operator_channels","role_handoff","role_transfer",
-       "cross_uid","role_manager",
+       "cross_uid","role_manager","live44_manager","p2_supervisor","live44_observation",
        "live44_enrollment","live44_custody","live44_review","native_platform",
        "live44_prompt","live44_registry","live44_decisions")
 
 
 def subject(release,component,host_image,enrollment):
     require(type(release) is h._Release and h._hex(release.head,40) and h._hex(release.tree,40)
-            and release.head not in (PARENT, *SUPERSEDED) and release.tree!=OLD_TREE and component!=OLD_COMPONENT
+            and release.head not in (PARENT, *SUPERSEDED) and release.tree not in (OLD_TREE, PRIOR_TREE)
+            and component not in (OLD_COMPONENT, PRIOR_COMPONENT)
             and _nonzero(component,host_image,enrollment,release.publication_sha256,release.ci_sha256,
                          release.manifest_sha256),"H2_NEW_CI_TARGET_REQUIRED")
     return dict(schema=DOMAIN,parent=PARENT,release=asdict(release),component_sha256=component,

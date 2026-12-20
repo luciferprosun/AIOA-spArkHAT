@@ -1,6 +1,6 @@
 """Session-scoped connections on the private Question owner boundary."""
 from dataclasses import dataclass, field, replace
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from functools import partial
@@ -167,12 +167,18 @@ class Connection:
     cancel: CancellationToken | None = field(default=None, repr=False)
     enrollment: Enrollment | None = None
     page: BrowserPage | None = None
+    review: object | None = field(default=None, repr=False)
+    revision: int = field(default=0, repr=False)
+    observed: object | None = field(default=None, repr=False)
+    controller: object | None = field(default=None, repr=False)
+    last_pair: dict | None = field(default=None, repr=False)
 
     def disconnect(self, *, private=False):
         self.grant = self.proposal = None
         self.verified = False
         self.enrollment = None
-        self.page = None
+        self.revision += 1
+        self.page = self.review = self.observed = self.controller = self.last_pair = None
         if private:
             self.result = None
         if self.cancel:
@@ -201,14 +207,129 @@ class ConnectRegistry:
         self.github_app = github_app
         self.browser_broker = browser_broker
         self.sessions: dict[str, dict[Service, Connection]] = {}
+        self._pair_turns = {}
+        self._capture = None
+        self.program = None
+        from runtime.browser_agent.sparkhat_browser.owner_interval import Interlock
+        self.interlock = Interlock(self)
         self.search_clarifications: dict[str, SearchClarification] = {}
 
+    @contextmanager
+    def arm_program(self, program):
+        """One inherited host attachment. Never provision a channel in response to an HTTP field."""
+        from runtime.mission.spark_journey import Program
+        with self.chat.lock:
+            self.interlock.guard()
+            require(type(program) is Program and not program.running and not program.consumed
+                    and not program.stop.is_set() and self.program is None and not self.chat.closed
+                    and self.chat.read_only and self.chat.read_host is not None and self.chat.spark_p1
+                    and not self._pair_turns and self._capture is None and not self.chat.pending
+                    and self.chat._spark_ready() and time.monotonic_ns() < program.until, 'SPARK_PROGRAM_UNBOUND')
+            self.browser_broker.qualified_egress(program.session)
+            self.program = program
+        try:
+            yield
+        finally:
+            with self.chat.lock:
+                if self.program is program:
+                    self.program = None
+                    program.stop.set()
+                    if program.running:
+                        self.stop(program.session)
+                    else:
+                        program.close()
+
+    @contextmanager
+    def capture_for_turn(self, session, capture):
+        """An additional veto for exactly one existing download. Never accepted from HTTP or a tool call."""
+        from runtime.browser_agent.sparkhat_browser.e4_capture import Capture
+        with self.chat.lock:
+            self.interlock.guard()
+            require(type(capture) is Capture and self._capture is None and not self._pair_turns and self.program is None
+                    and not self.chat.closed and not self.chat.pending and not self.chat.read_only
+                    and capture.lane == 'broker' and capture.scope.owner_session == session
+                    and capture.fence is None and not capture._used, 'E4_UNBOUND')
+            capture.current()
+            capture.fence = self.chat.lock
+            self._capture = capture
+        try:
+            yield
+        except BaseException:
+            capture.abort()
+            raise
+        finally:
+            with self.chat.lock:
+                if self._capture is capture:
+                    self._capture = None
+                else:
+                    capture.abort()
+                if session in self.chat.pending or self.chat.closed:
+                    capture.stop.set()
+                capture.finish_turn()
+
+    def capture_target(self, session, turn, target, zenodo):
+        capture = self._capture
+        if capture is not None:
+            require(capture.scope.owner_session == session and turn == capture.operation and not zenodo
+                    and target == (capture.scope.urls[0],capture.plan.name) and not capture._used, 'E4_EXACT_ONLY')
+            capture.current()
+        return capture
+
+    @contextmanager
+    def pair_for_turn(self, session, turn_id, channels):
+        """One private host call around the ordinary owner turn. Never take channels from body fields."""
+        from runtime.browser_agent.sparkhat_browser.p2_route import ReviewChannel
+        with self.chat.lock:
+            self.interlock.guard()
+            require(not self.chat.closed and not self.chat.pending and not self._pair_turns and self._capture is None
+                    and type(turn_id) is str and REQUEST_ID.fullmatch(turn_id) and turn_id != '0'*32
+                    and type(channels) is tuple and len(channels) == 2
+                    and all(type(ch) is ReviewChannel and not ch.used for ch in channels)
+                    and len({ch.link.identity for ch in channels}) == 2, 'SPARK_PRIVATE_LINK_REQUIRED')
+            self.browser_broker.qualified_egress(session)
+            conn = self._connection(session, Service.BROWSER_DOCUMENT)
+            require(conn.page is None and conn.review is None and conn.observed is None
+                    and not conn.cancel and not conn.grant, 'SPARK_PAIR_BUSY')
+            self._pair_turns[session] = (turn_id, channels, conn.revision)
+        try:
+            yield
+        except BaseException:
+            with self.chat.lock:
+                if conn.revision == self._pair_turns[session][2]:
+                    conn.disconnect()
+            raise
+        finally:
+            with self.chat.lock:
+                self._pair_turns.pop(session, None)
+                if conn.observed is None:
+                    conn.page = None
+                for ch in channels:
+                    if not ch.used:
+                        ch.used = True
+                        ch.link.close()
+
+    def bind_pair_turn(self, session, turn_id, read_turn, protected, guard, expires):
+        from runtime.mission.spark_journey import Journey
+        target, channels, revision = self._pair_turns[session]
+        require(target == turn_id and self._connection(session, Service.BROWSER_DOCUMENT).revision == revision
+                and read_turn is not None and read_turn.spark_path is None, 'SPARK_PAIR_TURN_CHANGED')
+        read_turn.spark_path = Journey(self, read_turn, channels, guard, protected, expires)
+
     def stop(self, session):
+        self.interlock.stop()
+        if self.program and self.program.session == session:
+            self.program.stop.set()
+        if self._capture is not None and self._capture.scope.owner_session == session:
+            self._capture.stop.set()
         self.search_clarifications.pop(session, None)
         for service, connection in self.sessions.get(session, {}).items():
             connection.disconnect(private=service is Service.GITHUB_PRIVATE)
 
     def prune(self, sessions):
+        if self.program and self.program.session not in sessions:
+            self.program.stop.set()
+        if self.interlock.active and self.interlock.active.session not in sessions:
+            self.interlock.stop()
         for owner_session, item in tuple(self.search_clarifications.items()):
             if owner_session not in sessions or item.grant.expires <= time.monotonic():
                 self.search_clarifications.pop(owner_session, None)
@@ -217,8 +338,10 @@ class ConnectRegistry:
             del self.sessions[session]
         for connections in self.sessions.values():
             browser = connections.get(Service.BROWSER_DOCUMENT)
+            if browser and browser.review and browser.review.deadline_ns <= time.monotonic_ns():
+                browser.review = None
             if browser and browser.page and browser.page.expires <= time.monotonic():
-                browser.page = None
+                browser.page = browser.observed = None
 
     def remember_search(self, session, model, turn, message, expires, previous=None):
         deadline = min(expires, previous.grant.expires if previous else time.monotonic() + 120)
@@ -274,6 +397,7 @@ class ConnectRegistry:
 
     def agent_document(self, session, request_id, urls, protected, guard, *, transport=public_navigation.TRANSPORT,
                        exact_query=False, require_spark=False):
+        self.interlock.guard()
         require(guard is not None, 'CONNECT_OWNER_REQUIRED')
         guard()
         read, verify = self.document_readers(transport)
@@ -367,7 +491,24 @@ class ConnectRegistry:
                                  'agent_actions': OWNER_TOOL_BINDING_UNVERIFIED,
                              }} if service is Service.BROWSER else {}),
                              **({'enrollment': enrollment.view() if enrollment else None} if account else {})})
-        return {'services': services}
+        result = {'services': services}
+        pair = self.pair_status(session)
+        if pair:
+            result['c5'] = pair
+        return result
+
+    def pair_status(self, session):
+        """Under chat.lock. Polling a decision does not probe other services or change grants."""
+        current = self.sessions.get(session, {}).get(Service.BROWSER_DOCUMENT)
+        if not current:
+            return None
+        if not current.observed:
+            return dict(current.last_pair) if current.last_pair else None
+        if current.controller and current.cancel and self.chat.pending.get(session) is current.cancel:
+            ready = current.controller.view(session)
+            if ready:
+                return ready
+        return dict(state='HELD', turn=current.observed.frame.turn_id, automatic_retry=False)
 
     def preview(self, session, target, expires, protected):
         repo, branch, path = target
@@ -417,7 +558,13 @@ class ConnectRegistry:
         return path
 
     def request(self, session, body, expires, protected, guard):
+        with self.interlock.traffic('POST',PATH):
+            return self._dispatch(session,body,expires,protected,guard)
+
+    def _dispatch(self, session, body, expires, protected, guard):
         if type(body) is dict and body.get('service') == Service.BROWSER_DOCUMENT:
+            if body.get('action') in ('show_second','return_first','owner_stop'):
+                return self._owner_step(session, body, expires, guard)
             return self._browser_document(session, body, expires, protected, guard)
         with self.chat.lock:
             require(not self.chat.closed, 'QUESTION_SESSION_REQUIRED')
@@ -559,11 +706,283 @@ class ConnectRegistry:
                 self.chat.pending.pop(session)
                 self.chat._release_writer()
 
-    def _browser_document(self, session, body, expires, protected, guard):
+    def _spark_link(self, session, body, protected, broker):
+        """Resolve the same opaque reference at preparation and again just before use."""
+        require(set(body) == {'action', 'id', 'service', 'operation', 'arguments', 'scope'}
+                and type(body['arguments']) is dict, 'SPARK_ARGUMENTS_DENIED')
+        call = spark.SparkToolCall(spark.CLICK, tuple(body['arguments'].items()))
+        require(call.valid(), 'SPARK_ARGUMENTS_DENIED')
+        connection = self._connection(session, Service.BROWSER_DOCUMENT)
+        page = connection.page
+        require(page and page.broker is broker and page.transport == public_navigation.CHROMIUM_TRANSPORT
+                and time.monotonic() < page.expires
+                and page.spark_references is not None, 'SPARK_REFERENCE_DENIED')
+        references = page.spark_references
+        live = not broker.offline_chromium
+        if live:
+            require(page.dom_sha256 and references.generation == 1 and len(page.responses) <= 1
+                    and page.egress_sha256 == canonical_sha256(broker.qualified_egress(session)),
+                    'SPARK_REFERENCE_DENIED')
+        target = references.resolve_link(call, session=session, origin=page.origin,
+                                         dom_sha256=page.dom_sha256, egress_sha256=page.egress_sha256)
+        require(target is not None, 'SPARK_REFERENCE_DENIED')
+        require(body['scope'] == {'method': 'GET', 'url': target}, 'SPARK_LINK_SCOPE_DENIED')
+        require(not self.chat.pending and not (self.chat.swarm and self.chat.swarm.busy)
+                and self.chat.coding_thread is None, 'MOD_BUSY')
+        request = public_navigation.NavigationRequest.from_owner(
+            session, body['id'], {'url': target, 'origin': page.origin}, protected)
+        return connection, page, references, call, target, request, live
+
+    def controlled_disclosure(self, session, admission, expires, protected, guard):
+        """E2 private host entry. Requires the original active Core, one sealed read and a separate warrant."""
+        from runtime.browser_agent.sparkhat_browser import e2_control as e2
+        require(type(admission) is e2.Interaction and callable(guard) and callable(protected)
+                and expires is not None, 'E2_NATIVE_REQUIRED')
+        with self.chat.lock:
+            self.interlock.guard()
+            guard()
+            conn = self._connection(session,Service.BROWSER_DOCUMENT)
+            page = conn.page
+            require(not self.chat.closed and not self.chat.pending and not self._pair_turns and not self.program
+                    and self._capture is None and not (self.chat.swarm and self.chat.swarm.busy)
+                    and self.chat.coding_thread is None and not conn.review and not conn.cancel and not conn.controller
+                    and not conn.observed and not conn.grant and page is not None and page.broker is self.browser_broker
+                    and not admission.spent and time.monotonic() < expires,'E2_BUSY')
+            approved = admission.verify(page,session,protected)
+            admission.spent = True
+            limit = min(expires,page.expires,approved['expires_ns']/1e9,time.monotonic()+12)
+            claim = dict(id=approved['id'],operation=e2.SCOPE,subject_sha256=canonical_sha256(approved),
+                         signature_chain=admission.claim,automatic_retry=False,state='CLAIMED')
+            def active():
+                with self.chat.lock:
+                    self.interlock.guard()
+                    guard()
+                    require(not self.chat.closed and self.browser_broker is page.broker and conn.cancel is token
+                            and self.chat.pending.get(session) is token and not conn.page,'E2_REVOKED')
+
+            class Token(GuardedCancellation):
+                @property
+                def cancelled(self):
+                    if super().cancelled:
+                        return True
+                    try:
+                        active()
+                        admission.current()
+                    except Exception:
+                        self._signal()
+                        return True
+                    return False
+
+            token = Token(active)
+            path = self._claim(approved['id'],claim)
+            conn.page = None
+            self.chat.pending[session] = conn.cancel = token
+        try:
+            result = e2._run(admission,approved,page.responses[0][3],token,limit,self.chat.lock)
+            with self.chat.lock:
+                token.check(limit)
+                self._settle_lab_claim(path,{**claim,'state':'HELD','measurement':result})
+                return dict(state='HELD',live_verified=False,automatic_retry=False,
+                            measurement_sha256=canonical_sha256(result),cleanup=result['cleanup'])
+        except Exception as error:
+            if isinstance(error,ExactCallError) and error.code == 'BROWSER_RECEIPT_WRITE_UNKNOWN':
+                raise
+            with self.chat.lock:
+                self._settle_lab_claim(path,{**claim,'state':'UNKNOWN'})
+            raise ExactCallError('E2_UNKNOWN') from None
+        finally:
+            with self.chat.lock:
+                if conn.cancel is token:
+                    conn.cancel = None
+                if self.chat.pending.get(session) is token:
+                    self.chat.pending.pop(session)
+                self.chat._release_writer()
+            admission.close()
+
+    def retained_pair(self, session, body, expires, protected, guard, channel, *, witness, observer_pin, decisions):
+        """One private controller attached to an already settled task. The web API cannot bind peers."""
+        from runtime.browser_agent.sparkhat_browser.c5_return import Retained
+        from runtime.browser_agent.sparkhat_browser.p2_route import PAIR, ReviewChannel
+        with self.chat.lock:
+            require(not self.chat.closed and callable(guard) and not self.chat.pending and not self._pair_turns
+                    and type(channel) is ReviewChannel and not channel.used
+                    and type(body) is dict and body.get('operation') == PAIR and 'retained' not in body,
+                    'C5_PRIVATE_CHANNEL')
+            guard()
+            conn = self._connection(session, Service.BROWSER_DOCUMENT)
+            _, tasks = self.chat.public_context.get(session, (None, ()))
+            require(tasks and conn.observed is not None and conn.observed.page is conn.page
+                    and conn.controller is None and conn.review is None, 'C5_SETTLED_PAIR_REQUIRED')
+            pair = conn.observed
+            task = pair.current(session, self.browser_broker)
+            control = Retained(observed=pair, binding=body['binding'], owner_session=session, settled=tasks[-1],
+                               witness=witness, observer_pin=observer_pin, decisions=decisions, lock=self.chat.lock,
+                               protected=protected)
+            from runtime.browser_agent.sparkhat_browser.c5_return import commitments
+            question = dict(body, retained=commitments(pair,tasks[-1],task))
+            conn.controller = control
+            conn.last_pair = None
+        try:
+            status, measurement = self.review_and_dispatch(session, question, expires, protected, guard, channel)
+            with self.chat.lock:
+                guard()
+                require(conn.controller is control and conn.observed is pair and control.done and status == 200
+                        and measurement['cleanup'] == 'VERIFIED' and measurement['state'] == 'HELD'
+                        and measurement['live_verified'] is False, 'C5_RELEASE_UNVERIFIED')
+                conn.last_pair = dict(state='MEASURED_HELD',turn=pair.frame.turn_id,automatic_retry=False,
+                                      cleanup=measurement['cleanup'],measurement_sha256=measurement['measurement_sha256'])
+                return status, measurement
+        finally:
+            with self.chat.lock:
+                if conn.controller is control:
+                    conn.controller = conn.observed = conn.page = None
+                control.close()
+
+    def _owner_step(self, session, body, expires, guard):
+        from runtime.browser_agent.sparkhat_browser.c5_return import Retained
+        from runtime.host_authority_platform import PlatformHeld
+        with self.chat.lock:
+            require(not self.chat.closed and callable(guard) and expires is not None and expires > time.monotonic()
+                    and type(body.get('id')) is str and REQUEST_ID.fullmatch(body['id']), 'C5_OWNER_REQUIRED')
+            guard()
+            conn = self._connection(session, Service.BROWSER_DOCUMENT)
+            control = conn.controller
+            require(type(control) is Retained and conn.cancel is not None and control.view(session)
+                    and self.chat.pending.get(session) is conn.cancel
+                    and type(body['id']) is str and REQUEST_ID.fullmatch(body['id'])
+                    and not os.path.lexists(self._claim_path(body['id']))
+                    and not os.path.lexists(self.chat.state / ('turn-' + body['id'] + '.json')),
+                    'C5_NOT_WAITING')
+            try:
+                return 202, control.offer(session, body)
+            except (TypeError, ValueError, KeyError, OSError, PlatformHeld):
+                raise ExactCallError('C5_CONTINUATION_DENIED') from None
+
+    @staticmethod
+    def _observed_pair(conn, body):
+        if conn.controller is None:
+            require('retained' not in body and conn.observed is None, 'C5_PRIVATE_CHANNEL')
+            return None
+        from runtime.browser_agent.sparkhat_browser.c5_return import commitments
+        ctrl = conn.controller
+        pair = conn.observed
+        require(pair is not None and pair is ctrl.observed and pair.page is conn.page
+                and ctrl.binding == body['binding'] and body.get('retained') ==
+                commitments(pair,ctrl.settled,ctrl.binding['task']),
+                'C5_PAIR_CHANGED')
+        return pair
+
+    def review_and_dispatch(self, session, body, expires, protected, guard, channel):
+        """For the protected Core only. One attempt, no fallback on channel loss or STOP."""
+        from runtime.browser_agent.sparkhat_browser import p2_route
+        from runtime.host_authority_platform import PlatformHeld
+        require(type(channel) is p2_route.ReviewChannel, 'SPARK_PRIVATE_LINK_REQUIRED')
+        try:
+            # Freeze input before calling external owner/session guards.
+            frozen = json.loads(p2_route.canonical_bytes(body))
+            pending = self.prepare_spark(session, frozen, expires, protected, guard, _private=True)
+        except (ValueError, TypeError, RecursionError):
+            raise ExactCallError('SPARK_P2_PREPARATION_DENIED') from None
+        started = False
+
+        def current():
+            with self.chat.lock:
+                guard()
+                conn = self.sessions.get(session, {}).get(Service.BROWSER_DOCUMENT)
+                require(not self.chat.closed and conn is not None and conn.review is pending
+                        and conn.page is pending.page and self.browser_broker is pending.broker
+                        and not self.chat.pending and not conn.grant and not conn.cancel
+                        and time.monotonic_ns() < pending.deadline_ns, 'SPARK_P2_REVOKED')
+
+        try:
+            # Never keep the chat lock while waiting for a private role or a cleanup acknowledgement.
+            with channel.publication(pending, frozen, current) as seal:
+                current()
+                started = True
+                result = self._browser_document(session, frozen, expires, protected, guard,
+                                                ticket=(pending, seal, channel))
+            return result
+        except (PlatformHeld, OSError, TypeError, KeyError, ValueError, RecursionError):
+            raise ExactCallError('SPARK_P2_RECONCILE_REQUIRED' if started else 'SPARK_P2_REVOKED') from None
+        finally:
+            with self.chat.lock:
+                conn = self.sessions.get(session, {}).get(Service.BROWSER_DOCUMENT)
+                if conn is not None and conn.review is pending:
+                    conn.review = None
+
+    def prepare_spark(self, session, body, expires, protected, guard, *, _private=False):
+        """Private Core handoff. No request path, signer, reservation or browser operation here."""
+        from runtime.browser_agent.sparkhat_browser import document_pair, p2_route
+        from runtime.browser_agent.sparkhat_browser._h2_http import _Held
+        with self.chat.lock:
+            self.interlock.guard()
+            require(not self.chat.closed and callable(guard) and callable(protected)
+                    and expires is not None and expires > time.monotonic(), 'CONNECT_OWNER_REQUIRED')
+            conn = self._connection(session, Service.BROWSER_DOCUMENT)
+            revision = conn.revision
+            guard()
+            broker = self.browser_broker
+            require(type(body) is dict and body.get('service') == Service.BROWSER_DOCUMENT
+                    and type(broker) is public_navigation.PublicNavigationBroker
+                    and broker.spark_enabled and not broker.offline_chromium,
+                    public_navigation.LINK_QUALIFICATION_REQUIRED)
+            page = conn.page
+            require(not self.chat.pending and not (self.chat.swarm and self.chat.swarm.busy)
+                    and self.chat.coding_thread is None and not conn.grant and not conn.cancel,
+                    'MOD_BUSY')
+            require(conn.review is None, 'SPARK_P2_REVIEW_PENDING')
+            key = body.get('action'), body.get('operation')
+            try:
+                if key == ('read', public_navigation.CHROMIUM_OPERATION):
+                    require(set(body) == {'service','action','operation','id','arguments','navigation'}
+                            and body['navigation'] in ('spark_p2', 'spark_p2_pair'), 'SPARK_ARGUMENTS_DENIED')
+                    request = public_navigation.NavigationRequest.from_owner(
+                        session, body['id'], body['arguments'], protected)
+                    op, parent, effect = spark.READ, None, request.digest
+                elif key == ('approve', spark.CLICK):
+                    _, _, refs, call, _, request, _ = self._spark_link(session, body, protected, broker)
+                    op, parent = spark.CLICK, refs.snapshot_sha256
+                    effect = p2_route.link_effect(request, call, page)
+                    expires = min(expires, page.expires)
+                elif key == ('approve', p2_route.PAIR):
+                    require(set(body) - {'retained'} == {'service','action','operation','id','arguments','binding'}
+                            and page and page.expires > time.monotonic() and type(body['binding']) is dict,
+                            'C5_PAIR_REQUIRED')
+                    request = public_navigation.NavigationRequest.from_owner(
+                        session, body['id'], body['arguments'], protected)
+                    observed = self._observed_pair(conn, body)
+                    _, _, effect = document_pair._plan(page, broker, session, protected, request,
+                                                       body['binding'], observed=observed)
+                    op, parent = p2_route.PAIR, page.spark_references.snapshot_sha256
+                    expires = min(expires, page.expires)
+                else:
+                    raise ExactCallError('SPARK_ARGUMENTS_DENIED')
+                require(not os.path.lexists(self._claim_path(request.request_id)), 'CONNECT_NO_REPLAY')
+                review = p2_route.prepare(broker, page, body, request, op, parent, effect, expires)
+            except (TypeError, ValueError, KeyError, OSError, _Held, RecursionError):
+                raise ExactCallError('SPARK_P2_PREPARATION_DENIED') from None
+            guard()
+            require(not self.chat.closed and self.browser_broker is broker and conn.page is page
+                    and self.sessions.get(session, {}).get(Service.BROWSER_DOCUMENT) is conn
+                    and conn.revision == revision and not conn.grant and not conn.cancel
+                    and conn.review is None and not self.chat.pending and time.monotonic_ns() < review.deadline_ns,
+                    'SPARK_P2_PREPARATION_CHANGED')
+            conn.review = review
+            return review if _private else review.subject_bytes
+
+    @staticmethod
+    def _take_review(conn, body, broker, request, operation, parent, effect, ticket):
+        from runtime.browser_agent.sparkhat_browser.p2_route import Prepared
+        review, conn.review = conn.review, None
+        require(type(review) is Prepared, 'SPARK_P2_PREPARATION_REQUIRED')
+        require(ticket is None or ticket[0] is review, 'SPARK_P2_PREPARATION_CHANGED')
+        return review.consume(body, conn.page, broker, request, operation, parent, effect, ticket)
+
+    def _browser_document(self, session, body, expires, protected, guard, *, ticket=None):
         if body.get('action') == 'approve' and body.get('operation') == 'spark_browser.render_pair':
-            return self._approve_pair(session, body, expires, protected, guard)
+            return self._approve_pair(session, body, expires, protected, guard, ticket=ticket)
         if body.get('action') == 'approve' and body.get('operation') == spark.CLICK:
-            return self._approve_spark_link(session, body, expires, protected, guard)
+            return self._approve_spark_link(session, body, expires, protected, guard, ticket=ticket)
         with self.chat.lock:
             require(not self.chat.closed, 'QUESTION_SESSION_REQUIRED')
             require(guard is not None, 'CONNECT_OWNER_REQUIRED')
@@ -589,10 +1008,10 @@ class ConnectRegistry:
             if 'navigation' in body:
                 semantic = transport == public_navigation.CHROMIUM_TRANSPORT and broker.offline_chromium
                 if previous in ('spark_p2', 'spark_p2_pair'):
-                    from runtime.browser_agent.sparkhat_browser.p2_route import NativeRoute
                     require(transport == public_navigation.CHROMIUM_TRANSPORT and broker.spark_enabled
                             and not broker.offline_chromium, public_navigation.LINK_QUALIFICATION_REQUIRED)
-                    route = NativeRoute(broker, request, spark.READ, None, request.digest)
+                    route = self._take_review(connection, body, broker, request, spark.READ, None, request.digest,
+                                              ticket)
                     read, verify = partial(read, require_spark=True), partial(verify, require_spark=True)
                     expires = min(expires, time.monotonic() + GRANT_SECONDS)
                     step = DocumentLinkStep(request.url, request.origin, semantic=True, send_fence=self.chat.lock)
@@ -708,7 +1127,7 @@ class ConnectRegistry:
                     self.chat.pending.pop(session)
                 self.chat._release_writer()
 
-    def _approve_spark_link(self, session, body, expires, protected, guard):
+    def _approve_spark_link(self, session, body, expires, protected, guard, *, ticket=None):
         """One approved GET. A live click requires a new native decision for the current snapshot."""
         with self.chat.lock:
             require(not self.chat.closed, 'QUESTION_SESSION_REQUIRED')
@@ -719,29 +1138,8 @@ class ConnectRegistry:
             require(type(broker) is public_navigation.PublicNavigationBroker
                     and (broker.offline_chromium or broker.spark_enabled),
                     public_navigation.LINK_QUALIFICATION_REQUIRED)
-            require(set(body) == {'action', 'id', 'service', 'operation', 'arguments', 'scope'}
-                    and type(body['arguments']) is dict, 'SPARK_ARGUMENTS_DENIED')
-            call = spark.SparkToolCall(spark.CLICK, tuple(body['arguments'].items()))
-            require(call.valid(), 'SPARK_ARGUMENTS_DENIED')
-            connection = self._connection(session, Service.BROWSER_DOCUMENT)
-            page = connection.page
-            require(page and page.broker is broker and page.transport == public_navigation.CHROMIUM_TRANSPORT
-                    and time.monotonic() < page.expires
-                    and page.spark_references is not None, 'SPARK_REFERENCE_DENIED')
-            references = page.spark_references
-            live = not broker.offline_chromium
-            if live:
-                require(page.dom_sha256 and references.generation == 1
-                        and page.egress_sha256 == canonical_sha256(broker.qualified_egress(session)),
-                        'SPARK_REFERENCE_DENIED')
-            target = references.resolve_link(call, session=session, origin=page.origin,
-                                             dom_sha256=page.dom_sha256, egress_sha256=page.egress_sha256)
-            require(target is not None, 'SPARK_REFERENCE_DENIED')
-            require(body['scope'] == {'method': 'GET', 'url': target}, 'SPARK_LINK_SCOPE_DENIED')
-            require(not self.chat.pending and not (self.chat.swarm and self.chat.swarm.busy)
-                    and self.chat.coding_thread is None, 'MOD_BUSY')
-            request = public_navigation.NavigationRequest.from_owner(
-                session, body['id'], {'url': target, 'origin': page.origin}, protected)
+            connection, page, references, call, target, request, live = self._spark_link(
+                session, body, protected, broker)
             deadline = min(expires, page.expires, time.monotonic() + 10)
             grant = Grant(request.request_id, deadline, SPARK_LINK, (target,))
             mode = 'SPARK_BROKERED_DOM' if live else 'OFFLINE_FIXTURE'
@@ -750,12 +1148,10 @@ class ConnectRegistry:
                      'effect_sha256': references.effect_digest(grant, call, target)}
             route = None
             if live:
-                from runtime.browser_agent.sparkhat_browser.p2_route import NativeRoute
-                intent = canonical_sha256({'request': request.digest, 'call': call.evidence(),
-                                           'document': page.dom_sha256, 'parent': page.receipt_sha256,
-                                           'mission': references.mission, 'tab': references.tab,
-                                           'generation': references.generation})
-                route = NativeRoute(broker, request, spark.CLICK, references.snapshot_sha256, intent)
+                from runtime.browser_agent.sparkhat_browser.p2_route import link_effect
+                intent = link_effect(request, call, page)
+                route = self._take_review(connection, body, broker, request, spark.CLICK,
+                                          references.snapshot_sha256, intent, ticket)
                 claim.update(native_route_sha256=route.seal, intent_sha256=intent,
                              parent_snapshot_sha256=references.snapshot_sha256, egress_sha256=page.egress_sha256)
             path = self._claim(grant.id, claim)
@@ -787,8 +1183,8 @@ class ConnectRegistry:
             broker.verify_render(request, readback, protected=protected, require_spark=live, exact_fixture=not live)
             cancel.check(deadline)
             observation, next_references = spark.document_snapshot(
-                request, readback.document, step, mission=references.mission, protected=protected, previous=references,
-                rendered=readback if live else None)
+                request, readback.document, step, mission=references.mission, protected=protected,
+                previous=None if step._keep_for_pair else references, rendered=readback if live else None)
             return spark.SparkObservation(observation, mode, readback.receipt['receipt_sha256'])
 
         step = DocumentLinkStep(target, page.origin, page.pins, semantic=True, send_fence=self.chat.lock)
@@ -802,7 +1198,9 @@ class ConnectRegistry:
                 receipt = {**claim, 'state': 'OBSERVED', 'spark_receipt_sha256': outcome['receipt']['receipt_sha256'],
                            'readback_sha256': readback.receipt['receipt_sha256']}
                 if route is not None:
-                    require(next_references.generation == 2 and next_references.dom_sha256 != page.dom_sha256
+                    expected_slot = (request.request_id, 1) if step._keep_for_pair else (references.tab, 2)
+                    require((next_references.tab, next_references.generation) == expected_slot
+                            and next_references.dom_sha256 != page.dom_sha256
                             and next_references.egress_sha256 == page.egress_sha256, 'SPARK_DOM_PROOF_INVALID')
                     receipt.update(snapshot_sha256=next_references.snapshot_sha256,
                                    dom_sha256=next_references.dom_sha256)
@@ -831,16 +1229,16 @@ class ConnectRegistry:
                     self.chat.pending.pop(session)
                 self.chat._release_writer()
 
-    def _approve_pair(self, session, body, expires, protected, guard):
+    def _approve_pair(self, session, body, expires, protected, guard, *, ticket=None):
         """One networkless C5 observation. Never grants another read or settles C5."""
         from runtime.browser_agent.sparkhat_browser import document_pair
-        from runtime.browser_agent.sparkhat_browser.p2_route import NativeRoute, PAIR
+        from runtime.browser_agent.sparkhat_browser.p2_route import PAIR
 
         with self.chat.lock:
             require(callable(guard) and not self.chat.closed and expires is not None
                     and expires > time.monotonic(), 'CONNECT_OWNER_REQUIRED')
             guard()
-            require(set(body) == {'action', 'id', 'service', 'operation', 'arguments', 'binding'}
+            require(set(body) - {'retained'} == {'action', 'id', 'service', 'operation', 'arguments', 'binding'}
                     and type(body['binding']) is dict, 'SPARK_ARGUMENTS_DENIED')
             binding = dict(body['binding'])
             request = public_navigation.NavigationRequest.from_owner(session, body['id'], body['arguments'], protected)
@@ -851,10 +1249,14 @@ class ConnectRegistry:
             require(not self.chat.pending and not (self.chat.swarm and self.chat.swarm.busy)
                     and self.chat.coding_thread is None and not connection.grant, 'MOD_BUSY')
             try:
-                _, _, effect = document_pair._plan(page, broker, session, protected, request, binding)
+                observed = self._observed_pair(connection, body)
+                control = connection.controller
+                _, _, effect = document_pair._plan(page, broker, session, protected, request, binding,
+                                                   observed=observed)
             except (TypeError, ValueError, KeyError):
                 raise ExactCallError('C5_PAIR_DENIED') from None
-            route = NativeRoute(broker, request, PAIR, page.spark_references.snapshot_sha256, effect)
+            route = self._take_review(connection, body, broker, request, PAIR,
+                                      page.spark_references.snapshot_sha256, effect, ticket)
             deadline = min(page.expires, expires, route.expected['expires_ns'] / 1e9, time.monotonic() + 20)
             claim = dict(id=request.request_id, operation=PAIR, native_route_sha256=route.seal,
                          state='CLAIMED', automatic_retry=False, effect_sha256=effect)
@@ -883,10 +1285,14 @@ class ConnectRegistry:
             connection.page = None
             self.chat.pending[session] = connection.cancel = cancel
         try:
-            result = document_pair.render_pair(route, page, session, protected, binding, cancel, deadline)
+            result = document_pair.render_pair(route, page, session, protected, binding, cancel, deadline,
+                                               control=control)
             with self.chat.lock:
                 cancel.check(deadline)
                 self._settle_lab_claim(path, {**claim, 'state': 'HELD', 'measurement': result})
+                if control is not None:
+                    return 200, dict(state='HELD', live_verified=False, automatic_retry=False,
+                                     measurement_sha256=canonical_sha256(result), cleanup=result['worker_cleanup'])
                 return 200, result
         except Exception as error:
             if isinstance(error, ExactCallError) and error.code == 'BROWSER_RECEIPT_WRITE_UNKNOWN':
@@ -909,6 +1315,7 @@ class ConnectRegistry:
         from runtime.mission import modular_commander as commander
 
         with self.chat.lock:
+            self.interlock.guard()
             require(not self.chat.closed, 'QUESTION_SESSION_REQUIRED')
             require(callable(guard), 'CONNECT_OWNER_REQUIRED')
             require(expires is not None and expires > time.monotonic(), 'CONNECT_EXPIRED')

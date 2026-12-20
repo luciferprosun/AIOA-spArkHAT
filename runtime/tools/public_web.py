@@ -330,6 +330,11 @@ def download_public(url, name, operation_id, sink, budget, cancel, deadline, *,
                 rf'/api/records/{_ZENODO_ID}/files/[^/]+/content', parsed.path)
             or not name.endswith('.pdf')):
         raise ExactCallError('ZENODO_FILE_SCOPE')
+    from runtime.browser_agent.sparkhat_browser.e4_capture import _BoundBudget
+    measured = type(budget) is _BoundBudget
+    if measured and (not exact or expected_zenodo_size is not None
+                     or sink is not budget.sink or name != budget.owner.plan.name):
+        raise ExactCallError('DOWNLOAD_SCOPE')
     deadline = min(deadline, budget.deadline)
 
     def check():
@@ -346,6 +351,8 @@ def download_public(url, name, operation_id, sink, budget, cancel, deadline, *,
 
     def admit_exact(method, target):
         check()
+        if measured:
+            budget.admit(operation_id,method,target)
         if method != 'GET' or target != url:
             raise ExactCallError('DOWNLOAD_SCOPE')
 
@@ -397,6 +404,7 @@ def download_public(url, name, operation_id, sink, budget, cancel, deadline, *,
         with budget.reserve(check) as capture_reserved:
             return _get(url, cancel, deadline, origin=f'https://{parsed.hostname}', protected=protected,
                         allowed_urls=allow_url, file_response=capture, offline_wire=offline_wire,
+                        **({'send_fence':budget.owner.fence} if measured else {}),
                         **({'request_admission': admit_exact} if exact else {}))
     except DownloadRejected as error:
         raise ExactCallError(str(error)) from None
