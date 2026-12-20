@@ -231,9 +231,9 @@ class NativeBoundaryTests(unittest.TestCase):
                               ci_sha256=fixtures._write(layout.ci, dict(fixture.ci, parent=parent, result=result)))
             target.check_ci(layout, release)
 
-        reviewed = "ff6148df3a7ec42fe48460c1a94bdd85d2b1887c"
+        reviewed = "ee44d93f603858fabdd343c22527801410e9ab73"
         verify(reviewed)
-        for stale in ("2665482e679624397e02f5ae6662cbef6299f568",
+        for stale in ("ff6148df3a7ec42fe48460c1a94bdd85d2b1887c", "2665482e679624397e02f5ae6662cbef6299f568",
                       "ea86c892e61d81c20adeb38d2fa9d977fb8d461d", "a705628a9832978a95fddfe4090ab2b467cba4bb",
                       "f25e76f9a5bc933adbfd582a2e83a230fea4f4f3", "9c92f6e3d540da4929119860f27248e8f668f6eb",
                       "37930fc1377ddfec1b3144cbdcd9db0f042b9702", "a8ea57afbceaeb0fd9fddc67dddaf910c956faba"):
@@ -251,6 +251,7 @@ class NativeBoundaryTests(unittest.TestCase):
         from dataclasses import replace
         for rel,c in ((replace(release,head=target.PARENT),comp),(replace(release,tree=target.OLD_TREE),comp),
                       *((replace(release,head=head),comp) for head in target.SUPERSEDED),
+                      (replace(release,tree=target.FAILED_PARENT_TREE),comp),
                       (replace(release,tree=target.PREVIOUS_TREE),comp),
                       (replace(release,tree=target.PRIOR_TREE),comp), (release,target.OLD_COMPONENT),
                       (release,target.PREVIOUS_COMPONENT), (release,target.PRIOR_COMPONENT), (release,"0"*64)):
