@@ -3385,7 +3385,13 @@ async function mountModularChat() {
     for (const child of document.body.children) child.hidden = true;
     const report = lab.summary_only === true;
     const complete = report ? 'PRIVATE_LAB_REPORT_COMPLETE' : 'PRIVATE_LAB_COMPLETE';
-    const scope = node('p', lab.model + ' · OpenRouter · ' + (report ? '1 generacja' : 'maks. 2 generacje') + ' · 0 USD');
+    const paid = lab.paid === true;
+    const validPrice = value => typeof value === 'string' && /^0\.[0-9]{1,18}$/.test(value) && Number(value) > 0;
+    if (paid && (!report || !validPrice(lab.ceiling_usd) || Number(lab.ceiling_usd) > 0.001)) {
+      throw new Error('LAB_BUDGET_DENIED');
+    }
+    const scope = node('p', lab.model + ' · OpenRouter · ' + (report ? '1 generacja' : 'maks. 2 generacje')
+      + (paid ? ' · maks. ' + lab.ceiling_usd + ' USD' : ' · 0 USD'));
     const note = node('p', (report ? 'Odpowiedź z zapisanego odczytu. Chromium pozostanie zamknięte. '
       : 'Prywatny Browser Lab. Chromium działa bez sieci. ')
       + 'Model otrzyma tylko poniższe zadanie, komunikat podglądu i nazwy odwiedzonych stron.');
@@ -3394,9 +3400,10 @@ async function mountModularChat() {
     composer.querySelector('.composer-actions').append(stop);
     prompt.value = lab.prompt;
     prompt.readOnly = true;
-    send.textContent = report ? 'Zapytaj o zapisany wynik' : 'Uruchom jeden raz';
-    send.disabled = lab.ready !== true;
-    status.textContent = send.disabled ? 'Profil zajęty lub wykorzystany. Ponowienie jest zablokowane.' : '';
+    send.textContent = paid ? 'Wyślij jedno płatne pytanie' : report ? 'Zapytaj o zapisany wynik' : 'Uruchom jeden raz';
+    send.disabled = lab.ready !== true || (paid && lab.funded !== true);
+    status.textContent = paid && !lab.funded ? 'Brak dostępnego budżetu na odpowiedź.'
+      : send.disabled ? 'Profil zajęty lub wykorzystany. Ponowienie jest zablokowane.' : '';
     let stopped = false;
     stop.addEventListener('click', async () => {
       stopped = true;
@@ -3435,12 +3442,23 @@ async function mountModularChat() {
         const result = await post('chat', {id, mode: 'AUTO', model: lab.model,
           prompt: lab.prompt, browser_lab: lab.profile});
         if (stopped) return;
+        const charge = result.cost_usd;
+        const billingOK = paid ? validPrice(charge) && Number(charge) <= Number(lab.ceiling_usd)
+          && result.model === lab.model && result.ceiling_usd === lab.ceiling_usd && result.provider === 'openrouter'
+          && result.automatic_retry === false && result.actions?.length === 0
+          && result.generations?.length === 1 && result.generations[0].cost_usd === charge
+          && result.generations[0].role === 'SYNTHESIZER' && result.generations[0].identity === 'EXACT_MATCH'
+          && result.agent_usage?.model?.length === 1 && result.agent_usage.model[0].state === 'OBSERVED'
+          && result.agent_usage.model[0].charged_usd === charge
+          && result.agent_usage.model[0].request_sha256 === result.generations[0].request_sha256
+          : charge === '0';
         if (result.id !== id || result.profile !== lab.profile || result.state !== complete
-            || result.live44 !== false || result.cost_usd !== '0') throw new Error('LAB_RECEIPT_DENIED');
+            || result.live44 !== false || !billingOK) throw new Error('LAB_RECEIPT_DENIED');
         addMessage('AIOA spArkHAT · ' + result.model, result.reply);
         showActivity(result.events, {actions: result.actions, observed: result.observed,
           generations: result.generations, browser_receipt_sha256: result.browser_receipt_sha256});
-        status.textContent = (report ? 'Zapisany odczyt' : 'Chromium zamknięte') + ' · 0 USD · pokaz prywatny bez LIVE44';
+        status.textContent = (report ? 'Zapisany odczyt' : 'Chromium zamknięte')
+          + ' · ' + charge + ' USD · pokaz prywatny bez LIVE44';
       } catch (error) {
         if (stopped) return;
         const dom = error.labReadback;

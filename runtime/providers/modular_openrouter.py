@@ -226,6 +226,82 @@ class ModularOpenRouter:
         ModelEntrypoint.observe(request, receipt, usage=value.usage, cost=value.cost_usd)
         return value
 
+    def generate_lab_summary(self, request, cancel, deadline, *, budget, ceiling):
+        """One advisory call via the existing priced CPL transport. No tools or agent loop."""
+        from runtime.mission.agent_identity import InvocationRole
+        from runtime.mission.model_entrypoint import InvocationPhase, ModelEntrypoint
+
+        request.validate()
+        context = request.invocation
+        if (context is None or context.role != InvocationRole.SYNTHESIZER or context.phase != InvocationPhase.FINAL
+                or context.grant.names or request.response_schema_json or request.direct_chat
+                or request.free_openrouter_route or request.provider_connection_id != 'openrouter'
+                or request.transport_scope != 'LIVE' or request.requested_model != 'openai/gpt-4.1-mini'
+                or request.max_input_tokens > 1536 or request.max_output_tokens > 128
+                or budget.model or not Decimal(0) < ceiling <= Decimal('0.001')):
+            raise ExactCallError('LAB_REPORT_ONLY')
+        if min(budget.turn_cap, budget.month_cap) < ceiling:
+            raise ExactCallError('MOD_AGENT_COST_LIMIT')
+
+        def guard():
+            cancel.check(deadline)
+
+        # A stale catalogue, a default router or an unknown extra charge cannot fund a report.
+        guard()
+        with self._refresh:
+            key = read_openrouter_api_key()
+            view = discover(lambda: key, scoped=True, guard=guard, required_remaining_usd=ceiling)
+            guard()
+            row = next((r for r in view['models'] if r['id'] == request.requested_model), None)
+            if (view['reason'] or view['authentication_status'] != 'AUTHENTICATION_VERIFIED'
+                    or not row or row['kind'] != 'EXACT' or row['price_class'] != 'PAID'
+                    or 'text' not in row['input_modalities'] or 'text' not in row['output_modalities']
+                    or 'max_completion_tokens' not in row['supported_parameters']):
+                raise ExactCallError(view['reason'] or 'MOD_MODEL_UNAVAILABLE')
+            prices = _agent_prices(row)
+            rates = {k: Decimal(v) for k, v in prices.items()}
+            for name, price in row['pricing_usd'].items():
+                if name in rates or price == '0':
+                    continue
+                if name != 'input_cache_read' or price is None or Decimal(price) > rates['prompt']:
+                    raise ExactCallError('MOD_AGENT_PRICE_UNKNOWN')
+            reserve = (rates['prompt'] * request.max_input_tokens + rates['completion'] * request.max_output_tokens)
+            if (not 0 < rates['prompt'] <= Decimal('0.0000004')
+                    or not 0 < rates['completion'] <= Decimal('0.0000016')
+                    or rates['request'] or reserve > ceiling):
+                raise ExactCallError('MOD_AGENT_COST_LIMIT')
+            receipt = None
+
+            def before_send(body):
+                nonlocal receipt
+                guard()
+                if receipt is not None or budget.model or read_openrouter_api_key() != key:
+                    raise ExactCallError('LAB_REPORT_CHANGED')
+                receipt = ModelEntrypoint.wire(request, body)
+                budget.reserve_model(reserve, receipt)
+                guard()
+
+            # The live provider is dedicated to this profile. Clear the entry even on STOP.
+            self._catalog = {row['id']: row}
+            try:
+                result = self.generate_cpl(request, cancel, deadline, model_id=row['id'],
+                                           prices=prices, before_send=before_send)
+                if receipt is None or budget.model_state() != 'POST_INTENT':
+                    raise ExactCallError('LAB_RESERVATION_REQUIRED')
+                budget.settle_model(receipt, 'OBSERVED', cost=result.cost_usd, usage=result.usage)
+                guard()
+                return result
+            except BaseException as error:
+                if receipt is not None and budget.model_state() == 'POST_INTENT':
+                    status = error.safe_metadata.get('http_status') if isinstance(error, ExactCallError) else None
+                    rejected = (status in (400, 401, 403, 404, 405, 413, 415, 422, 429)
+                                and error.code == f'PROVIDER_HTTP_{status}')
+                    budget.settle_model(receipt, 'REJECTED' if rejected else 'UNKNOWN',
+                                        reason=error.code if isinstance(error, ExactCallError) else 'MOD_OUTCOME_UNKNOWN')
+                raise
+            finally:
+                self._catalog = {}
+
     @staticmethod
     def supports_agent(model):
         return ModelCapabilities.from_catalog('openrouter', model).supports_choice('auto')

@@ -293,7 +293,35 @@ def _paid_question_route(payload, credential):
     return result
 
 
-def discover(resolve, *, guard=None, review_paid_question=False, scoped=False):
+def _require_capacity(payload, minimum):
+    """Check all account ceilings without returning key or balance data to a caller."""
+    def amount(value):
+        if type(value) not in (int, Decimal) or not Decimal(value).is_finite():
+            raise ExactCallError('MOD_AGENT_BUDGET_UNAVAILABLE')
+        return Decimal(value)
+
+    try:
+        account = payload['data']
+        limits = []
+        if account['limit'] is not None:
+            limits.extend((amount(account['limit']), amount(account['limit_remaining'])))
+        elif account['limit_remaining'] is not None:
+            raise ValueError
+        budgets = account.get('budgets', [])
+        if type(budgets) is not list:
+            raise ValueError
+        for item in [*budgets, account.get('effective_budget')]:
+            if item is not None:
+                limits.append(amount(item['remaining_usd']))
+        if not limits or amount(minimum) <= 0:
+            raise ValueError
+        if min(limits) < minimum:
+            raise ExactCallError('MOD_AGENT_COST_LIMIT')
+    except (ValueError, KeyError, TypeError, ArithmeticError):
+        raise ExactCallError('MOD_AGENT_BUDGET_UNAVAILABLE') from None
+
+
+def discover(resolve, *, guard=None, review_paid_question=False, scoped=False, required_remaining_usd=None):
     """Fetch once in order, and retain only the allowlisted metadata projection."""
     guard = guard if guard is not None else lambda: None
     path = SCOPED_MODELS_PATH if scoped else MODELS_PATH
@@ -306,6 +334,8 @@ def discover(resolve, *, guard=None, review_paid_question=False, scoped=False):
         credential = 'BOUND'
         account = _read_json(KEY_PATH, key, deadline, guard)
         _validate_key_response(account)
+        if required_remaining_usd is not None:
+            _require_capacity(account, required_remaining_usd)
         authentication = 'AUTHENTICATION_VERIFIED'
         models, omitted = normalize_models(_read_json(path, key, deadline, guard), credential=key)
         guard()

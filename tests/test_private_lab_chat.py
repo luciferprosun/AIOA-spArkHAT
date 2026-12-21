@@ -305,3 +305,183 @@ def test_stop_prevents_partial_release_on_terminal_throttle(lab):
     with pytest.raises(ExactCallError, match='CANCELLED'):
         lab.send()
     assert json.loads(lab.q.modular.connect._claim_path(LAB.PROFILE).read_text())['state'] == 'STOPPED'
+
+
+@pytest.fixture
+def paid(lab, tmp_path, monkeypatch):
+    """Synthetic unit-only provider frames and DOM, no network or access to the user's files."""
+    from providers import modular_openrouter as transport, openrouter_catalog as catalog
+
+    def reject(index):
+        if index:
+            raise ExactCallError('PROVIDER_HTTP_429', safe_metadata={'http_status': 429})
+
+    lab.on_call = reject
+    assert lab.send()[0] == 429
+    registry = lab.q.modular.connect
+    old = json.loads(registry._claim_path(LAB.PROFILE).read_text())
+    browser = json.loads(registry._claim_path(lab.body['id']).read_text())
+    raw = json.dumps({'turn': old, 'browser': browser}).encode()
+    receipt = browser['receipt']
+    file = tmp_path / 'pinned.json'
+    file.write_bytes(raw)
+    file.chmod(0o400)
+    pins = [str(file), hashlib.sha256(raw).hexdigest(), receipt['source_sha'], receipt['capsule_digest']]
+    private = tmp_path / 'paid'
+    private.mkdir(mode=0o700)
+    (private / 'operator.env').write_text('AIOA_QUESTION_TOKEN=' + 'd' * 64 + '\n')
+    (private / 'operator.env').chmod(0o600)
+    monkeypatch.setattr(commander, 'run_agent_lab', lambda *_a, **_kw: pytest.fail('must not launch'))
+    monkeypatch.setattr(transport, 'read_openrouter_api_key', lambda: 'TEST_ONLY_DONT_SEND')
+    for key in ('AIOA_AGENT_TURN_USD', 'AIOA_AGENT_MONTHLY_USD'):
+        monkeypatch.setenv(key, '0.001')
+    account = {'data': {'usage': 0, 'is_free_tier': False, 'limit': 1, 'limit_remaining': 1}}
+    rates = {'prompt': '0.0000004', 'completion': '0.0000016', 'input_cache_read': '0.0000001'}
+    model = {'id': LAB.PAID_MODEL, 'name': 'unit', 'pricing': rates,
+             'architecture': {'input_modalities': ['text'], 'output_modalities': ['text']},
+             'supported_parameters': ['max_completion_tokens']}
+    result = {'id': 'gen-test-summary', 'model': LAB.PAID_MODEL,
+              'choices': [{'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': ANSWER}}],
+              'usage': {'cost': '0.0001408', 'prompt_tokens': 320, 'completion_tokens': 8, 'total_tokens': 328}}
+    reads, posts = [], []
+
+    def read(path, key, deadline, guard):
+        guard()
+        assert key == 'TEST_ONLY_DONT_SEND'
+        assert path in (catalog.KEY_PATH, catalog.SCOPED_MODELS_PATH)
+        reads.append(path)
+        return account if path == catalog.KEY_PATH else {'data': [model]}
+
+    def complete(body, key, limit, cancel, deadline, *, before_send):
+        assert key == 'TEST_ONLY_DONT_SEND'
+        data = json.loads(body)
+        assert set(data) == {'model', 'messages', 'provider', 'plugins', 'max_completion_tokens', 'n', 'stream'}
+        assert data['max_completion_tokens'] == 128 and data['model'] == LAB.PAID_MODEL
+        assert data['provider'] == {'allow_fallbacks': False, 'require_parameters': True,
+                                    'max_price': {'prompt': '0.4', 'completion': '1.6', 'request': '0'}}
+        assert all(not x['enabled'] for x in data['plugins'])
+        assert len(data['messages']) == 2 and 'SYNTHESIZER' in data['messages'][0]['content']
+        assert data['messages'][1]['content'] == LAB.GOAL + '\n' + json.dumps(old['observed'], ensure_ascii=False)
+        assert not any(v.encode() in body for v in (str(file), pins[1], key, token, 'd' * 64))
+        current.before_reserve()
+        before_send()
+        pending = json.loads(current.ledger.read_text())['agent_usage']['model']
+        assert len(pending) == 1 and pending[0]['state'] == 'POST_INTENT'
+        assert pending[0]['request_sha256'] == hashlib.sha256(body).hexdigest()
+        assert pending[0]['charged_usd'] == pending[0]['reserved_usd'] == '0.0008192'
+        posts.append(pending[0])
+        current.after_reserve()
+        return json.dumps(result).encode()
+
+    monkeypatch.setattr(catalog, '_read_json', read)
+    monkeypatch.setattr(transport, '_complete', complete)
+    args = webapp._parser().parse_args(['--modular-question', 'LIVE', '--state-dir', str(private),
+                                        '--private-lab-report', *pins])
+    with webapp._modular_question(args) as q:
+        token = q.create_session()['token']
+        view = q.request(token, 'GET', READ)[1]['private_lab']
+        assert view['paid'] and view['funded'] and view['ready'] and view['summary_only']
+        assert view['model'] == LAB.PAID_MODEL and not q.modular.web_agent and not q.modular.agent_loop
+        assert q.modular.nosana is None and not q.modular.allow_test
+        payload = dict(lab.body, id='c' * 32, model=LAB.PAID_MODEL, browser_lab=LAB.PAID_REPORT)
+        current = SimpleNamespace(account=account['data'], model=model, result=result, pins=pins,
+            q=q, token=token, reads=reads, posts=posts, before_reserve=lambda: None, after_reserve=lambda: None,
+            ledger=q.modular.state / ('turn-' + payload['id'] + '.json'),
+            claim=q.modular.connect._claim_path(LAB.PROFILE), private=private,
+            send=lambda **kw: q.request(token, 'POST', CHAT, dict(payload, **kw)),
+            stop=lambda: q.request(token, 'POST', '/api/mod/stop', {}))
+        yield current
+        assert not q.modular.pending
+
+
+def test_paid_reuses_only_dom_and_settles_one_call(paid):
+    assert not paid.reads and not paid.posts
+    status, reply = paid.send()
+    assert status == 200 and reply['reply'] == ANSWER and reply['state'] == 'PRIVATE_LAB_REPORT_COMPLETE'
+    assert reply['cost_usd'] == '0.0001408' and not reply['actions'] and not reply['live44']
+    assert reply['prior_record_sha256'] == paid.pins[1] and reply['ceiling_usd'] == '0.0008192'
+    assert reply['agent_usage'] == json.loads(paid.ledger.read_text())['agent_usage']
+    assert reply['agent_usage']['model'][0]['charged_usd'] == reply['cost_usd']
+    assert json.loads(paid.claim.read_text())['reply_sha256'] == hashlib.sha256(ANSWER.encode()).hexdigest()
+    assert not paid.q.request(paid.token, 'GET', READ)[1]['private_lab']['ready']
+    with pytest.raises(ExactCallError, match='CONNECT_NO_REPLAY'):
+        paid.send(id='4' * 32)
+    assert len(paid.posts) == 1 and len(paid.reads) == 2
+
+
+@pytest.mark.parametrize('which', ['limit', 'effective', 'month', 'turn', 'pricing', 'fee', 'unknown', 'override'])
+def test_paid_limits_hold_before_post(paid, monkeypatch, which):
+    if which == 'limit':
+        paid.account['limit_remaining'] = 0
+    elif which == 'effective':
+        paid.account['effective_budget'] = {'remaining_usd': 0}
+    elif which in ('month', 'turn'):
+        monkeypatch.delenv('AIOA_AGENT_MONTHLY_USD' if which == 'month' else 'AIOA_AGENT_TURN_USD')
+    elif which == 'pricing':
+        paid.model['pricing']['completion'] = '0.0000017'
+    elif which == 'fee':
+        paid.model['pricing']['extra_charge'] = '0.000001'
+    elif which == 'override':
+        paid.model['pricing']['overrides'] = [{}]
+    else:
+        paid.account['limit'] = paid.account['limit_remaining'] = None
+    with pytest.raises(ExactCallError, match='MOD_AGENT_(COST_LIMIT|BUDGET_UNAVAILABLE|PRICE_UNKNOWN)'):
+        paid.send()
+    assert not paid.posts and not paid.ledger.exists()
+
+
+@pytest.mark.parametrize('change', [{'browser_lab': LAB.PROFILE}, {'model': FREE_READ_MODEL},
+                                    {'receipt': 'forged'}, {'prompt': 'other'}, {'mode': 'AGENT'}])
+def test_paid_scope_denies_browser_or_model_substitution(paid, change):
+    with pytest.raises(ExactCallError, match='LAB_SCOPE_DENIED'):
+        paid.send(**change)
+    assert not paid.posts and not paid.reads
+
+
+def test_paid_host_binding_and_no_mixed_profile(paid):
+    pins = paid.pins
+    with pytest.raises(ExactCallError, match='LAB_COMPOSITION_DENIED'):
+        question.QuestionMission(paid.private, modular='LIVE', private_lab_report=pins, modular_web_agent=True)
+    with pytest.raises(ExactCallError, match='LAB_READBACK_DENIED'):
+        commander.LabObservation.from_host([pins[0], 'e' * 64, *pins[2:]])
+    with pytest.raises(ExactCallError, match='LAB_COMPOSITION_DENIED'):
+        paid.q.run_offline_browser_lab(paid.token, 'e' * 32, {}, None, _turn_cancel=object())
+    assert not paid.posts and not paid.reads
+
+
+@pytest.mark.parametrize('when', ['before', 'after', 'unknown'])
+def test_paid_stop_and_lost_transport(paid, when):
+    def interrupted():
+        if when == 'unknown':
+            raise ExactCallError('TRANSPORT_TIMEOUT')
+        paid.stop()
+
+    if when == 'before':
+        paid.before_reserve = interrupted
+    else:
+        paid.after_reserve = interrupted
+    with pytest.raises(ExactCallError, match='CANCELLED|TRANSPORT_TIMEOUT'):
+        paid.send()
+    assert not paid.posts if when == 'before' else len(paid.posts) == 1
+    assert json.loads(paid.claim.read_text())['state'] == ('HELD' if when == 'unknown' else 'STOPPED')
+    if when == 'unknown':
+        row = json.loads(paid.ledger.read_text())['agent_usage']['model'][0]
+        assert row['state'] == 'UNKNOWN' and row['charged_usd'] == row['reserved_usd']
+    with pytest.raises(ExactCallError, match='CONNECT_NO_REPLAY'):
+        paid.send(id='3' * 32)
+
+
+@pytest.mark.parametrize('change', ['amount', 'missing', 'model', 'answer'])
+def test_paid_invalid_response_not_released(paid, change):
+    if change == 'amount':
+        paid.result['usage']['cost'] = '0.5'
+    elif change == 'missing':
+        del paid.result['usage']['cost']
+    elif change == 'model':
+        paid.result['model'] = FREE_READ_MODEL
+    else:
+        paid.result['choices'][0]['message']['content'] = 'Fabricated Lab result'
+    with pytest.raises(ExactCallError, match='UNEXPECTED|RECEIPT_REQUIRED|MODEL_IDENTITY_MISMATCH|UNVERIFIED'):
+        paid.send()
+    record = json.loads(paid.claim.read_text())
+    assert record['state'] == 'HELD' and record['reply_sha256'] is None and len(paid.posts) == 1

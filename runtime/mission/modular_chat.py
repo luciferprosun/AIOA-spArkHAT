@@ -154,6 +154,7 @@ class ModularChat:
         self.state = state
         self.manager = manager
         self.private_lab = False
+        self.paid_lab = False
         self.lab_observation = None
         self.allow_test = allow_test
         self.live = live
@@ -238,7 +239,7 @@ class ModularChat:
 
         with self.lock:
             self.connect.interlock.guard()
-            if (not self.private_lab or self.closed or self.pending or self.lab_observation is not None
+            if (not self.private_lab or self.paid_lab or self.closed or self.pending or self.lab_observation is not None
                     or self.connect._claim_path(PrivateLabTurn.PROFILE).exists()):
                 raise ExactCallError('LAB_COMPOSITION_DENIED')
             self.lab_observation = LabObservation.load(raw, expected, source, capsule)
@@ -249,8 +250,17 @@ class ModularChat:
             from runtime.mission.modular_commander import PrivateLabTurn, agent_preview_blocker
 
             ready = (not self.closed and not self.pending and not self._live_held()
-                     and self.manager is not None and self.manager.free_openrouter
-                     and not self.connect._claim_path(PrivateLabTurn.PROFILE).exists()
+                     and not self.connect._claim_path(PrivateLabTurn.PROFILE).exists())
+            if self.paid_lab:
+                from runtime.mission.modular_agent_usage import _limit
+                funded = min(_limit('AIOA_AGENT_TURN_USD'), _limit('AIOA_AGENT_MONTHLY_USD')) >= PrivateLabTurn.CEILING
+                return {'modes': dict.fromkeys(RuntimeMode, 'HELD'), 'tools': [], 'automatic_retry': False,
+                        'paid_budget_nano_usd': int(PrivateLabTurn.CEILING * 10**9) if funded else 0,
+                        'private_lab': {'profile': PrivateLabTurn.PAID_REPORT, 'paid': True, 'funded': funded,
+                            'ceiling_usd': str(PrivateLabTurn.CEILING), 'prompt': PrivateLabTurn.GOAL,
+                            'summary_only': True, 'model': PrivateLabTurn.PAID_MODEL,
+                            'ready': ready and funded and self.lab_observation is not None and self.live is not None}}
+            ready = (ready and self.manager is not None and self.manager.free_openrouter
                      and (self.lab_observation is not None or agent_preview_blocker() is None))
             return {'modes': dict.fromkeys(RuntimeMode, 'HELD'), 'tools': [], 'automatic_retry': False,
                     'paid_budget_nano_usd': 0, 'private_lab': {
@@ -364,13 +374,26 @@ class ModularChat:
             guard()
             if self.pending or self.coding_thread or self.swarm or self.closed or self.writer is None:
                 raise ExactCallError('MOD_BUSY')
-            if (not self.private_lab or turn.chat is not self or self._live_held()
+            if (not self.private_lab or turn.chat is not self or turn.paid != self.paid_lab
                     or turn.previous is not self.lab_observation):
                 raise ExactCallError('LAB_COMPOSITION_DENIED')
-            if self.connect._claim_path(turn.id).exists() or (self.state / ('turn-' + turn.id + '.json')).exists():
+            usage_path = self.state / ('turn-' + turn.id + '.json')
+            if (self.connect._claim_path(turn.id).exists() or usage_path.exists()
+                    or self.connect._claim_path(turn.PROFILE).exists()):
                 raise ExactCallError('CONNECT_NO_REPLAY')
+            if self._live_held():
+                raise ExactCallError('LAB_COMPOSITION_DENIED')
             cancel = GuardedCancellation(guard)
             cancel.check(expires)
+            if turn.paid:
+                def persist_usage():
+                    write_atomic(usage_path, {'id': turn.id, 'model': turn.model, 'profile': turn.profile,
+                                              'state': turn.budget.model_state(), 'automatic_retry': False,
+                                              'agent_usage': turn.budget.snapshot()})
+
+                turn.budget = AgentUsage(self.state, persist_usage, claim=usage_path, lock=self.lock)
+                if min(turn.budget.turn_cap, turn.budget.month_cap) < turn.CEILING:
+                    raise ExactCallError('MOD_AGENT_COST_LIMIT')
             path = self.connect._claim(turn.PROFILE, turn.record('CLAIMED'))
             self.pending[turn.session] = cancel
             self.agent_progress[turn.session] = (turn.id, turn.events)

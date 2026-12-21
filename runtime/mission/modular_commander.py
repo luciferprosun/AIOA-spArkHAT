@@ -1,6 +1,7 @@
 """Owner-selected Browser and MCP tools for the private AGENT turn."""
 import base64
 from dataclasses import asdict, dataclass
+from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
@@ -492,6 +493,30 @@ class LabObservation:
     route: tuple
 
     @classmethod
+    def from_host(cls, pins):
+        """Read only the operator-selected local evidence, outside the web root."""
+        import os
+        import stat
+
+        denied = 'LAB_READBACK_DENIED'
+        _require_lab(type(pins) in (tuple, list) and len(pins) == 4 and all(type(p) is str for p in pins), denied)
+        name, expected, source, capsule = pins
+        path = Path(name)
+        try:
+            _require_lab(path.is_absolute() and path.resolve(strict=True) == path
+                         and not path.is_relative_to(ROOT) and stat.S_ISREG(path.lstat().st_mode), denied)
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as handle:
+                info = os.fstat(handle.fileno())
+                _require_lab(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+                             and not info.st_mode & 0o077 and 0 < info.st_size <= 16384, denied)
+                raw = handle.read(16385)
+                _require_lab(len(raw) == info.st_size and path.stat().st_ctime_ns == info.st_ctime_ns, denied)
+            observation = cls.load(raw, expected, source, capsule)
+        except (OSError, ValueError, RuntimeError):
+            raise ExactCallError(denied) from None
+        return observation
+
+    @classmethod
     def load(cls, raw, expected, source, capsule):
         from providers.config import FREE_READ_MODEL
         from providers.tool_calling import strict_json
@@ -523,6 +548,8 @@ class LabObservation:
                          and receipt['state'] == 'OBSERVED' and receipt['automatic_retry'] is False
                          and receipt['chromium_launched'] is True and receipt['profile_cleanup'] == 'VERIFIED'
                          and receipt['actions'] == len(turn['actions']) == lab.LAB_LIMIT
+                         and turn['actions'] in (['FILL', 'PREVIEW', 'OPEN_DETAILS', 'RETURN'],
+                                                 ['OPEN_DETAILS', 'RETURN', 'FILL', 'PREVIEW'])
                          and data == {'preview': 'Sample preview: ' + PrivateLabTurn.SAMPLE,
                                       'route': ['Browser Lab', 'Sensor details', 'Browser Lab']}, denied)
             return cls(expected, receipt['receipt_sha256'], source, turn['id'], call['generation_sha256'],
@@ -536,6 +563,9 @@ class PrivateLabTurn:
 
     PROFILE = 'private-greenhouse-v1'
     REPORT = 'private-greenhouse-report-v1'
+    PAID_REPORT = 'private-greenhouse-paid-report-v1'
+    PAID_MODEL = 'openai/gpt-4.1-mini'
+    CEILING = Decimal('0.0008192')  # 1536 input and 128 output units at the maximum admitted rates.
     SAMPLE = 'Spark 44'
     GOAL = (f'W Browser Lab sprawdź podgląd etykiety „{SAMPLE}”. Odwiedź też szczegóły czujnika i wróć. '
             'Podaj dokładny komunikat podglądu i trasę po stronach.')
@@ -554,14 +584,19 @@ class PrivateLabTurn:
         from providers.config import FREE_READ_MODEL
 
         self.previous = chat.lab_observation
-        self.profile = self.REPORT if self.previous else self.PROFILE
+        self.paid = chat.paid_lab
+        self.budget = None
+        _require_lab(not self.paid or (self.previous is not None and chat.live is not None
+                                      and chat.manager is None), 'LAB_REPORT_ONLY')
+        model = self.PAID_MODEL if self.paid else FREE_READ_MODEL
+        self.profile = self.PAID_REPORT if self.paid else self.REPORT if self.previous else self.PROFILE
         self.complete = 'PRIVATE_LAB_REPORT_COMPLETE' if self.previous else 'PRIVATE_LAB_COMPLETE'
         _require_lab(type(body) is dict and type(body.get('id')) is str
                      and re.fullmatch('[a-f0-9]{32}', body['id'])
-                     and body == {'id': body['id'], 'mode': 'AUTO', 'model': FREE_READ_MODEL,
+                     and body == {'id': body['id'], 'mode': 'AUTO', 'model': model,
                                   'prompt': self.GOAL, 'browser_lab': self.profile}, 'LAB_SCOPE_DENIED')
         _require_lab(not self.previous or self.previous.turn_id != body['id'], 'CONNECT_NO_REPLAY')
-        self.id, self.model, self.session, self.chat = body['id'], FREE_READ_MODEL, session, chat
+        self.id, self.model, self.session, self.chat = body['id'], model, session, chat
         self.arguments = {'origin': lab.LAB_ORIGIN, 'sample_text': self.SAMPLE}
         self.protected = lambda value: any(key and key in value for key in (chat.operator_secret, token))
         self.request = LabRequest.from_owner(session, self.id, self.arguments, self.protected)
@@ -571,6 +606,8 @@ class PrivateLabTurn:
     def record(self, state):
         return {'id': self.id, 'profile': self.profile, 'model': self.model, 'state': state,
                 'prior_record_sha256': self.previous.record_sha256 if self.previous else None,
+                **({'agent_usage': self.budget.snapshot(), 'ceiling_usd': str(self.CEILING)}
+                   if self.paid and self.budget is not None else {}),
                 'automatic_retry': False, 'live44': False, 'generations': self.calls, 'actions': self.actions,
                 'observed': self.readback, 'browser_receipt_sha256': self.receipt_digest,
                 'reply_sha256': self.reply_digest, 'model_failure': self.failure}
@@ -585,6 +622,9 @@ class PrivateLabTurn:
         from runtime.mission.model_entrypoint import InvocationPhase, ModelEntrypoint
 
         final = evidence is not None
+        if self.paid:
+            _require_lab(final and self.previous and self.budget is not None and not self.budget.model
+                         and self.chat.paid_lab and not self.actions, 'LAB_REPORT_ONLY')
         if self.previous:
             _require_lab(final and not self.calls and self.previous is self.chat.lab_observation, 'LAB_REPORT_ONLY')
         else:
@@ -605,14 +645,20 @@ class PrivateLabTurn:
                     ChatMessage('user', prompt))
         observed = []
         request = ModelEntrypoint.prepare(
-            ExactRequest('openrouter', self.model, messages, 2048, max_input_tokens=8192,
+            ExactRequest('openrouter', self.model, messages, 128 if self.paid else 2048,
+                         max_input_tokens=1536 if self.paid else 8192,
                          max_response_bytes=32768, timeout_seconds=20, transport_scope='LIVE',
-                         response_schema_json=schema, require_framed_response=True, bound_reasoning_tokens=True),
+                         response_schema_json=schema, require_framed_response=not self.paid,
+                         bound_reasoning_tokens=not self.paid),
             role, phase=phase, turn_id=self.id, session=self.session, sink=observed.append)
         deadline = time.monotonic() + 20
         cancel.check(deadline)
         try:
-            result = self.chat.manager.modular_free_chat(request, cancel)
+            if self.paid:
+                result = self.chat.live.generate_lab_summary(request, cancel, deadline,
+                                                             budget=self.budget, ceiling=self.CEILING)
+            else:
+                result = self.chat.manager.modular_free_chat(request, cancel)
         except ExactCallError as error:
             # Preserve only the transport's allowlisted diagnostics. Never keep a partial answer.
             safe = error.safe_metadata
@@ -625,14 +671,27 @@ class PrivateLabTurn:
             if safe.get('reported_model'):
                 self.failure['model_match'] = safe['reported_model'] == self.model
             raise
+        denied = 'LAB_BILLING_RECEIPT_REQUIRED' if self.paid else 'MOD_ZERO_COST_RECEIPT_REQUIRED'
         _require_lab(result.identity_status == 'EXACT_MATCH' and result.provider_connection_id == 'openrouter'
                      and result.reported_model == result.requested_model == self.model
-                     and result.transport_scope == 'LIVE' and result.cost_usd == '0' and result.request_id
+                     and result.transport_scope == 'LIVE' and result.cost_usd is not None and result.request_id
                      and result.finish_reason == 'stop' and result.usage and len(observed) == 1
-                     and observed[0]['state'] == 'OBSERVED' and observed[0]['cost_usd'] == '0'
+                     and observed[0]['state'] == 'OBSERVED' and observed[0]['cost_usd'] == result.cost_usd
                      and observed[0]['role'] == role and observed[0]['phase'] == phase
-                     and observed[0]['operations'] == [] and observed[0]['usage'] == result.usage,
-                     'MOD_ZERO_COST_RECEIPT_REQUIRED')
+                     and observed[0]['operations'] == [] and observed[0]['usage'] == result.usage, denied)
+        if self.paid:
+            rows = self.budget.model
+            _require_lab(len(rows) == 1 and rows[0]['state'] == 'OBSERVED'
+                         and rows[0]['model'] == self.model and rows[0]['operations'] == []
+                         and rows[0]['invocation_id'] == observed[0]['invocation_id']
+                         and rows[0]['request_sha256'] == observed[0]['request_sha256']
+                         and rows[0]['usage'] == result.usage
+                         and rows[0]['charged_usd'] == rows[0]['cost_usd'] == result.cost_usd
+                         and 0 < Decimal(result.cost_usd) <= Decimal(rows[0]['reserved_usd']) <= self.CEILING
+                         and 0 < result.usage.get('prompt_tokens', 0) <= request.max_input_tokens
+                         and 0 < result.usage.get('completion_tokens', 0) <= request.max_output_tokens, denied)
+        else:
+            _require_lab(result.cost_usd == '0', denied)
         generation = hashlib.sha256(result.request_id.encode()).hexdigest()
         _require_lab(all(row['generation_sha256'] != generation for row in self.calls)
                      and (not self.previous or self.previous.generation_sha256 != generation), 'CONNECT_NO_REPLAY')
@@ -740,4 +799,4 @@ class PrivateLabTurn:
                      'LAB_ANSWER_UNVERIFIED')
         self.reply_digest = hashlib.sha256(reply.encode()).hexdigest()
         return 200, {**self.record(self.complete), 'reply': reply, 'events': self.events,
-                     'cost_usd': '0', 'provider': 'openrouter'}
+                     'cost_usd': self.calls[-1]['cost_usd'], 'provider': 'openrouter'}

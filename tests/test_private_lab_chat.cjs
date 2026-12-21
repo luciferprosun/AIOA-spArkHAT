@@ -21,13 +21,15 @@ class Element {
   querySelector() { return new Element(); }
 }
 
-async function setup(respond, ready = true, summary = false) {
+async function setup(respond, ready = true, summary = false, paid = null) {
   const calls = [], messages = [];
   const submit = new Element(), controls = new Element();
   const elements = {composer: new Element(), promptInput: new Element(), chatLog: new Element()};
   elements.composer.querySelector = selector => selector === '.composer-actions' ? controls : new Element();
   const lab = {prompt: 'synthetic', profile: 'private-greenhouse-v1', model: 'fixed-model', ready};
   if (summary) Object.assign(lab, {summary_only: true, profile: 'private-greenhouse-report-v1'});
+  if (paid) Object.assign(lab, {paid: true, funded: true, ceiling_usd: '0.0008192',
+    profile: 'private-greenhouse-paid-report-v1', model: 'openai/gpt-4.1-mini', ...paid});
   const context = {
     elements, document: {body: new Element(), querySelector: () => submit, createElement: () => new Element()},
     addMessage: (label, text) => messages.push({label, text}), crypto: {randomUUID: () => 'a'.repeat(32)},
@@ -135,4 +137,48 @@ test('real jsonFetch forwards only a held, private 429 on the chat route', async
   await assert.rejects(get('/api/mod/progress'), error => !error.labReadback);
   payload.live44 = true;
   await assert.rejects(get('/api/mod/chat'), error => !error.labReadback);
+});
+
+function paidResult(request) {
+  const cost_usd = '0.0001408', request_sha256 = 'f'.repeat(64);
+  return {...response(request), cost_usd, ceiling_usd: '0.0008192', state: 'PRIVATE_LAB_REPORT_COMPLETE',
+    provider: 'openrouter', automatic_retry: false, actions: [],
+    generations: [{role: 'SYNTHESIZER', identity: 'EXACT_MATCH', request_sha256, cost_usd}],
+    agent_usage: {model: [{state: 'OBSERVED', charged_usd: cost_usd, request_sha256}]}};
+}
+
+test('paid summary sends only once, without a DOM or credential in the body', async () => {
+  const ui = await setup(paidResult, true, true, {});
+  assert.equal(ui.calls.length, 0);
+  assert.match(ui.submit.textContent, /płatne/);
+  await ui.send();
+  await ui.send();
+  assert.equal(ui.calls.length, 1);
+  assert.equal(ui.calls[0].data.browser_lab, 'private-greenhouse-paid-report-v1');
+  assert.deepEqual(Object.keys(ui.calls[0].data).sort(), ['browser_lab', 'id', 'mode', 'model', 'prompt']);
+  assert.equal(ui.messages[1].text, 'unit response');
+});
+
+test('paid summary enforces budget and rejects a different provider or receipt', async () => {
+  const unfunded = await setup(paidResult, true, true, {funded: false});
+  await unfunded.send();
+  assert.equal(unfunded.calls.length, 0);
+  for (const change of [{cost_usd:'0'}, {cost_usd:'0.3'}, {provider:'other'}, {actions:['FILL']},
+                        {model:'different'}, {agent_usage:null}, {automatic_retry:true}]) {
+    const ui = await setup(data => ({...paidResult(data), ...change}), true, true, {});
+    await ui.send();
+    assert.equal(ui.messages.length, 1);
+  }
+});
+
+test('paid STOP suppresses the delayed result', async () => {
+  let finish;
+  const ui = await setup(data => new Promise(resolve => {finish = () => resolve(paidResult(data));}),
+                         true, true, {});
+  const pending = ui.send();
+  await ui.stop();
+  finish();
+  await pending;
+  assert.equal(ui.messages.length, 1);
+  assert.equal(ui.calls[1].url, '/api/mod/stop');
 });

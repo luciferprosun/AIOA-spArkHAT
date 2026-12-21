@@ -178,7 +178,8 @@ class QuestionMission:
                  owner_model_control=False, protected_direct=None, modular=None, modular_web_agent=False,
                  modular_coding_workspace=None, modular_git_factory=None, modular_host_github_app=False,
                  modular_native_host=None, modular_browser_broker=None, spark_p1_site_sha256=None,
-                 modular_read_journal=None, modular_read_only=False, private_lab_provider=None):
+                 modular_read_journal=None, modular_read_only=False, private_lab_provider=None,
+                 private_lab_report=None):
         from main import create_runtime
 
         read_host = None
@@ -225,8 +226,17 @@ class QuestionMission:
         self._browser_sessions = {}
         self.modular = None
         # Host-only composition. The provider root is read-only and never supplied by a chat client.
-        self._private_lab = private_lab_provider is not None
-        if self._private_lab:
+        self._private_lab = private_lab_provider is not None or private_lab_report is not None
+        self._paid_lab = None
+        if private_lab_report is not None:
+            from runtime.mission.modular_commander import LabObservation, PrivateLabTurn
+
+            if (modular != 'LIVE' or private_lab_provider is not None or modular_web_agent or modular_read_only
+                    or any(v is not None for v in (modular_native_host, modular_read_journal, modular_browser_broker,
+                                                  modular_coding_workspace, spark_p1_site_sha256, live_coding))):
+                raise ExactCallError('LAB_COMPOSITION_DENIED')
+            self._paid_lab = LabObservation.from_host(private_lab_report)
+        if private_lab_provider is not None:
             provider_root = Path(private_lab_provider)
             if (modular != 'FREE' or modular_native_host is not None or not provider_root.is_absolute()
                     or provider_root.resolve() != provider_root or not provider_root.is_dir()
@@ -287,7 +297,8 @@ class QuestionMission:
                        if modular == 'FREE' else None)
             capabilities = {Capability.READ, Capability.PROPOSE, Capability.OWNER_APPROVAL}
             self._modular_effect_approval = modular_coding_workspace is not None or live_coding is not None
-            models = {TEST_MODEL, 'openrouter/' + FREE_READ_MODEL}
+            models = ({'openrouter/' + PrivateLabTurn.PAID_MODEL} if self._paid_lab is not None
+                      else {TEST_MODEL, 'openrouter/' + FREE_READ_MODEL})
             if modular_coding_workspace is not None or live_coding is not None:
                 capabilities.update({Capability.OWNER_APPROVAL, Capability.COMMIT})
             if modular_git_factory is not None:
@@ -309,13 +320,16 @@ class QuestionMission:
                                            operator_secret=token, web_agent=modular_web_agent,
                                            coding=True if managed else None,
                                            nosana=ModularNosana(state)
-                                           if modular == 'LIVE' and not (managed or modular_read_only) else None,
+                                           if modular == 'LIVE' and not (managed or modular_read_only or self._private_lab) else None,
                                            github_app=GitHubAppReadProvider(github_root, mode='LIVE')
                                            if modular_web_agent and not modular_read_only else None,
                                            browser_broker=modular_browser_broker,
                                            spark_p1_site_sha256=spark_p1_site_sha256, read_only=modular_read_only)
                 self.modular.read_host = read_host
                 self.modular.private_lab = self._private_lab
+                if self._paid_lab is not None:
+                    self.modular.paid_lab = True
+                    self.modular.lab_observation = self._paid_lab
                 self.runtime = (create_runtime(inspection_only=True, borrowed_admission=self.core)
                                 if modular_native_host is None else modular_native_host.runtime)
                 if modular_coding_workspace is not None or live_coding is not None:
@@ -986,7 +1000,8 @@ class QuestionMission:
                                 _turn_cancel=None):
         """Internal owner entry. Neither the chooser nor a runner is supplied over HTTP."""
         with self._lock:
-            if self.modular is None or self._private_lab != (_turn_cancel is not None):
+            if (self.modular is None or self._paid_lab is not None
+                    or self._private_lab != (_turn_cancel is not None)):
                 raise ExactCallError('LAB_COMPOSITION_DENIED')
             effects = self.modular.coding_effects
             if effects is not None and effects.managed_host is not None:
@@ -1186,12 +1201,15 @@ class QuestionMission:
                 from runtime.mission.modular_chat import PROGRESS, READ
 
                 if path == CHAT:
+                    from runtime.mission.modular_commander import PrivateLabTurn
+
                     approver = self.core.local_operator(Capability.OWNER_APPROVAL)
+                    lab_model = PrivateLabTurn.PAID_MODEL if self._paid_lab is not None else FREE_READ_MODEL
 
                     def lab_guard():
                         check_document()
                         self.core.require(approver, Capability.OWNER_APPROVAL, scope=self.scope)
-                        if 'openrouter/' + FREE_READ_MODEL not in principal.model_binding_ids:
+                        if 'openrouter/' + lab_model not in principal.model_binding_ids:
                             raise ExactCallError('READ_MODEL_DENIED')
 
                     lab_guard()
