@@ -9376,8 +9376,8 @@
     },
     "runtime/main.py": {
       "path": "runtime/main.py",
-      "git_blob": "9d3ac4213cf80fd12fcb6c64d149beaedc4ec100",
-      "sha256": "30853ae9e7da06c678990100e271f6ac3c063a821e8a36d00ebe9cc2f49b8518",
+      "git_blob": "cc8d69c86c3c28bafe28750550b80f62f4a90550",
+      "sha256": "1df337f350c61ab7bc6c62f04e7c7cfe715bbc51ae4a3f53053c5e511b606f92",
       "definitions": [
         {
           "name": "EpistemicSafeguards",
@@ -9425,15 +9425,15 @@
         },
         {
           "name": "print_banner",
-          "line": 1595
+          "line": 1639
         },
         {
           "name": "create_runtime",
-          "line": 1607
+          "line": 1651
         },
         {
           "name": "main",
-          "line": 1720
+          "line": 1764
         },
         {
           "name": "__init__",
@@ -9456,240 +9456,248 @@
           "line": 273
         },
         {
-          "name": "run_spark_program",
+          "name": "run_private_browser_lab",
           "line": 300
         },
         {
+          "name": "run_spark_program",
+          "line": 344
+        },
+        {
           "name": "agent_run",
-          "line": 315
+          "line": 359
         },
         {
           "name": "_operator_console",
-          "line": 324
+          "line": 368
         },
         {
           "name": "operator_status",
-          "line": 330
+          "line": 374
         },
         {
           "name": "operator_stop",
-          "line": 335
+          "line": 379
         },
         {
           "name": "operator_reconcile",
-          "line": 341
+          "line": 385
         },
         {
           "name": "_require_operational_runtime",
-          "line": 347
+          "line": 391
         },
         {
           "name": "mission_doctor",
-          "line": 355
+          "line": 399
         },
         {
           "name": "render_system_prompt",
-          "line": 360
+          "line": 404
         },
         {
           "name": "critical_loop",
-          "line": 373
+          "line": 417
         },
         {
           "name": "_check_cpl_safeguards",
-          "line": 386
+          "line": 430
         },
         {
           "name": "plan_critical_loop",
-          "line": 394
+          "line": 438
         },
         {
           "name": "assistant_request",
-          "line": 397
+          "line": 441
         },
         {
           "name": "run_cpl_fixture",
-          "line": 432
+          "line": 476
         },
         {
           "name": "close",
-          "line": 442
+          "line": 486
         },
         {
           "name": "lite_status",
-          "line": 473
-        },
-        {
-          "name": "lite_tick",
-          "line": 489
-        },
-        {
-          "name": "lite_run",
-          "line": 495
-        },
-        {
-          "name": "lite_request_stop",
-          "line": 501
-        },
-        {
-          "name": "lite_chat",
-          "line": 505
-        },
-        {
-          "name": "lite_nachwg_chat",
           "line": 517
         },
         {
+          "name": "lite_tick",
+          "line": 533
+        },
+        {
+          "name": "lite_run",
+          "line": 539
+        },
+        {
+          "name": "lite_request_stop",
+          "line": 545
+        },
+        {
+          "name": "lite_chat",
+          "line": 549
+        },
+        {
+          "name": "lite_nachwg_chat",
+          "line": 561
+        },
+        {
           "name": "lite_memory_status",
-          "line": 530
+          "line": 574
         },
         {
           "name": "lite_cpl_status",
-          "line": 534
+          "line": 578
         },
         {
           "name": "lite_dynamics_status",
-          "line": 538
+          "line": 582
         },
         {
           "name": "lite_memory_retrieve",
-          "line": 542
+          "line": 586
         },
         {
           "name": "lite_memory_operator_request",
-          "line": 548
+          "line": 592
         },
         {
           "name": "nonzero_config",
-          "line": 555
+          "line": 599
         },
         {
           "name": "nonzero_status",
-          "line": 559
+          "line": 603
         },
         {
           "name": "nonzero_cloudops",
-          "line": 572
+          "line": 616
         },
         {
           "name": "memory_patch_config",
-          "line": 588
+          "line": 632
         },
         {
           "name": "memory_patch_status",
-          "line": 591
+          "line": 635
         },
         {
           "name": "memory_patch_operator_request",
-          "line": 602
+          "line": 646
         },
         {
           "name": "build_model_request",
-          "line": 649
+          "line": 693
         },
         {
           "name": "snapshot_status",
-          "line": 710
+          "line": 754
         },
         {
           "name": "_provider_fallback_chain",
-          "line": 752
+          "line": 796
         },
         {
           "name": "_provider_status",
-          "line": 758
+          "line": 802
         },
         {
           "name": "ask_model",
-          "line": 764
+          "line": 808
         },
         {
           "name": "handle_user_request",
-          "line": 794
+          "line": 838
         },
         {
           "name": "handle_external_review_route",
-          "line": 927
+          "line": 971
         },
         {
           "name": "enable_orchestrator",
-          "line": 996
+          "line": 1040
         },
         {
           "name": "handle_orchestrated_request",
-          "line": 1009
+          "line": 1053
         },
         {
           "name": "create_plan",
-          "line": 1097
+          "line": 1141
         },
         {
           "name": "build_plan_request",
-          "line": 1170
+          "line": 1214
         },
         {
           "name": "execute_planned_actions",
-          "line": 1199
+          "line": 1243
         },
         {
           "name": "run_text_request",
-          "line": 1248
+          "line": 1292
         },
         {
           "name": "handle_local_route",
-          "line": 1271
+          "line": 1315
         },
         {
           "name": "handle_knowledge_route",
-          "line": 1309
+          "line": 1353
         },
         {
           "name": "emit_epistemic_unknown",
-          "line": 1374
+          "line": 1418
         },
         {
           "name": "handle_model_unavailable",
-          "line": 1395
+          "line": 1439
         },
         {
           "name": "bootstrap_local_context",
-          "line": 1420
+          "line": 1464
         },
         {
           "name": "save_page_text_snapshot",
-          "line": 1494
+          "line": 1538
         },
         {
           "name": "result_for_model",
-          "line": 1508
+          "line": 1552
         },
         {
           "name": "log_session_event",
-          "line": 1524
+          "line": 1568
         },
         {
           "name": "log_reasoning_trace",
-          "line": 1534
+          "line": 1578
         },
         {
           "name": "log_error",
-          "line": 1539
+          "line": 1583
         },
         {
           "name": "print_action",
-          "line": 1547
+          "line": 1591
         },
         {
           "name": "print_result",
-          "line": 1555
+          "line": 1599
         },
         {
           "name": "_close_runtime",
-          "line": 1761
+          "line": 1805
         },
         {
           "name": "current",
-          "line": 309
+          "line": 310
+        },
+        {
+          "name": "current",
+          "line": 353
         }
       ],
       "symbolic_callees": [
@@ -9727,6 +9735,7 @@
         "Path",
         "Path().resolve",
         "Path.home",
+        "PrivateLabTurn",
         "ProviderManager",
         "REPOSITORY_HOST_RE.search",
         "REPOSITORY_INTENT_RE.search",
@@ -9737,6 +9746,7 @@
         "_env_flag",
         "action.get",
         "agent_bindings.validate",
+        "agent_preview_blocker",
         "any",
         "argparse.ArgumentParser",
         "asdict",
@@ -9744,12 +9754,16 @@
         "boundary_cause",
         "build_command_registry",
         "callable",
+        "cancel.check",
         "chat.connect.arm_program",
+        "chat.connect.interlock.guard",
+        "chat.private_lab_session",
         "classify_external_review_request",
         "console.read",
         "console.reconcile",
         "console.stop",
         "create_runtime",
+        "current",
         "dataclass",
         "decision.confidence.upper",
         "detect_desktop_dir",
@@ -9824,6 +9838,7 @@
         "prompt_path.read_text",
         "prompt_path.read_text().strip",
         "query.get",
+        "question.run_offline_browser_lab",
         "range",
         "re.compile",
         "re.search",
@@ -9937,8 +9952,11 @@
         "traceback.format_exc",
         "transcript_buffer.getvalue",
         "transcript_buffer.getvalue().strip",
+        "turn.answer",
         "turn.current",
+        "turn.plan",
         "turn.program.stop.set",
+        "turn.summarize",
         "type",
         "unavailable_status",
         "unquote",
@@ -9952,8 +9970,8 @@
         "value.strip().lower",
         "value.update"
       ],
-      "call_site_count": 665,
-      "call_sites_sha256": "30788ccc1daf7909a69d9bc5e76485f479da1b555cea097e425b5a7256cbc5c9"
+      "call_site_count": 680,
+      "call_sites_sha256": "217efedd1c5c1dcd2d205de6f474811a1a5576c4918c724c2eaa0931958a7bd5"
     },
     "runtime/providers/config.py": {
       "path": "runtime/providers/config.py",
@@ -10378,8 +10396,8 @@
     },
     "runtime/webapp.py": {
       "path": "runtime/webapp.py",
-      "git_blob": "fe3c48afac821813a482dafe9be3b7301fdd837c",
-      "sha256": "e6d01877825779913cf96580378ff4f88d072ed3c00ea0ad7254e5b6a56af6b3",
+      "git_blob": "52acd6b5cfef505f32c994ae905090930fe13a32",
+      "sha256": "2ff49a3250064c70d1c20ecb61d80403fc67461a8fc99d6da29afbd07c4a2143",
       "definitions": [
         {
           "name": "_coding_mission_purpose",
@@ -10431,23 +10449,23 @@
         },
         {
           "name": "_launch_bounded",
-          "line": 1947
+          "line": 1953
         },
         {
           "name": "_launch_question",
-          "line": 1979
+          "line": 1985
         },
         {
           "name": "_serve_protected_question",
-          "line": 2010
+          "line": 2016
         },
         {
           "name": "_modular_question",
-          "line": 2044
+          "line": 2050
         },
         {
           "name": "main",
-          "line": 2065
+          "line": 2077
         },
         {
           "name": "__init__",
@@ -10675,7 +10693,7 @@
         },
         {
           "name": "serve_handoff",
-          "line": 2028
+          "line": 2034
         },
         {
           "name": "invalidate",
@@ -10774,6 +10792,7 @@
         "financial_budget_review",
         "financial_review",
         "fixed.get",
+        "flags.add",
         "flags.update",
         "frozenset",
         "gateway.handle",
@@ -11034,8 +11053,8 @@
         "worker.start",
         "write_json"
       ],
-      "call_site_count": 1164,
-      "call_sites_sha256": "1abeef56ef81925cde3db1e34dcf60a5af318086e25212e109e105ac45539537"
+      "call_site_count": 1176,
+      "call_sites_sha256": "68f2a11bb78de2fbc459bb757e952a9ffed66dea87c57576446ada2d7e798749"
     },
     "runtime/mission/patch_capsule.py": {
       "path": "runtime/mission/patch_capsule.py",
@@ -21908,6 +21927,6 @@
     "DUPLICATE_VERIFIED": 16,
     "EXCLUDED_UNSAFE": 2
   },
-  "current_target_binding_note": "NZ13 explicit local REARM current blob/AST identities only: closed policy5 uses the same Core write port, durable executor ACK and independent full readback. Focused 98-case Core/SQLite/guard/ACK controls passed sequentially on Python3.12 and3.11 on working map fabb74f9dd88c81610bb769abad533798aaca5b8d249708bf487377ac61bc979. These current identities do not qualify product physical INIT, policy5 STARTED no-release, source-hidden installed artifacts, Native, model/provider inference or full69 parity. Historical69 assessments/source/MIT remain unchanged; final exact-SHA qualification and owner publication gates are separate. G08 Task2 refreshes only runtime_adapter current blob/AST identity after extending the existing source fence with the recomputed finite F11 physical/Core closure. File equality, focused tests and this metadata do not activate Native/Portable factories or qualify full/product/installed/model gates; historical69 assessments, original source SHA and MIT attribution remain unchanged. Native coding admission Task1 refreshes only the two existing Native modules current blob/AST identities: explicit closed host configV2 retains a same-composition registry and derives model eligibility at the original Core constructor. V1 and the chat/host exclusion remain; eligibility supplies no selection, approval, spending, model call or LIVE certification. Shared S2, S3-S5, physical Native and final Master qualification remain separate. All69 historical source/blob/MIT assessments and source_modules are unchanged. Integrated B704 and bounded mobile denial correction: updated exact target blobs and static call sites. Behavioral scope retains each recorded evidence boundary. Core redaction imports use the shared dependency-free policy. Target blobs and static call sites are current for that import-only change. Final repair_validation import ordering within the same module dependencies. E18 updates the exact CodingTasks and Native authority target identities for the staged START and CONTROL fixes. E18 corrective qualification defers Native host configuration import until explicit Native use. LIVE-32 reconciles target identities against integration base a7c54b326299dfb407fe46fd3253edbeb1b749a7 and the final coding-contract validation change. The historical source identities and dispositions retain their original scope. See NZ12_TARGET_BINDINGS_LIVE32.md for reviewed target anchors and boundaries. LIVE-33 updates runtime_adapter for the expanded finite source closure and ProviderManager for the strict legacy generation check before request access. The historical mapping and its disposition remain unchanged. See LIVE33_MODEL_BOUNDARY.md. LIVE44 S3-09 refreshes the runtime/main.py and runtime/meta_hackathon/runtime_adapter.py target identities, definitions and call sites after Spark integration. The 69 original source modules, historical assessments and MIT attribution remain unchanged. These identities grant no LIVE permission.",
+  "current_target_binding_note": "NZ13 explicit local REARM current blob/AST identities only: closed policy5 uses the same Core write port, durable executor ACK and independent full readback. Focused 98-case Core/SQLite/guard/ACK controls passed sequentially on Python3.12 and3.11 on working map fabb74f9dd88c81610bb769abad533798aaca5b8d249708bf487377ac61bc979. These current identities do not qualify product physical INIT, policy5 STARTED no-release, source-hidden installed artifacts, Native, model/provider inference or full69 parity. Historical69 assessments/source/MIT remain unchanged; final exact-SHA qualification and owner publication gates are separate. G08 Task2 refreshes only runtime_adapter current blob/AST identity after extending the existing source fence with the recomputed finite F11 physical/Core closure. File equality, focused tests and this metadata do not activate Native/Portable factories or qualify full/product/installed/model gates; historical69 assessments, original source SHA and MIT attribution remain unchanged. Native coding admission Task1 refreshes only the two existing Native modules current blob/AST identities: explicit closed host configV2 retains a same-composition registry and derives model eligibility at the original Core constructor. V1 and the chat/host exclusion remain; eligibility supplies no selection, approval, spending, model call or LIVE certification. Shared S2, S3-S5, physical Native and final Master qualification remain separate. All69 historical source/blob/MIT assessments and source_modules are unchanged. Integrated B704 and bounded mobile denial correction: updated exact target blobs and static call sites. Behavioral scope retains each recorded evidence boundary. Core redaction imports use the shared dependency-free policy. Target blobs and static call sites are current for that import-only change. Final repair_validation import ordering within the same module dependencies. E18 updates the exact CodingTasks and Native authority target identities for the staged START and CONTROL fixes. E18 corrective qualification defers Native host configuration import until explicit Native use. LIVE-32 reconciles target identities against integration base a7c54b326299dfb407fe46fd3253edbeb1b749a7 and the final coding-contract validation change. The historical source identities and dispositions retain their original scope. See NZ12_TARGET_BINDINGS_LIVE32.md for reviewed target anchors and boundaries. LIVE-33 updates runtime_adapter for the expanded finite source closure and ProviderManager for the strict legacy generation check before request access. The historical mapping and its disposition remain unchanged. See LIVE33_MODEL_BOUNDARY.md. LIVE44 S3-09 refreshes the runtime/main.py and runtime/meta_hackathon/runtime_adapter.py target identities, definitions and call sites after Spark integration. The 69 original source modules, historical assessments and MIT attribution remain unchanged. These identities grant no LIVE permission. LIVE44 S3-18 refreshes runtime/main.py and runtime/webapp.py target blobs, definitions and calls for the private Chromium chat. Source provenance, assessments and authorization are unchanged.",
   "nz12_binding_before_nz13_sha256": "cfca6195089170934076cd15ac80a5b26786e947338b089dd75926d545b971b2"
 }
