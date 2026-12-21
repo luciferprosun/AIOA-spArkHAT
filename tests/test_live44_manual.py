@@ -21,7 +21,7 @@ class ManualTests(unittest.TestCase):
         fd = os.open(state/'writer.lock',os.O_CREAT|os.O_RDWR|os.O_EXCL,0o600)
         self.addCleanup(os.close,fd)
         self.chat = SimpleNamespace(lock=RLock(),closed=False,pending={},projects={},documents={},state=state,
-            writer=fd,read_only=True,swarm=None,read_host=None,coding_thread=None,spark_p1=None,coding_effects=None,
+            writer=fd,read_only=True,private_lab=False,swarm=None,read_host=None,coding_thread=None,spark_p1=None,coding_effects=None,
             operator_secret=None,web_agent=True)
         self.registry = self.chat.connect = modular_connect.ConnectRegistry(self.chat,None)
         self.gate = self.registry.interlock

@@ -18,7 +18,7 @@ FORM = dict(id=TURN,prompt=sample.PROMPT,model='model',mode='AUTO')
 
 
 def fake_chat():
-    chat = SimpleNamespace(nosana=None,verified_sources={},projects={},read_only=True,spark_p1=True,
+    chat = SimpleNamespace(nosana=None,verified_sources={},projects={},read_only=True,private_lab=False,spark_p1=True,
         _mode_ready=lambda mode:True,web_agent=True,live=None,_spark_ready=lambda:True,
         operator_secret=None,coding_effects=None,read_host=object(),agent_progress={},lock=RLock(),closed=False)
     chat.connect = mc.ConnectRegistry(chat,None,browser_broker=SimpleNamespace(

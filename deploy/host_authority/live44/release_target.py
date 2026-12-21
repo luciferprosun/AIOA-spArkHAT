@@ -11,13 +11,15 @@ from runtime.host_authority_platform.supervisor import _root_bytes
 from runtime.host_authority_platform.wire import require,digest,canonical_bytes
 
 # Pin the immediate Git parent. Never substitute the cumulative review base.
-PARENT="a6b179848ef1e2cf2504d6eddf7bded278e9008a"
-SUPERSEDED=("d7697424fd4548cff026c08039904dcc01c6d1f0", "ee44d93f603858fabdd343c22527801410e9ab73",
+PARENT="9fde1af799a08bfd305820676d49e247b66cc8ca"
+SUPERSEDED=("a6b179848ef1e2cf2504d6eddf7bded278e9008a",
+            "d7697424fd4548cff026c08039904dcc01c6d1f0", "ee44d93f603858fabdd343c22527801410e9ab73",
             "ff6148df3a7ec42fe48460c1a94bdd85d2b1887c", "2665482e679624397e02f5ae6662cbef6299f568",
             "ea86c892e61d81c20adeb38d2fa9d977fb8d461d", "a705628a9832978a95fddfe4090ab2b467cba4bb",
             "f25e76f9a5bc933adbfd582a2e83a230fea4f4f3", "9c92f6e3d540da4929119860f27248e8f668f6eb",
             "37930fc1377ddfec1b3144cbdcd9db0f042b9702", "a8ea57afbceaeb0fd9fddc67dddaf910c956faba")
-OLD_TREE="22d020ed0dcbd424d4df680cc34d436de552a101"
+OLD_TREE="2e5533aeedbe753a43f8d437d7889ef4c3a7943f"
+PREVIOUS_PARENT_TREE="22d020ed0dcbd424d4df680cc34d436de552a101"
 LAST_PUBLISHED_TREE="befe8807b89e370989f27c360f949823d97bd429"
 PREVIOUS_CI_TREE="9b8f07e18e569c774954e38cabead8688a7be8cb"
 FAILED_PARENT_TREE="fc0680a6519ae291052cd93ea97601d70de9e546"
@@ -38,8 +40,8 @@ FILES=("h1_reservation","h2_completion","h2_pending","h2_recovery","h2_subject",
 def subject(release,component,host_image,enrollment):
     require(type(release) is h._Release and h._hex(release.head,40) and h._hex(release.tree,40)
             and release.head not in (PARENT, *SUPERSEDED)
-            and release.tree not in (OLD_TREE, LAST_PUBLISHED_TREE, PREVIOUS_CI_TREE,
-                                     FAILED_PARENT_TREE, PREVIOUS_TREE, PRIOR_TREE)
+            and release.tree not in (OLD_TREE, PREVIOUS_PARENT_TREE, LAST_PUBLISHED_TREE,
+                                     PREVIOUS_CI_TREE, FAILED_PARENT_TREE, PREVIOUS_TREE, PRIOR_TREE)
             and component not in (OLD_COMPONENT, PREVIOUS_COMPONENT, PRIOR_COMPONENT)
             and _nonzero(component,host_image,enrollment,release.publication_sha256,release.ci_sha256,
                          release.manifest_sha256),"H2_NEW_CI_TARGET_REQUIRED")
