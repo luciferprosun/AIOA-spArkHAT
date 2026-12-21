@@ -720,7 +720,18 @@ class PrivateLabTurn:
             self.event('SAVED_DOM', ' → '.join(self.previous.route))
         preview, route = self.readback['preview'], self.readback['route']
         self.event('MODEL', 'Odpowiedź na podstawie DOM')
-        reply = self._generate(cancel, evidence=self.readback)
+        try:
+            reply = self._generate(cancel, evidence=self.readback)
+        except ExactCallError as error:
+            if (error.code != 'PROVIDER_HTTP_429' or error.safe_metadata.get('http_status') != 429
+                    or not self.receipt_digest or not self.failure or self.failure['role'] != 'SYNTHESIZER'):
+                raise
+            # Keep the HTTP failure and the durable hold. The owner sees only the already verified DOM.
+            # The outer session fence still checks STOP, authority and expiry before releasing it.
+            self.complete = 'HELD'
+            return 429, {'error': error.code, 'state': 'HELD', 'live44': False, 'automatic_retry': False,
+                         'lab_readback': {'id': self.id, 'profile': self.profile,
+                                          'receipt_sha256': self.receipt_digest, **self.readback}}
         # Accept harmless punctuation or labels but never an extra claim or a different observation.
         preview_field = r'(?:(?:Podgląd|Komunikat|[Pp]review):\s*)?' + re.escape(preview)
         route_field = r'(?:(?:Trasa|[Rr]oute):\s*)?' + r'\s*(?:→|->|–|—|>|,)\s*'.join(map(re.escape, route))

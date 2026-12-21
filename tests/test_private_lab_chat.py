@@ -246,14 +246,18 @@ def test_new_report_can_only_summarize_a_pinned_429_readback(lab, tmp_path, monk
             raise ExactCallError('PROVIDER_HTTP_429', safe_metadata={'http_status': 429})
 
     lab.on_call = reject_second
-    with pytest.raises(ExactCallError, match='PROVIDER_HTTP_429'):
-        lab.send()
+    status, held = lab.send()
+    assert status == 429 and held['state'] == 'HELD' and 'reply' not in held and not held['automatic_retry']
+    assert held['lab_readback']['preview'] == 'Sample preview: Spark 44'
+    assert held['lab_readback']['route'] == ['Browser Lab', 'Sensor details', 'Browser Lab']
     registry = lab.q.modular.connect
     turn = json.loads(registry._claim_path(LAB.PROFILE).read_text())
     browser = json.loads(registry._claim_path(lab.body['id']).read_text())
     raw = json.dumps({'turn': turn, 'browser': browser}).encode()
     pinned = hashlib.sha256(raw).hexdigest()
     receipt = browser['receipt']
+    assert held['lab_readback']['receipt_sha256'] == receipt['receipt_sha256']
+    assert turn['state'] == 'HELD' and turn['reply_sha256'] is None
     binding = dict(expected=pinned, source=receipt['source_sha'], capsule=receipt['capsule_digest'])
     monkeypatch.setattr(commander, 'run_agent_lab', lambda *_a, **_kw: pytest.fail('must not launch'))
     monkeypatch.setattr(commander, 'agent_preview_blocker', lambda: 'BROWSER_UNAVAILABLE')
@@ -289,3 +293,15 @@ def test_new_report_can_only_summarize_a_pinned_429_readback(lab, tmp_path, monk
         assert not q.modular.pending
     finally:
         q.close()
+
+
+def test_stop_prevents_partial_release_on_terminal_throttle(lab):
+    def interrupted(index):
+        if index:
+            lab.stop()
+            raise ExactCallError('PROVIDER_HTTP_429', safe_metadata={'http_status': 429})
+
+    lab.on_call = interrupted
+    with pytest.raises(ExactCallError, match='CANCELLED'):
+        lab.send()
+    assert json.loads(lab.q.modular.connect._claim_path(LAB.PROFILE).read_text())['state'] == 'STOPPED'

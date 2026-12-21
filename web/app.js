@@ -1280,6 +1280,10 @@ async function jsonFetch(url, options = {}) {
   if (!response.ok) {
     const failure=new Error(payload.detail || payload.error || `Request failed: ${response.status}`);
     failure.status=response.status;
+    if (url === '/api/mod/chat' && response.status === 429 && payload.error === 'PROVIDER_HTTP_429'
+        && payload.state === 'HELD' && payload.live44 === false && payload.automatic_retry === false) {
+      failure.labReadback = payload.lab_readback;
+    }
     if(response.status===403 && location.pathname==='/coding')closeNativeCoding();
     if (failure.status === 401 && payload.error === 'QUESTION_OPERATOR_REQUIRED'
         && url.startsWith('/api/mod/') && ['/', '/index.html', '/console'].includes(location.pathname)) {
@@ -3438,7 +3442,18 @@ async function mountModularChat() {
           generations: result.generations, browser_receipt_sha256: result.browser_receipt_sha256});
         status.textContent = (report ? 'Zapisany odczyt' : 'Chromium zamknięte') + ' · 0 USD · pokaz prywatny bez LIVE44';
       } catch (error) {
-        if (!stopped) status.textContent = 'Próba wstrzymana · ' + error.message + ' · bez ponowienia';
+        if (stopped) return;
+        const dom = error.labReadback;
+        if (error.status === 429 && dom?.id === id && dom.profile === lab.profile
+            && typeof dom.receipt_sha256 === 'string' && /^[a-f0-9]{64}$/.test(dom.receipt_sha256)
+            && !/^0+$/.test(dom.receipt_sha256) && typeof dom.preview === 'string'
+            && Array.isArray(dom.route) && dom.route.length === 3 && dom.route.every(item => typeof item === 'string')) {
+          addMessage('Chromium · odczyt DOM', dom.preview + '\n' + dom.route.join(' → '));
+          showActivity([], {browser_receipt_sha256: dom.receipt_sha256, state: 'HELD'});
+          status.textContent = 'Brak odpowiedzi modelu · OpenRouter HTTP 429 · bez ponowienia';
+        } else {
+          status.textContent = 'Próba wstrzymana · ' + error.message + ' · bez ponowienia';
+        }
       } finally {
         clearInterval(poll);
         stop.disabled = true;

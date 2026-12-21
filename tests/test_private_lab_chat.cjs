@@ -95,3 +95,44 @@ test('saved readback only sends the separate summary request', async () => {
   assert.equal(ui.calls[0].data.browser_lab, 'private-greenhouse-report-v1');
   assert.equal(ui.messages[1].text, 'unit response');
 });
+
+test('verified DOM survives a synthesis 429 without impersonating a model or resending', async () => {
+  const ui = await setup(data => {
+    const error = new Error('PROVIDER_HTTP_429');
+    error.status = 429;
+    error.labReadback = {id: data.id, profile: data.browser_lab, receipt_sha256: 'b'.repeat(64),
+      preview: 'local preview', route: ['one', 'two', 'one']};
+    throw error;
+  });
+  await ui.send();
+  await ui.send();
+  assert.equal(ui.calls.length, 1);
+  assert.deepEqual(ui.messages[1], {label: 'Chromium · odczyt DOM', text: 'local preview\none → two → one'});
+});
+
+test('a late 429 cannot display any result after STOP', async () => {
+  let finish;
+  const ui = await setup(data => new Promise((_resolve, reject) => {
+    finish = () => reject(Object.assign(new Error('PROVIDER_HTTP_429'), {status: 429, labReadback: {
+      id: data.id, profile: data.browser_lab, receipt_sha256: 'b'.repeat(64),
+      preview: 'local preview', route: ['one', 'two', 'one']}}));
+  }));
+  const pending = ui.send();
+  await ui.stop();
+  finish();
+  await pending;
+  assert.equal(ui.messages.length, 1);
+});
+
+test('real jsonFetch forwards only a held, private 429 on the chat route', async () => {
+  const script = source.slice(source.indexOf('async function jsonFetch('), source.indexOf('function addMessage('));
+  const readback = {id: 'offline'};
+  const payload = {error: 'PROVIDER_HTTP_429', state: 'HELD', automatic_retry: false,
+    live44: false, lab_readback: readback};
+  const get = vm.runInNewContext(script + '\njsonFetch', {
+    state: {sessionToken: 'offline'}, fetch: async () => ({status: 429, ok: false, json: async () => payload})});
+  await assert.rejects(get('/api/mod/chat'), error => error.labReadback === readback);
+  await assert.rejects(get('/api/mod/progress'), error => !error.labReadback);
+  payload.live44 = true;
+  await assert.rejects(get('/api/mod/chat'), error => !error.labReadback);
+});
