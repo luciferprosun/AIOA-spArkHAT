@@ -1310,7 +1310,7 @@ class ConnectRegistry:
                 self.chat._release_writer()
 
     def _run_browser_lab(self, session, request_id, arguments, expires, protected, guard,
-                         choose, *, fixture_runner=None):
+                         choose, *, fixture_runner=None, turn_cancel=None):
         """Internal owner fixture boundary. The owner/Core guard comes from the host."""
         from runtime.mission import modular_commander as commander
 
@@ -1320,13 +1320,19 @@ class ConnectRegistry:
             require(callable(guard), 'CONNECT_OWNER_REQUIRED')
             require(expires is not None and expires > time.monotonic(), 'CONNECT_EXPIRED')
             guard()
-            require(not self.chat.pending and not (self.chat.swarm and self.chat.swarm.busy)
-                    and self.chat.coding_thread is None, 'MOD_BUSY')
+            if turn_cancel is None:
+                require(not self.chat.pending, 'MOD_BUSY')
+            else:
+                require(self.chat.private_lab and fixture_runner is None
+                        and type(turn_cancel) is GuardedCancellation
+                        and self.chat.pending == {session: turn_cancel}, 'LAB_COMPOSITION_DENIED')
+                turn_cancel.check(expires)
+            require(not (self.chat.swarm and self.chat.swarm.busy) and self.chat.coding_thread is None, 'MOD_BUSY')
             require(callable(choose) and (fixture_runner is None or callable(fixture_runner)),
                     'LAB_COMPOSITION_DENIED')
             request = commander.LabRequest.from_owner(session, request_id, arguments, protected)
             deadline = min(expires, time.monotonic() + 10)
-            cancel = GuardedCancellation(guard)
+            cancel = turn_cancel if turn_cancel is not None else GuardedCancellation(guard)
             receipt = {'id': request_id, 'operation': commander.LAB_INTERACTION,
                        'request_sha256': request.digest, 'origin': request.origin,
                        'state': 'CLAIMED', 'automatic_retry': False}
@@ -1364,7 +1370,8 @@ class ConnectRegistry:
                 raise
         finally:
             with self.chat.lock:
-                self.chat.pending.pop(session)
+                if turn_cancel is None:
+                    self.chat.pending.pop(session)
                 commander._browser_slot.release()
                 self.chat._release_writer()
 

@@ -178,7 +178,7 @@ class QuestionMission:
                  owner_model_control=False, protected_direct=None, modular=None, modular_web_agent=False,
                  modular_coding_workspace=None, modular_git_factory=None, modular_host_github_app=False,
                  modular_native_host=None, modular_browser_broker=None, spark_p1_site_sha256=None,
-                 modular_read_journal=None, modular_read_only=False):
+                 modular_read_journal=None, modular_read_only=False, private_lab_provider=None):
         from main import create_runtime
 
         read_host = None
@@ -224,6 +224,16 @@ class QuestionMission:
         self._authorization = b'Basic ' + base64.b64encode(b'operator:' + token.encode('ascii'))
         self._browser_sessions = {}
         self.modular = None
+        # Host-only composition. The provider root is read-only and never supplied by a chat client.
+        self._private_lab = private_lab_provider is not None
+        if self._private_lab:
+            provider_root = Path(private_lab_provider)
+            if (modular != 'FREE' or modular_native_host is not None or not provider_root.is_absolute()
+                    or provider_root.resolve() != provider_root or not provider_root.is_dir()
+                    or provider_root.is_relative_to(Path(__file__).resolve().parents[2])
+                    or provider_root.stat().st_uid != os.getuid()
+                    or stat.S_IMODE(provider_root.stat().st_mode) != 0o700):
+                raise ExactCallError('LAB_COMPOSITION_DENIED')
         if modular_coding_workspace is not None and (modular != 'LIVE' or not modular_web_agent):
             raise ExactCallError('CODING_PRIVATE_DESTINATION_REQUIRED')
         if modular_git_factory is not None and (
@@ -273,7 +283,8 @@ class QuestionMission:
             self.alpha = self.agent = None
             self.private_chat_readiness = False
             self.scope = _QUESTION_SCOPE if modular_native_host is None else modular_native_host.ledger.scope
-            manager = _exact_manager(root, free_openrouter=True) if modular == 'FREE' else None
+            manager = (_exact_manager(provider_root if self._private_lab else root, free_openrouter=True)
+                       if modular == 'FREE' else None)
             capabilities = {Capability.READ, Capability.PROPOSE, Capability.OWNER_APPROVAL}
             self._modular_effect_approval = modular_coding_workspace is not None or live_coding is not None
             models = {TEST_MODEL, 'openrouter/' + FREE_READ_MODEL}
@@ -304,6 +315,7 @@ class QuestionMission:
                                            browser_broker=modular_browser_broker,
                                            spark_p1_site_sha256=spark_p1_site_sha256, read_only=modular_read_only)
                 self.modular.read_host = read_host
+                self.modular.private_lab = self._private_lab
                 self.runtime = (create_runtime(inspection_only=True, borrowed_admission=self.core)
                                 if modular_native_host is None else modular_native_host.runtime)
                 if modular_coding_workspace is not None or live_coding is not None:
@@ -970,10 +982,11 @@ class QuestionMission:
         return self.loop.start(payload['run_id'], payload['plan_hash'], payload['nonce'],
                                approval_source='LOCAL_HTTP_NONCE')
 
-    def run_offline_browser_lab(self, token, request_id, arguments, choose, *, fixture_runner=None):
-        """Internal owner entry for the fixed Lab. No HTTP or model-tool composition."""
+    def run_offline_browser_lab(self, token, request_id, arguments, choose, *, fixture_runner=None,
+                                _turn_cancel=None):
+        """Internal owner entry. Neither the chooser nor a runner is supplied over HTTP."""
         with self._lock:
-            if self.modular is None:
+            if self.modular is None or self._private_lab != (_turn_cancel is not None):
                 raise ExactCallError('LAB_COMPOSITION_DENIED')
             effects = self.modular.coding_effects
             if effects is not None and effects.managed_host is not None:
@@ -997,7 +1010,7 @@ class QuestionMission:
 
         return self.modular.connect._run_browser_lab(
             session.identity_sha256, request_id, arguments, session.expires, protected, guard, choose,
-            fixture_runner=fixture_runner)
+            fixture_runner=fixture_runner, turn_cancel=_turn_cancel)
 
     def manual_interval(self, token, *, lane, profile_sha256, until_ns, channel):
         """For the protected process manager only. There is deliberately no web route for admission or Resume."""
@@ -1168,6 +1181,25 @@ class QuestionMission:
                     owner=principal if capability is Capability.OWNER_APPROVAL else None,
                     connect_guard=check_connection if path in (CONNECTIONS,SPARK_P1) else None,
                     document_guard=document)
+
+            if self._private_lab:
+                from runtime.mission.modular_chat import PROGRESS, READ
+
+                if path == CHAT:
+                    approver = self.core.local_operator(Capability.OWNER_APPROVAL)
+
+                    def lab_guard():
+                        check_document()
+                        self.core.require(approver, Capability.OWNER_APPROVAL, scope=self.scope)
+                        if 'openrouter/' + FREE_READ_MODEL not in principal.model_binding_ids:
+                            raise ExactCallError('READ_MODEL_DENIED')
+
+                    lab_guard()
+                    return self.runtime.run_private_browser_lab(self, token, session, payload, lab_guard)
+                if path not in (READ, PROGRESS, '/api/mod/stop'):
+                    raise ExactCallError('LAB_SCOPE_DENIED')
+            elif path == CHAT and type(payload) is dict and 'browser_lab' in payload:
+                raise ExactCallError('LAB_COMPOSITION_DENIED')
 
             program = self.modular.connect.program
             if path == CHAT and (program is not None or self.runtime._spark_turn is not None):

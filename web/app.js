@@ -3376,6 +3376,75 @@ async function mountModularChat() {
     method: 'POST', body: JSON.stringify(data)
   });
   const view = await jsonFetch('/api/mod/status');
+  if (view.private_lab) {
+    const lab = view.private_lab;
+    for (const child of document.body.children) child.hidden = true;
+    const scope = node('p', lab.model + ' · OpenRouter · maks. 2 generacje · 0 USD');
+    const note = node('p', 'Prywatny Browser Lab. Chromium działa bez sieci. Model otrzyma tylko '
+      + 'poniższe zadanie, komunikat podglądu i nazwy odwiedzonych stron.');
+    composer.querySelector('label[for="prompt-input"]').textContent = 'Zadanie demonstracyjne';
+    composer.querySelector('.hint').hidden = true;
+    composer.querySelector('.composer-actions').append(stop);
+    prompt.value = lab.prompt;
+    prompt.readOnly = true;
+    send.textContent = 'Uruchom jeden raz';
+    send.disabled = lab.ready !== true;
+    status.textContent = send.disabled ? 'Profil zajęty lub wykorzystany. Ponowienie jest zablokowane.' : '';
+    let stopped = false;
+    stop.addEventListener('click', async () => {
+      stopped = true;
+      send.disabled = stop.disabled = true;
+      status.textContent = 'Zatrzymywanie…';
+      try {
+        await post('stop', {});
+        status.textContent = 'Core przyjął STOP. Wynik wstrzymany.';
+      } catch {
+        status.textContent = 'Brak potwierdzenia STOP. Wynik wstrzymany.';
+      }
+    });
+    composer.addEventListener('submit', async event => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (send.disabled || stopped || prompt.value !== lab.prompt) return;
+      send.disabled = true;
+      const id = crypto.randomUUID().replaceAll('-', '');
+      addMessage('You', lab.prompt);
+      status.textContent = 'Model wybiera akcje…';
+      activity.open = true;
+      let polling = false;
+      const poll = setInterval(async () => {
+        if (stopped || polling) return;
+        polling = true;
+        try {
+          const task = await jsonFetch('/api/mod/progress');
+          if (task.task_id === id && !stopped && !stop.disabled && task.events?.length) {
+            showActivity(task.events);
+            status.textContent = task.events.at(-1).detail;
+          }
+        } catch { /* The final receipt is authoritative. */ }
+        finally { polling = false; }
+      }, 750);
+      try {
+        const result = await post('chat', {id, mode: 'AUTO', model: lab.model,
+          prompt: lab.prompt, browser_lab: lab.profile});
+        if (stopped) return;
+        if (result.id !== id || result.profile !== lab.profile || result.state !== 'PRIVATE_LAB_COMPLETE'
+            || result.live44 !== false || result.cost_usd !== '0') throw new Error('LAB_RECEIPT_DENIED');
+        addMessage('AIOA spArkHAT · ' + result.model, result.reply);
+        showActivity(result.events, {actions: result.actions, observed: result.observed,
+          generations: result.generations, browser_receipt_sha256: result.browser_receipt_sha256});
+        status.textContent = 'Chromium zamknięte · 0 USD · pokaz prywatny bez LIVE44';
+      } catch (error) {
+        if (!stopped) status.textContent = 'Próba wstrzymana · ' + error.message + ' · bez ponowienia';
+      } finally {
+        clearInterval(poll);
+        stop.disabled = true;
+      }
+    }, true);
+    panel.append(heading, scope, note, log, composer, status, activity);
+    document.body.append(panel);
+    return;
+  }
   const readReview = view.owner_read_review === true ?
     mountReadReview({node, button, details, get: jsonFetch, post, status}) : null;
   const readOnly = view.read_only_profile === true;

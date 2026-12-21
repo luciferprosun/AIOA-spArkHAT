@@ -477,3 +477,178 @@ def verify_lab_interaction(request, result, *, simulated):
                      and digest == canonical_sha256(observation, exclude_fields=('observation_sha256',)),
                      'LAB_RECEIPT_DENIED')
         previous = digest
+
+
+class PrivateLabTurn:
+    """A closed, synthetic task. The model supplies decisions, never browser commands or authority."""
+
+    PROFILE = 'private-greenhouse-v1'
+    SAMPLE = 'Spark 44'
+    GOAL = (f'W Browser Lab sprawdź podgląd etykiety „{SAMPLE}”. Odwiedź też szczegóły czujnika i wróć. '
+            'Podaj dokładny komunikat podglądu i trasę po stronach.')
+    TARGETS = {'OPEN_DETAILS': 'details', 'PREVIEW': 'review', 'RETURN': 'start', 'FILL': 'sample'}
+    PLANNER = (
+        'Select an ordered plan for the fixed, synthetic local Browser Lab. This is a data proposal only. '
+        'Start on Browser Lab with a blank label. Available actions on Browser Lab: '
+        'OPEN_DETAILS goes to Sensor details and clears the form. FILL types the requested label. '
+        'PREVIEW reads the current label preview and needs FILL on this visit. '
+        'On Sensor details the only available action is RETURN to Browser Lab. '
+        'Achieve both user goals and end on Browser Lab. Choose four actions in a valid order. '
+        'Return only a JSON object with an actions array of action names, no explanation.'
+    )
+    SYNTHESIZER = (
+        'Przepisz dla użytkownika wyłącznie odczytane dane z lokalnego Browser Lab. '
+        'W pierwszym wierszu umieść wartość pola preview, w drugim nazwy stron z route w kolejności '
+        'odwiedzin, rozdzielone strzałkami. Zachowaj oryginalną pisownię. Bez nagłówków, komentarza i Markdown.'
+    )
+
+    def __init__(self, chat, session, body, token):
+        from providers.config import FREE_READ_MODEL
+
+        _require_lab(type(body) is dict and type(body.get('id')) is str
+                     and re.fullmatch('[a-f0-9]{32}', body['id'])
+                     and body == {'id': body['id'], 'mode': 'AUTO', 'model': FREE_READ_MODEL,
+                                  'prompt': self.GOAL, 'browser_lab': self.PROFILE}, 'LAB_SCOPE_DENIED')
+        self.id, self.model, self.session, self.chat = body['id'], FREE_READ_MODEL, session, chat
+        self.arguments = {'origin': lab.LAB_ORIGIN, 'sample_text': self.SAMPLE}
+        self.protected = lambda value: any(key and key in value for key in (chat.operator_secret, token))
+        self.request = LabRequest.from_owner(session, self.id, self.arguments, self.protected)
+        self.calls, self.events, self.actions = [], [], []
+        self.readback = self.receipt_digest = self.reply_digest = None
+
+    def record(self, state):
+        return {'id': self.id, 'profile': self.PROFILE, 'model': self.model, 'state': state,
+                'automatic_retry': False, 'live44': False, 'generations': self.calls, 'actions': self.actions,
+                'observed': self.readback, 'browser_receipt_sha256': self.receipt_digest,
+                'reply_sha256': self.reply_digest}
+
+    def event(self, state, detail):
+        with self.chat.lock:
+            self.events.append({'state': state, 'tool': 'Browser Lab', 'detail': detail})
+
+    def _generate(self, cancel, *, evidence=None):
+        from providers.exact import ChatMessage, ExactRequest
+        from runtime.mission.agent_identity import InvocationRole
+        from runtime.mission.model_entrypoint import InvocationPhase, ModelEntrypoint
+
+        final = evidence is not None
+        _require_lab(len(self.calls) == int(final), 'CONNECT_NO_REPLAY')
+        role = InvocationRole.SYNTHESIZER if final else InvocationRole.BROWSER_PROPOSER
+        phase = InvocationPhase.FINAL if final else InvocationPhase.INITIAL
+        schema = None
+        prompt = self.GOAL
+        if final:
+            _require_lab(evidence is self.readback and self.receipt_digest is not None, 'LAB_READBACK_DENIED')
+            prompt += '\n' + json.dumps(evidence, ensure_ascii=False)
+        else:
+            schema = json.dumps({'name': 'browser_lab_plan', 'strict': True, 'schema': {
+                'type': 'object', 'additionalProperties': False, 'required': ['actions'],
+                'properties': {'actions': {'type': 'array', 'minItems': 4, 'maxItems': 4,
+                                           'items': {'type': 'string', 'enum': list(self.TARGETS)}}}}})
+        messages = (ChatMessage('system', self.SYNTHESIZER if final else self.PLANNER),
+                    ChatMessage('user', prompt))
+        observed = []
+        request = ModelEntrypoint.prepare(
+            ExactRequest('openrouter', self.model, messages, 1024, max_input_tokens=8192,
+                         max_response_bytes=32768, timeout_seconds=20, transport_scope='LIVE',
+                         response_schema_json=schema, require_framed_response=True),
+            role, phase=phase, turn_id=self.id, session=self.session, sink=observed.append)
+        deadline = time.monotonic() + 20
+        cancel.check(deadline)
+        result = self.chat.manager.modular_free_chat(request, cancel)
+        _require_lab(result.identity_status == 'EXACT_MATCH' and result.provider_connection_id == 'openrouter'
+                     and result.reported_model == result.requested_model == self.model
+                     and result.transport_scope == 'LIVE' and result.cost_usd == '0' and result.request_id
+                     and result.finish_reason == 'stop' and result.usage and len(observed) == 1
+                     and observed[0]['state'] == 'OBSERVED' and observed[0]['cost_usd'] == '0'
+                     and observed[0]['role'] == role and observed[0]['phase'] == phase
+                     and observed[0]['operations'] == [] and observed[0]['usage'] == result.usage,
+                     'MOD_ZERO_COST_RECEIPT_REQUIRED')
+        generation = hashlib.sha256(result.request_id.encode()).hexdigest()
+        _require_lab(all(row['generation_sha256'] != generation for row in self.calls), 'CONNECT_NO_REPLAY')
+        self.calls.append({'generation_sha256': generation, 'role': role.value, 'phase': phase.value,
+                           'request_sha256': observed[0]['request_sha256'], 'usage': result.usage,
+                           'output_sha256': hashlib.sha256(result.content.encode()).hexdigest(),
+                           'identity': result.identity_status, 'cost_usd': result.cost_usd})
+        cancel.check(deadline)
+        _require_lab(not self.protected(result.content) and not contains_sensitive_material(result.content),
+                     'MOD_SENSITIVE_RESPONSE')
+        return result.content
+
+    def plan(self, cancel):
+        from providers.tool_calling import strict_json
+
+        self.event('MODEL', 'Wybór akcji')
+        answer = self._generate(cancel)
+        try:
+            proposal = strict_json(answer)
+        except (ValueError, RecursionError):
+            raise ExactCallError('LAB_PLAN_DENIED') from None
+        _require_lab(type(proposal) is dict and set(proposal) == {'actions'}
+                     and type(proposal['actions']) is list and len(proposal['actions']) == lab.LAB_LIMIT
+                     and all(type(step) is str and step in self.TARGETS for step in proposal['actions']),
+                     'LAB_PLAN_DENIED')
+        # Validate reachability and the goal before opening a browser. Never repair a model plan.
+        page, filled, preview, visited = lab.START, False, False, False
+        for step in proposal['actions']:
+            target = self.TARGETS[step]
+            _require_lab(target in lab.LAB_CONTROLS[page], 'LAB_PLAN_DENIED')
+            if target in lab.LAB_DESTINATIONS:
+                page, filled = lab.LAB_DESTINATIONS[target], False
+                visited |= page == lab.DETAILS
+            elif target == 'sample':
+                filled = True
+            elif target == 'review':
+                _require_lab(filled, 'LAB_PLAN_DENIED')
+                preview = True
+        _require_lab(page == lab.START and visited and preview, 'LAB_PLAN_DENIED')
+        self.actions = proposal['actions']
+        self.event('PLAN', ' → '.join(self.actions))
+
+    def choose(self, observation):
+        index = observation['sequence']
+        if index == len(self.actions):
+            return None
+        target = self.TARGETS[self.actions[index]]
+        control = lab.LAB_CONTROLS[observation['url']].get(target)
+        available = [item for item in observation['elements'] if (item['operation'], item['label']) == control]
+        _require_lab(len(available) == 1, 'LAB_TARGET_DENIED')
+        item = available[0]
+        self.event('DOM', item['label'])
+        action = {'operation': item['operation'], 'reference': item['reference'],
+                  'observation_sha256': observation['observation_sha256']}
+        if item['operation'] == 'type':
+            action['text'] = self.SAMPLE
+        return action
+
+    def answer(self, result, cancel):
+        # The registry verified the chain, source and close acknowledgement before returning.
+        receipt = result['receipt']
+        rows = result['observations']
+        _require_lab(receipt['mode'] == 'NETWORKLESS_CHROMIUM' and receipt['network'] == 'OFF'
+                     and receipt['profile_cleanup'] == 'VERIFIED' and receipt['chromium_launched'] is True
+                     and receipt['request_sha256'] == self.request.digest and receipt['request_id'] == self.id
+                     and receipt['actions'] == len(self.actions) == lab.LAB_LIMIT, 'LAB_RECEIPT_DENIED')
+        labels = {lab.START: 'Browser Lab', lab.DETAILS: 'Sensor details'}
+        route = []
+        for row in rows:
+            name = labels[row['url']]
+            if not route or route[-1] != name:
+                route.append(name)
+        preview = rows[self.actions.index('PREVIEW') + 1]['result']
+        _require_lab(preview == 'Sample preview: ' + self.SAMPLE
+                     and route == [labels[lab.START], labels[lab.DETAILS], labels[lab.START]], 'LAB_READBACK_DENIED')
+        self.receipt_digest = receipt['receipt_sha256']
+        self.readback = {'preview': preview, 'route': route}
+        self.event('CHROMIUM_CLOSED', ' → '.join(route))
+        self.event('MODEL', 'Odpowiedź na podstawie DOM')
+        reply = self._generate(cancel, evidence=self.readback)
+        # Accept harmless punctuation or labels but never an extra claim or a different observation.
+        preview_field = r'(?:(?:Podgląd|Komunikat|[Pp]review):\s*)?' + re.escape(preview)
+        route_field = r'(?:(?:Trasa|[Rr]oute):\s*)?' + r'\s*(?:→|->|–|—|>|,)\s*'.join(map(re.escape, route))
+        value = reply.translate(str.maketrans('', '', '*\x60"„”'))
+        _require_lab(len(reply) <= 256 and re.fullmatch(preview_field + r'[\s.,]+' + route_field + r'\.?', value),
+                     'LAB_ANSWER_UNVERIFIED')
+        self.reply_digest = hashlib.sha256(reply.encode()).hexdigest()
+        return 200, {**self.record('PRIVATE_LAB_COMPLETE'), 'reply': reply, 'events': self.events,
+                     'cost_usd': '0', 'provider': 'openrouter'}

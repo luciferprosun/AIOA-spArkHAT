@@ -1895,6 +1895,8 @@ def _parser() -> argparse.ArgumentParser:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--modular-question', choices=('TEST', 'READY', 'FREE', 'LIVE'),
                       help='Private Direct Chat with explicit synthetic TEST or account-backed OpenRouter LIVE')
+    parser.add_argument('--private-lab-provider', metavar='DIRECTORY',
+                        help='Restrict Modular FREE to one networkless Browser Lab turn with a verified provider root')
     parser.add_argument('--modular-web-agent', action='store_true',
                         help='Enable scoped public HTTPS reads in the private Modular LIVE profile')
     parser.add_argument('--modular-read-host', action='store_true',
@@ -2051,6 +2053,7 @@ def _modular_question(args):
             yield question
         return
     question = QuestionMission(root, modular=args.modular_question,
+                               private_lab_provider=args.private_lab_provider,
                                modular_web_agent=args.modular_web_agent,
                                modular_host_github_app=args.modular_host_github_app,
                                modular_coding_workspace=args.coding_workspace,
@@ -2068,6 +2071,8 @@ def main() -> None:
     if args.native_managed_python and (not args.mobile_native or not args.native_host_composition
             or args.mobile_chat or args.modular_question or args.coding_workspace):
         raise SystemExit('NATIVE_MANAGED_PYTHON_PROFILE_REQUIRED')
+    if args.private_lab_provider is not None and (args.modular_question != 'FREE' or not args.private_lab_provider):
+        raise SystemExit('LAB_COMPOSITION_DENIED')
     if args.modular_web_agent and args.modular_question != 'LIVE':
         raise SystemExit('MOD_AGENT_LIVE_REQUIRED')
     if args.modular_read_host and (args.modular_question != 'LIVE' or not args.modular_web_agent):
@@ -2081,6 +2086,8 @@ def main() -> None:
     if args.modular_question:
         supplied = {arg.split('=', 1)[0] for arg in argv if arg.startswith('--')}
         flags = {'--modular-question', '--modular-web-agent', '--host', '--port', '--state-dir'}
+        if args.private_lab_provider is not None:
+            flags.add('--private-lab-provider')
         if args.modular_read_host:
             flags.update({'--modular-read-host', '--spark-p1-site-sha256'})
             if args.spark_p1_site_sha256 is not None and not {'--host', '--port'} <= supplied:
@@ -2093,13 +2100,13 @@ def main() -> None:
         try:
             with _modular_question(args) as question, make_server(
                     args.host, args.port, WebRuntimeService(question=question)) as server:
-                if args.modular_read_host:
+                if args.modular_read_host or args.private_lab_provider is not None:
                     server.daemon_threads = False
                 try:
                     print(f'MOD-01 {args.modular_question} http://127.0.0.1:{server.server_port}/', flush=True)
                     server.serve_forever()
                 finally:
-                    if args.modular_read_host:
+                    if args.modular_read_host or args.private_lab_provider is not None:
                         question.stop_read_requests()
         except KeyboardInterrupt:
             pass

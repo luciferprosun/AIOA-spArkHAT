@@ -1,4 +1,5 @@
 """Private direct conversation on the existing Question Core."""
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 from enum import StrEnum
 import fcntl
@@ -152,6 +153,7 @@ class ModularChat:
                  github_app=None, nosana=None, browser_broker=None, spark_p1_site_sha256=None, read_only=False):
         self.state = state
         self.manager = manager
+        self.private_lab = False
         self.allow_test = allow_test
         self.live = live
         self.nosana = nosana
@@ -328,7 +330,46 @@ class ModularChat:
         models = {TEST_MODEL: 'TEST'} if self.allow_test else {}
         if self.manager is not None:
             models[FREE_READ_MODEL] = 'HELD' if self._live_held() else 'LIVE'
+        if self.private_lab:
+            from runtime.mission.modular_commander import PrivateLabTurn
+
+            held = (models.get(FREE_READ_MODEL) != 'LIVE' or self.pending
+                    or self.connect._claim_path(PrivateLabTurn.PROFILE).exists())
+            status['private_lab'] = {'profile': PrivateLabTurn.PROFILE, 'prompt': PrivateLabTurn.GOAL,
+                                     'ready': not held, 'model': FREE_READ_MODEL}
         return {**status, 'models': models, 'paid_budget_nano_usd': 0}
+
+    @contextmanager
+    def private_lab_session(self, turn, guard, expires):
+        """One irrevocable claim per private profile, including STOP or a lost transport."""
+        with self.lock:
+            guard()
+            if self.pending or self.coding_thread or self.swarm or self.closed or self.writer is None:
+                raise ExactCallError('MOD_BUSY')
+            if not self.private_lab or turn.chat is not self or self._live_held():
+                raise ExactCallError('LAB_COMPOSITION_DENIED')
+            if self.connect._claim_path(turn.id).exists() or (self.state / ('turn-' + turn.id + '.json')).exists():
+                raise ExactCallError('CONNECT_NO_REPLAY')
+            cancel = GuardedCancellation(guard)
+            cancel.check(expires)
+            path = self.connect._claim(turn.PROFILE, turn.record('CLAIMED'))
+            self.pending[turn.session] = cancel
+            self.agent_progress[turn.session] = (turn.id, turn.events)
+        try:
+            yield cancel
+            with self.lock:
+                cancel.check(expires)
+                write_atomic(path, turn.record('PRIVATE_LAB_COMPLETE'))
+                cancel.check(expires)
+        except BaseException as error:
+            with self.lock:
+                stopped = cancel.cancelled or getattr(error, 'code', '') in ('QUESTION_STOPPED', 'CANCELLED')
+                write_atomic(path, turn.record('STOPPED' if stopped else 'HELD'))
+            raise
+        finally:
+            with self.lock:
+                self.pending.pop(turn.session)
+                self._release_writer()
 
     def _mode_ready(self, mode):
         return (mode == RuntimeMode.DIRECT_CHAT or self.web_agent and mode == RuntimeMode.AGENT
@@ -558,6 +599,8 @@ class ModularChat:
                 return 200, {'task_id':None,'events':[],'owner_pause':paused}
             if path != '/api/mod/stop':
                 self.connect.interlock.guard()
+        if self.private_lab and path not in (READ, PROGRESS, '/api/mod/stop'):
+            raise ExactCallError('LAB_SCOPE_DENIED')
         if self.read_only:
             if (path not in (READ, CATALOG, PROGRESS, CHAT, '/api/mod/stop')
                     and not (path == SPARK_P1 and self.spark_p1 is not None)):
@@ -613,7 +656,7 @@ class ModularChat:
                 raise ExactCallError('QUESTION_SESSION_REQUIRED')
             if path == READ:
                 return 200, self.status(allowed_hats=allowed_hats)
-            if path == PROGRESS and self.web_agent:
+            if path == PROGRESS and (self.web_agent or self.private_lab):
                 task = self.agent_progress.get(session)
                 result = {'task_id': task[0], 'events': list(task[1])} if task else {'task_id': None, 'events': []}
                 if self.read_host is not None and not managed and (not self.read_only or self.spark_p1):

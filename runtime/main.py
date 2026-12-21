@@ -297,6 +297,38 @@ class AgentRuntime:
                     if self._spark_turn is turn:
                         self._spark_turn = None
 
+    def run_private_browser_lab(self, question, token, session, body, guard):
+        """One owner turn. Keep the two advisory calls outside Chromium's action deadline."""
+        from providers.exact import ExactCallError
+        from runtime.mission.modular_commander import PrivateLabTurn, agent_preview_blocker
+
+        chat = question.modular
+
+        def current():
+            guard()
+            if (self._agent_closed or self.safeguards.kill_switch or not self._inspection_only
+                    or self._memory_patch_admission is not question.core or question.runtime is not self
+                    or self._spark_turn is not None or self._read_agent is not None
+                    or not question._private_lab or chat is not question.modular or not chat.private_lab
+                    or chat.closed or chat.live is not None or chat.read_host is not None
+                    or chat.connect.program is not None or chat.web_agent or chat.allow_test
+                    or chat.manager is None or not chat.manager.free_openrouter):
+                raise ExactCallError('LAB_COMPOSITION_DENIED')
+            chat.connect.interlock.guard()
+
+        current()
+        turn = PrivateLabTurn(chat, session.identity_sha256, body, token)
+        blocker = agent_preview_blocker()
+        if blocker:
+            raise ExactCallError(blocker)
+        with chat.private_lab_session(turn, current, session.expires) as cancel:
+            turn.plan(cancel)
+            cancel.check(session.expires)
+            result = question.run_offline_browser_lab(token, turn.id, turn.arguments, turn.choose,
+                                                       _turn_cancel=cancel)
+            cancel.check(session.expires)
+            return turn.answer(result, cancel)
+
     def run_spark_program(self, question, program, session, body, expires, protected, guard, dispatch):
         from providers.exact import ExactCallError
         from runtime.mission.spark_journey import CoreTurn
