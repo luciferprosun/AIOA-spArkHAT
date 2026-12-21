@@ -479,10 +479,63 @@ def verify_lab_interaction(request, result, *, simulated):
         previous = digest
 
 
+@dataclass(frozen=True)
+class LabObservation:
+    """An explicitly pinned prior observation. It conveys no permission to perform an action."""
+
+    record_sha256: str
+    receipt_sha256: str
+    source_sha: str
+    turn_id: str
+    generation_sha256: str
+    preview: str
+    route: tuple
+
+    @classmethod
+    def load(cls, raw, expected, source, capsule):
+        from providers.config import FREE_READ_MODEL
+        from providers.tool_calling import strict_json
+
+        denied = 'LAB_READBACK_DENIED'
+        _require_lab(type(raw) is bytes and 0 < len(raw) <= 16384
+                     and hashlib.sha256(raw).hexdigest() == expected, denied)
+        try:
+            record = strict_json(raw.decode('utf-8'))
+            turn, receipt = record['turn'], record['browser']['receipt']
+            call, = turn['generations']
+            failure = turn['model_failure']
+            data = turn['observed']
+            _require_lab(turn['state'] == 'HELD' and turn['reply_sha256'] is None
+                         and turn['profile'] == PrivateLabTurn.PROFILE and turn['model'] == FREE_READ_MODEL
+                         and turn['automatic_retry'] is False and turn['live44'] is False
+                         and failure['role'] == 'SYNTHESIZER' and failure['http_status'] == 429
+                         and failure['code'] == 'PROVIDER_HTTP_429'
+                         and call['role'] == 'BROWSER_PROPOSER' and call['phase'] == 'INITIAL'
+                         and call['identity'] == 'EXACT_MATCH' and call['cost_usd'] == '0'
+                         and re.fullmatch('[a-f0-9]{64}', call['generation_sha256'])
+                         and re.fullmatch('[a-f0-9]{32}', turn['id']) and receipt['request_id'] == turn['id']
+                         and receipt['operation'] == LAB_INTERACTION and receipt['origin'] == lab.LAB_ORIGIN
+                         and receipt['receipt_sha256'] == turn['browser_receipt_sha256']
+                         == canonical_sha256(receipt, exclude_fields=('receipt_sha256',))
+                         and receipt['source_sha'] == source and receipt['capsule_digest'] == capsule
+                         and re.fullmatch('[a-f0-9]{40}', source) and re.fullmatch('[a-f0-9]{64}', capsule)
+                         and receipt['mode'] == 'NETWORKLESS_CHROMIUM' and receipt['network'] == 'OFF'
+                         and receipt['state'] == 'OBSERVED' and receipt['automatic_retry'] is False
+                         and receipt['chromium_launched'] is True and receipt['profile_cleanup'] == 'VERIFIED'
+                         and receipt['actions'] == len(turn['actions']) == lab.LAB_LIMIT
+                         and data == {'preview': 'Sample preview: ' + PrivateLabTurn.SAMPLE,
+                                      'route': ['Browser Lab', 'Sensor details', 'Browser Lab']}, denied)
+            return cls(expected, receipt['receipt_sha256'], source, turn['id'], call['generation_sha256'],
+                       data['preview'], tuple(data['route']))
+        except (ValueError, KeyError, TypeError, RecursionError):
+            raise ExactCallError(denied) from None
+
+
 class PrivateLabTurn:
     """A closed, synthetic task. The model supplies decisions, never browser commands or authority."""
 
     PROFILE = 'private-greenhouse-v1'
+    REPORT = 'private-greenhouse-report-v1'
     SAMPLE = 'Spark 44'
     GOAL = (f'W Browser Lab sprawdź podgląd etykiety „{SAMPLE}”. Odwiedź też szczegóły czujnika i wróć. '
             'Podaj dokładny komunikat podglądu i trasę po stronach.')
@@ -500,10 +553,14 @@ class PrivateLabTurn:
     def __init__(self, chat, session, body, token):
         from providers.config import FREE_READ_MODEL
 
+        self.previous = chat.lab_observation
+        self.profile = self.REPORT if self.previous else self.PROFILE
+        self.complete = 'PRIVATE_LAB_REPORT_COMPLETE' if self.previous else 'PRIVATE_LAB_COMPLETE'
         _require_lab(type(body) is dict and type(body.get('id')) is str
                      and re.fullmatch('[a-f0-9]{32}', body['id'])
                      and body == {'id': body['id'], 'mode': 'AUTO', 'model': FREE_READ_MODEL,
-                                  'prompt': self.GOAL, 'browser_lab': self.PROFILE}, 'LAB_SCOPE_DENIED')
+                                  'prompt': self.GOAL, 'browser_lab': self.profile}, 'LAB_SCOPE_DENIED')
+        _require_lab(not self.previous or self.previous.turn_id != body['id'], 'CONNECT_NO_REPLAY')
         self.id, self.model, self.session, self.chat = body['id'], FREE_READ_MODEL, session, chat
         self.arguments = {'origin': lab.LAB_ORIGIN, 'sample_text': self.SAMPLE}
         self.protected = lambda value: any(key and key in value for key in (chat.operator_secret, token))
@@ -512,7 +569,8 @@ class PrivateLabTurn:
         self.readback = self.receipt_digest = self.reply_digest = self.failure = None
 
     def record(self, state):
-        return {'id': self.id, 'profile': self.PROFILE, 'model': self.model, 'state': state,
+        return {'id': self.id, 'profile': self.profile, 'model': self.model, 'state': state,
+                'prior_record_sha256': self.previous.record_sha256 if self.previous else None,
                 'automatic_retry': False, 'live44': False, 'generations': self.calls, 'actions': self.actions,
                 'observed': self.readback, 'browser_receipt_sha256': self.receipt_digest,
                 'reply_sha256': self.reply_digest, 'model_failure': self.failure}
@@ -527,7 +585,10 @@ class PrivateLabTurn:
         from runtime.mission.model_entrypoint import InvocationPhase, ModelEntrypoint
 
         final = evidence is not None
-        _require_lab(len(self.calls) == int(final), 'CONNECT_NO_REPLAY')
+        if self.previous:
+            _require_lab(final and not self.calls and self.previous is self.chat.lab_observation, 'LAB_REPORT_ONLY')
+        else:
+            _require_lab(len(self.calls) == int(final), 'CONNECT_NO_REPLAY')
         role = InvocationRole.SYNTHESIZER if final else InvocationRole.BROWSER_PROPOSER
         phase = InvocationPhase.FINAL if final else InvocationPhase.INITIAL
         schema = None
@@ -573,7 +634,8 @@ class PrivateLabTurn:
                      and observed[0]['operations'] == [] and observed[0]['usage'] == result.usage,
                      'MOD_ZERO_COST_RECEIPT_REQUIRED')
         generation = hashlib.sha256(result.request_id.encode()).hexdigest()
-        _require_lab(all(row['generation_sha256'] != generation for row in self.calls), 'CONNECT_NO_REPLAY')
+        _require_lab(all(row['generation_sha256'] != generation for row in self.calls)
+                     and (not self.previous or self.previous.generation_sha256 != generation), 'CONNECT_NO_REPLAY')
         self.calls.append({'generation_sha256': generation, 'role': role.value, 'phase': phase.value,
                            'request_sha256': observed[0]['request_sha256'], 'usage': result.usage,
                            'output_sha256': hashlib.sha256(result.content.encode()).hexdigest(),
@@ -649,6 +711,14 @@ class PrivateLabTurn:
         self.receipt_digest = receipt['receipt_sha256']
         self.readback = {'preview': preview, 'route': route}
         self.event('CHROMIUM_CLOSED', ' → '.join(route))
+        return self.summarize(cancel)
+
+    def summarize(self, cancel):
+        if self.previous:
+            self.readback = {'preview': self.previous.preview, 'route': list(self.previous.route)}
+            self.receipt_digest = self.previous.receipt_sha256
+            self.event('SAVED_DOM', ' → '.join(self.previous.route))
+        preview, route = self.readback['preview'], self.readback['route']
         self.event('MODEL', 'Odpowiedź na podstawie DOM')
         reply = self._generate(cancel, evidence=self.readback)
         # Accept harmless punctuation or labels but never an extra claim or a different observation.
@@ -658,5 +728,5 @@ class PrivateLabTurn:
         _require_lab(len(reply) <= 256 and re.fullmatch(preview_field + r'[\s.,]+' + route_field + r'\.?', value),
                      'LAB_ANSWER_UNVERIFIED')
         self.reply_digest = hashlib.sha256(reply.encode()).hexdigest()
-        return 200, {**self.record('PRIVATE_LAB_COMPLETE'), 'reply': reply, 'events': self.events,
+        return 200, {**self.record(self.complete), 'reply': reply, 'events': self.events,
                      'cost_usd': '0', 'provider': 'openrouter'}

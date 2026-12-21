@@ -318,6 +318,9 @@ class AgentRuntime:
 
         current()
         turn = PrivateLabTurn(chat, session.identity_sha256, body, token)
+        if turn.previous is not None:
+            with chat.private_lab_session(turn, current, session.expires) as cancel:
+                return turn.summarize(cancel)
         blocker = agent_preview_blocker()
         if blocker:
             raise ExactCallError(blocker)

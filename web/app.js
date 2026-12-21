@@ -3379,15 +3379,18 @@ async function mountModularChat() {
   if (view.private_lab) {
     const lab = view.private_lab;
     for (const child of document.body.children) child.hidden = true;
-    const scope = node('p', lab.model + ' · OpenRouter · maks. 2 generacje · 0 USD');
-    const note = node('p', 'Prywatny Browser Lab. Chromium działa bez sieci. Model otrzyma tylko '
-      + 'poniższe zadanie, komunikat podglądu i nazwy odwiedzonych stron.');
+    const report = lab.summary_only === true;
+    const complete = report ? 'PRIVATE_LAB_REPORT_COMPLETE' : 'PRIVATE_LAB_COMPLETE';
+    const scope = node('p', lab.model + ' · OpenRouter · ' + (report ? '1 generacja' : 'maks. 2 generacje') + ' · 0 USD');
+    const note = node('p', (report ? 'Odpowiedź z zapisanego odczytu. Chromium pozostanie zamknięte. '
+      : 'Prywatny Browser Lab. Chromium działa bez sieci. ')
+      + 'Model otrzyma tylko poniższe zadanie, komunikat podglądu i nazwy odwiedzonych stron.');
     composer.querySelector('label[for="prompt-input"]').textContent = 'Zadanie demonstracyjne';
     composer.querySelector('.hint').hidden = true;
     composer.querySelector('.composer-actions').append(stop);
     prompt.value = lab.prompt;
     prompt.readOnly = true;
-    send.textContent = 'Uruchom jeden raz';
+    send.textContent = report ? 'Zapytaj o zapisany wynik' : 'Uruchom jeden raz';
     send.disabled = lab.ready !== true;
     status.textContent = send.disabled ? 'Profil zajęty lub wykorzystany. Ponowienie jest zablokowane.' : '';
     let stopped = false;
@@ -3409,7 +3412,7 @@ async function mountModularChat() {
       send.disabled = true;
       const id = crypto.randomUUID().replaceAll('-', '');
       addMessage('You', lab.prompt);
-      status.textContent = 'Model wybiera akcje…';
+      status.textContent = report ? 'Model odczytuje zapisany wynik…' : 'Model wybiera akcje…';
       activity.open = true;
       let polling = false;
       const poll = setInterval(async () => {
@@ -3428,12 +3431,12 @@ async function mountModularChat() {
         const result = await post('chat', {id, mode: 'AUTO', model: lab.model,
           prompt: lab.prompt, browser_lab: lab.profile});
         if (stopped) return;
-        if (result.id !== id || result.profile !== lab.profile || result.state !== 'PRIVATE_LAB_COMPLETE'
+        if (result.id !== id || result.profile !== lab.profile || result.state !== complete
             || result.live44 !== false || result.cost_usd !== '0') throw new Error('LAB_RECEIPT_DENIED');
         addMessage('AIOA spArkHAT · ' + result.model, result.reply);
         showActivity(result.events, {actions: result.actions, observed: result.observed,
           generations: result.generations, browser_receipt_sha256: result.browser_receipt_sha256});
-        status.textContent = 'Chromium zamknięte · 0 USD · pokaz prywatny bez LIVE44';
+        status.textContent = (report ? 'Zapisany odczyt' : 'Chromium zamknięte') + ' · 0 USD · pokaz prywatny bez LIVE44';
       } catch (error) {
         if (!stopped) status.textContent = 'Próba wstrzymana · ' + error.message + ' · bez ponowienia';
       } finally {

@@ -1,5 +1,6 @@
 """Offline unit tests for the private chat glue. No provider, browser or qualification evidence."""
 from dataclasses import replace
+import hashlib
 import json
 from types import SimpleNamespace
 
@@ -28,7 +29,7 @@ def lab(tmp_path, monkeypatch):
     responses = [json.dumps({'actions': PLAN}), ANSWER]
 
     def offline(request, cancel):
-        index = len(calls)
+        index = len(calls) if not current.report else 1
         assert index < 2 and request.require_framed_response and not request.direct_chat
         assert request.requested_model == FREE_READ_MODEL and not request.free_openrouter_route
         routed = replace(request, free_openrouter_route=FREE_READ_UPSTREAM)
@@ -76,7 +77,7 @@ def lab(tmp_path, monkeypatch):
         body = {'id': 'a' * 32, 'mode': 'AUTO', 'prompt': view['prompt'], 'model': view['model'],
                 'browser_lab': view['profile']}
         current = SimpleNamespace(q=q, token=token, body=body, browser=browser, calls=calls, responses=responses,
-                                  on_call=lambda index: None, cost='0',
+                                  on_call=lambda index: None, cost='0', report=False,
                                   send=lambda: q.request(token, 'POST', CHAT, body),
                                   stop=lambda: q.request(token, 'POST', '/api/mod/stop', {}))
         yield current
@@ -237,3 +238,54 @@ def test_failure_retains_only_safe_terminal_evidence(lab, status, finish):
     assert reason['code'] == code and len(reason['generation_sha256']) == 64
     assert 'unsafe' not in path.read_text() and 'gen-unit' not in path.read_text()
     assert record['state'] == 'HELD' and not record['generations'] and not lab.browser.commands
+
+
+def test_new_report_can_only_summarize_a_pinned_429_readback(lab, tmp_path, monkeypatch):
+    def reject_second(index):
+        if index:
+            raise ExactCallError('PROVIDER_HTTP_429', safe_metadata={'http_status': 429})
+
+    lab.on_call = reject_second
+    with pytest.raises(ExactCallError, match='PROVIDER_HTTP_429'):
+        lab.send()
+    registry = lab.q.modular.connect
+    turn = json.loads(registry._claim_path(LAB.PROFILE).read_text())
+    browser = json.loads(registry._claim_path(lab.body['id']).read_text())
+    raw = json.dumps({'turn': turn, 'browser': browser}).encode()
+    pinned = hashlib.sha256(raw).hexdigest()
+    receipt = browser['receipt']
+    binding = dict(expected=pinned, source=receipt['source_sha'], capsule=receipt['capsule_digest'])
+    monkeypatch.setattr(commander, 'run_agent_lab', lambda *_a, **_kw: pytest.fail('must not launch'))
+    monkeypatch.setattr(commander, 'agent_preview_blocker', lambda: 'BROWSER_UNAVAILABLE')
+    private = tmp_path / 'answer'
+    private.mkdir(mode=0o700)
+    (private / 'operator.env').write_text('AIOA_QUESTION_TOKEN=' + 'd' * 64 + '\n')
+    (private / 'operator.env').chmod(0o600)
+    q = question.QuestionMission(private, modular='FREE', private_lab_provider=tmp_path)
+    try:
+        token = q.create_session()['token']
+        with pytest.raises(ExactCallError, match='LAB_READBACK_DENIED'):
+            q.modular.bind_lab_observation(raw + b' ', **binding)
+        for key, value in [('model_failure', {}), ('observed', {'preview': 'foreign'}), ('state', 'UNKNOWN')]:
+            changed = json.dumps({'turn': {**turn, key: value}, 'browser': browser}).encode()
+            with pytest.raises(ExactCallError, match='LAB_READBACK_DENIED'):
+                q.modular.bind_lab_observation(changed, **dict(binding, expected=hashlib.sha256(changed).hexdigest()))
+        q.modular.bind_lab_observation(raw, **binding)
+        view = q.request(token, 'GET', READ)[1]['private_lab']
+        assert view['summary_only'] and view['profile'] == LAB.REPORT and view['ready']
+        with pytest.raises(ExactCallError, match='LAB_SCOPE_DENIED'):
+            q.request(token, 'POST', CHAT, dict(lab.body, id='d' * 32))
+        with pytest.raises(ExactCallError, match='CONNECT_NO_REPLAY'):
+            q.request(token, 'POST', CHAT, dict(lab.body, browser_lab=LAB.REPORT))
+        lab.on_call = lambda i: None
+        lab.report = True
+        report = dict(lab.body, id='b' * 32, browser_lab=LAB.REPORT)
+        status, result = q.request(token, 'POST', CHAT, report)
+        assert status == 200 and result['state'] == 'PRIVATE_LAB_REPORT_COMPLETE' and result['reply'] == ANSWER
+        assert not result['actions'] and result['prior_record_sha256'] == pinned and len(lab.calls) == 3
+        assert [x['role'] for x in result['generations']] == ['SYNTHESIZER']
+        with pytest.raises(ExactCallError, match='CONNECT_NO_REPLAY'):
+            q.request(token, 'POST', CHAT, dict(report, id='c' * 32))
+        assert not q.modular.pending
+    finally:
+        q.close()

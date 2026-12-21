@@ -21,12 +21,13 @@ class Element {
   querySelector() { return new Element(); }
 }
 
-async function setup(respond, ready = true) {
+async function setup(respond, ready = true, summary = false) {
   const calls = [], messages = [];
   const submit = new Element(), controls = new Element();
   const elements = {composer: new Element(), promptInput: new Element(), chatLog: new Element()};
   elements.composer.querySelector = selector => selector === '.composer-actions' ? controls : new Element();
   const lab = {prompt: 'synthetic', profile: 'private-greenhouse-v1', model: 'fixed-model', ready};
+  if (summary) Object.assign(lab, {summary_only: true, profile: 'private-greenhouse-report-v1'});
   const context = {
     elements, document: {body: new Element(), querySelector: () => submit, createElement: () => new Element()},
     addMessage: (label, text) => messages.push({label, text}), crypto: {randomUUID: () => 'a'.repeat(32)},
@@ -84,4 +85,13 @@ test('reject altered prompts, spent profiles and mismatched receipts', async () 
   const mismatch = await setup(data => ({...response(data), live44: true}));
   await mismatch.send();
   assert.equal(mismatch.messages.length, 1);
+});
+
+test('saved readback only sends the separate summary request', async () => {
+  const ui = await setup(data => ({...response(data), state: 'PRIVATE_LAB_REPORT_COMPLETE'}), true, true);
+  assert.equal(ui.submit.textContent, 'Zapytaj o zapisany wynik');
+  await ui.send();
+  assert.equal(ui.calls.length, 1);
+  assert.equal(ui.calls[0].data.browser_lab, 'private-greenhouse-report-v1');
+  assert.equal(ui.messages[1].text, 'unit response');
 });

@@ -154,6 +154,7 @@ class ModularChat:
         self.state = state
         self.manager = manager
         self.private_lab = False
+        self.lab_observation = None
         self.allow_test = allow_test
         self.live = live
         self.nosana = nosana
@@ -231,6 +232,17 @@ class ModularChat:
         retained = tuple(task for task in tasks if task.task_id != frame.task_id)
         self.public_context[session] = (denies, (*retained[-(SESSION_EXCHANGES - 1):], frame))
 
+    def bind_lab_observation(self, raw, *, expected, source, capsule):
+        """Host-only input, fixed before a new owner request. Never accept receipts via POST."""
+        from runtime.mission.modular_commander import LabObservation, PrivateLabTurn
+
+        with self.lock:
+            self.connect.interlock.guard()
+            if (not self.private_lab or self.closed or self.pending or self.lab_observation is not None
+                    or self.connect._claim_path(PrivateLabTurn.PROFILE).exists()):
+                raise ExactCallError('LAB_COMPOSITION_DENIED')
+            self.lab_observation = LabObservation.load(raw, expected, source, capsule)
+
     def status(self, current_mode=RuntimeMode.DIRECT_CHAT, *, allowed_hats=frozenset({'research'})):
         if self.private_lab:
             # Enumerating unrelated capabilities can probe the owner's other provider stores.
@@ -239,10 +251,11 @@ class ModularChat:
             ready = (not self.closed and not self.pending and not self._live_held()
                      and self.manager is not None and self.manager.free_openrouter
                      and not self.connect._claim_path(PrivateLabTurn.PROFILE).exists()
-                     and agent_preview_blocker() is None)
+                     and (self.lab_observation is not None or agent_preview_blocker() is None))
             return {'modes': dict.fromkeys(RuntimeMode, 'HELD'), 'tools': [], 'automatic_retry': False,
                     'paid_budget_nano_usd': 0, 'private_lab': {
-                        'profile': PrivateLabTurn.PROFILE, 'prompt': PrivateLabTurn.GOAL,
+                        'profile': PrivateLabTurn.REPORT if self.lab_observation else PrivateLabTurn.PROFILE,
+                        'prompt': PrivateLabTurn.GOAL, 'summary_only': self.lab_observation is not None,
                         'ready': ready, 'model': FREE_READ_MODEL}}
         managed = self.coding_effects is not None and self.coding_effects.managed_host is not None
         if managed:
@@ -351,7 +364,8 @@ class ModularChat:
             guard()
             if self.pending or self.coding_thread or self.swarm or self.closed or self.writer is None:
                 raise ExactCallError('MOD_BUSY')
-            if not self.private_lab or turn.chat is not self or self._live_held():
+            if (not self.private_lab or turn.chat is not self or self._live_held()
+                    or turn.previous is not self.lab_observation):
                 raise ExactCallError('LAB_COMPOSITION_DENIED')
             if self.connect._claim_path(turn.id).exists() or (self.state / ('turn-' + turn.id + '.json')).exists():
                 raise ExactCallError('CONNECT_NO_REPLAY')
@@ -364,7 +378,7 @@ class ModularChat:
             yield cancel
             with self.lock:
                 cancel.check(expires)
-                write_atomic(path, turn.record('PRIVATE_LAB_COMPLETE'))
+                write_atomic(path, turn.record(turn.complete))
                 cancel.check(expires)
         except BaseException as error:
             with self.lock:
