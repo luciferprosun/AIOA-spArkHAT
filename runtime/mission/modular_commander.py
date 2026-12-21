@@ -488,18 +488,13 @@ class PrivateLabTurn:
             'Podaj dokładny komunikat podglądu i trasę po stronach.')
     TARGETS = {'OPEN_DETAILS': 'details', 'PREVIEW': 'review', 'RETURN': 'start', 'FILL': 'sample'}
     PLANNER = (
-        'Select an ordered plan for the fixed, synthetic local Browser Lab. This is a data proposal only. '
-        'Start on Browser Lab with a blank label. Available actions on Browser Lab: '
-        'OPEN_DETAILS goes to Sensor details and clears the form. FILL types the requested label. '
-        'PREVIEW reads the current label preview and needs FILL on this visit. '
-        'On Sensor details the only available action is RETURN to Browser Lab. '
-        'Achieve both user goals and end on Browser Lab. Choose four actions in a valid order. '
-        'Return only a JSON object with an actions array of action names, no explanation.'
+        'Local lab puzzle. Return only JSON with an actions array. Choose a valid order using each action once. '
+        'Start and finish on Browser Lab. There FILL enters the label, PREVIEW reads it after FILL, '
+        'OPEN_DETAILS clears the form and goes to Sensor details. Only RETURN works there and goes back.'
     )
     SYNTHESIZER = (
-        'Przepisz dla użytkownika wyłącznie odczytane dane z lokalnego Browser Lab. '
-        'W pierwszym wierszu umieść wartość pola preview, w drugim nazwy stron z route w kolejności '
-        'odwiedzin, rozdzielone strzałkami. Zachowaj oryginalną pisownię. Bez nagłówków, komentarza i Markdown.'
+        'Skopiuj wyniki z JSON w dwóch wierszach. Pierwszy to treść preview. '
+        'Drugi to nazwy z route połączone strzałkami →. Bez innych słów i bez Markdown.'
     )
 
     def __init__(self, chat, session, body, token):
@@ -514,13 +509,13 @@ class PrivateLabTurn:
         self.protected = lambda value: any(key and key in value for key in (chat.operator_secret, token))
         self.request = LabRequest.from_owner(session, self.id, self.arguments, self.protected)
         self.calls, self.events, self.actions = [], [], []
-        self.readback = self.receipt_digest = self.reply_digest = None
+        self.readback = self.receipt_digest = self.reply_digest = self.failure = None
 
     def record(self, state):
         return {'id': self.id, 'profile': self.PROFILE, 'model': self.model, 'state': state,
                 'automatic_retry': False, 'live44': False, 'generations': self.calls, 'actions': self.actions,
                 'observed': self.readback, 'browser_receipt_sha256': self.receipt_digest,
-                'reply_sha256': self.reply_digest}
+                'reply_sha256': self.reply_digest, 'model_failure': self.failure}
 
     def event(self, state, detail):
         with self.chat.lock:
@@ -549,13 +544,26 @@ class PrivateLabTurn:
                     ChatMessage('user', prompt))
         observed = []
         request = ModelEntrypoint.prepare(
-            ExactRequest('openrouter', self.model, messages, 1024, max_input_tokens=8192,
+            ExactRequest('openrouter', self.model, messages, 2048, max_input_tokens=8192,
                          max_response_bytes=32768, timeout_seconds=20, transport_scope='LIVE',
-                         response_schema_json=schema, require_framed_response=True),
+                         response_schema_json=schema, require_framed_response=True, bound_reasoning_tokens=True),
             role, phase=phase, turn_id=self.id, session=self.session, sink=observed.append)
         deadline = time.monotonic() + 20
         cancel.check(deadline)
-        result = self.chat.manager.modular_free_chat(request, cancel)
+        try:
+            result = self.chat.manager.modular_free_chat(request, cancel)
+        except ExactCallError as error:
+            # Preserve only the transport's allowlisted diagnostics. Never keep a partial answer.
+            safe = error.safe_metadata
+            self.failure = {key: safe[key] for key in ('http_status', 'finish_reason', 'usage', 'latency_ms')
+                            if key in safe}
+            self.failure['role'] = role.value
+            self.failure['code'] = error.code if re.fullmatch('[A-Z_0-9]{1,80}', error.code) else 'HELD'
+            if safe.get('request_id'):
+                self.failure['generation_sha256'] = hashlib.sha256(safe['request_id'].encode()).hexdigest()
+            if safe.get('reported_model'):
+                self.failure['model_match'] = safe['reported_model'] == self.model
+            raise
         _require_lab(result.identity_status == 'EXACT_MATCH' and result.provider_connection_id == 'openrouter'
                      and result.reported_model == result.requested_model == self.model
                      and result.transport_scope == 'LIVE' and result.cost_usd == '0' and result.request_id

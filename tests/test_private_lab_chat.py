@@ -35,6 +35,7 @@ def lab(tmp_path, monkeypatch):
         wire = exact_request_body(routed)
         receipt = ModelEntrypoint.wire(routed, wire)
         data = json.loads(wire)
+        assert data['max_completion_tokens'] == 2048 and 'max_tokens' not in data
         assert data['provider']['only'] == [FREE_READ_UPSTREAM]
         assert set(data['provider']['max_price'].values()) == {'0'}
         assert data['provider']['allow_fallbacks'] is False
@@ -212,3 +213,27 @@ def test_lab_status_never_probes_another_provider(lab, monkeypatch):
     status = lab.q.request(lab.token, 'GET', READ)[1]
     assert status['private_lab']['ready'] and not status['tools']
     assert set(status['modes'].values()) == {'HELD'} and 'unified' not in status
+
+
+@pytest.mark.parametrize('status,finish', [(429, None), (200, 'length'), (200, 'content_filter')])
+def test_failure_retains_only_safe_terminal_evidence(lab, status, finish):
+    code = 'PROVIDER_HTTP_429' if status == 429 else 'INCOMPLETE_COMPLETION'
+
+    def fail(_):
+        raise ExactCallError(code, safe_metadata={
+            'http_status': status, 'finish_reason': finish, 'request_id': 'gen-unit-0001',
+            'reported_model': FREE_READ_MODEL, 'usage': {'completion_tokens': 1024, 'text': 'unsafe'},
+            'content': 'unsafe', 'credential': 'unsafe'})
+
+    lab.on_call = fail
+    with pytest.raises(ExactCallError, match=code):
+        lab.send()
+    path = lab.q.modular.connect._claim_path(LAB.PROFILE)
+    record = json.loads(path.read_text())
+    reason = record['model_failure']
+    assert reason['http_status'] == status and reason.get('finish_reason') == finish
+    assert reason['role'] == 'BROWSER_PROPOSER' and reason['model_match']
+    assert reason['usage'] == {'completion_tokens': 1024}
+    assert reason['code'] == code and len(reason['generation_sha256']) == 64
+    assert 'unsafe' not in path.read_text() and 'gen-unit' not in path.read_text()
+    assert record['state'] == 'HELD' and not record['generations'] and not lab.browser.commands
