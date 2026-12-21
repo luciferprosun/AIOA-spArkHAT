@@ -232,6 +232,18 @@ class ModularChat:
         self.public_context[session] = (denies, (*retained[-(SESSION_EXCHANGES - 1):], frame))
 
     def status(self, current_mode=RuntimeMode.DIRECT_CHAT, *, allowed_hats=frozenset({'research'})):
+        if self.private_lab:
+            # Enumerating unrelated capabilities can probe the owner's other provider stores.
+            from runtime.mission.modular_commander import PrivateLabTurn, agent_preview_blocker
+
+            ready = (not self.closed and not self.pending and not self._live_held()
+                     and self.manager is not None and self.manager.free_openrouter
+                     and not self.connect._claim_path(PrivateLabTurn.PROFILE).exists()
+                     and agent_preview_blocker() is None)
+            return {'modes': dict.fromkeys(RuntimeMode, 'HELD'), 'tools': [], 'automatic_retry': False,
+                    'paid_budget_nano_usd': 0, 'private_lab': {
+                        'profile': PrivateLabTurn.PROFILE, 'prompt': PrivateLabTurn.GOAL,
+                        'ready': ready, 'model': FREE_READ_MODEL}}
         managed = self.coding_effects is not None and self.coding_effects.managed_host is not None
         if managed:
             current_mode = RuntimeMode.CODING
@@ -330,13 +342,6 @@ class ModularChat:
         models = {TEST_MODEL: 'TEST'} if self.allow_test else {}
         if self.manager is not None:
             models[FREE_READ_MODEL] = 'HELD' if self._live_held() else 'LIVE'
-        if self.private_lab:
-            from runtime.mission.modular_commander import PrivateLabTurn
-
-            held = (models.get(FREE_READ_MODEL) != 'LIVE' or self.pending
-                    or self.connect._claim_path(PrivateLabTurn.PROFILE).exists())
-            status['private_lab'] = {'profile': PrivateLabTurn.PROFILE, 'prompt': PrivateLabTurn.GOAL,
-                                     'ready': not held, 'model': FREE_READ_MODEL}
         return {**status, 'models': models, 'paid_budget_nano_usd': 0}
 
     @contextmanager

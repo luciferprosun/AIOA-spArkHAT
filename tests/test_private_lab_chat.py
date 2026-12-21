@@ -203,3 +203,12 @@ def test_source_profile_cannot_change_mid_plan(lab):
     with pytest.raises(ExactCallError, match='LAB_COMPOSITION_DENIED'):
         lab.send()
     assert len(lab.calls) == 1 and not lab.browser.commands
+
+
+def test_lab_status_never_probes_another_provider(lab, monkeypatch):
+    from runtime.mission import modular_chat
+
+    monkeypatch.setattr(modular_chat, 'runtime_inventory', lambda *_args, **_kw: pytest.fail('unrelated providers'))
+    status = lab.q.request(lab.token, 'GET', READ)[1]
+    assert status['private_lab']['ready'] and not status['tools']
+    assert set(status['modes'].values()) == {'HELD'} and 'unified' not in status
