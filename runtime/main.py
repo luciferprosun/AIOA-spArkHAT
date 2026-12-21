@@ -303,8 +303,9 @@ class AgentRuntime:
         from runtime.mission.modular_commander import PrivateLabTurn, agent_preview_blocker
 
         chat = question.modular
-        paid = question._paid_lab
-        provider = chat.live if paid is not None else chat.manager
+        previous, sample = question._paid_lab, question._lab_sample
+        priced = previous is not None or sample is not None
+        provider = chat.live if priced else chat.manager
 
         def current():
             guard()
@@ -314,11 +315,13 @@ class AgentRuntime:
                     or not question._private_lab or chat is not question.modular or not chat.private_lab
                     or chat.closed or chat.read_host is not None or provider is None
                     or chat.connect.program is not None or chat.web_agent or chat.allow_test
-                    or chat.paid_lab != (paid is not None) or question._paid_lab is not paid
-                    or (paid is not None and (chat.live is not provider or chat.lab_observation is not paid
-                                              or chat.manager is not None or chat.nosana is not None))
-                    or (paid is None and (chat.live is not None or chat.manager is not provider
-                                          or not chat.manager.free_openrouter))):
+                    or chat.paid_lab != priced or question._paid_lab is not previous
+                    or question._lab_sample != sample or chat.lab_sample != sample
+                    or (sample is not None and previous is not None)
+                    or (priced and (chat.live is not provider or chat.lab_observation is not previous
+                                    or chat.manager is not None or chat.nosana is not None))
+                    or (not priced and (chat.live is not None or chat.manager is not provider
+                                        or not chat.manager.free_openrouter))):
                 raise ExactCallError('LAB_COMPOSITION_DENIED')
             chat.connect.interlock.guard()
 

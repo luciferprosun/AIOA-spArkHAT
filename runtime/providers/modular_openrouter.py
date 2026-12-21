@@ -226,21 +226,35 @@ class ModularOpenRouter:
         ModelEntrypoint.observe(request, receipt, usage=value.usage, cost=value.cost_usd)
         return value
 
-    def generate_lab_summary(self, request, cancel, deadline, *, budget, ceiling):
-        """One advisory call via the existing priced CPL transport. No tools or agent loop."""
+    def generate_lab(self, request, cancel, deadline, *, budget, ceiling, continuous):
+        """One priced CPL invocation. Only a fresh Lab turn has an initial proposal."""
         from runtime.mission.agent_identity import InvocationRole
         from runtime.mission.model_entrypoint import InvocationPhase, ModelEntrypoint
 
         request.validate()
         context = request.invocation
-        if (context is None or context.role != InvocationRole.SYNTHESIZER or context.phase != InvocationPhase.FINAL
-                or context.grant.names or request.response_schema_json or request.direct_chat
+        index = len(budget.model)
+        proposing = continuous and index == 0
+        if (type(continuous) is not bool or context is None or index > int(continuous)
+                or context.role != (InvocationRole.BROWSER_PROPOSER if proposing else InvocationRole.SYNTHESIZER)
+                or context.phase != (InvocationPhase.INITIAL if proposing else InvocationPhase.FINAL)
+                or not context.session_sha256 or not context.turn_id_sha256
+                or context.grant.names or bool(request.response_schema_json) != proposing or request.direct_chat
                 or request.free_openrouter_route or request.provider_connection_id != 'openrouter'
                 or request.transport_scope != 'LIVE' or request.requested_model != 'openai/gpt-4.1-mini'
                 or request.max_input_tokens > 1536 or request.max_output_tokens > 128
-                or budget.model or not Decimal(0) < ceiling <= Decimal('0.001')):
-            raise ExactCallError('LAB_REPORT_ONLY')
-        if min(budget.turn_cap, budget.month_cap) < ceiling:
+                or not Decimal(0) < ceiling <= Decimal('0.0008192')):
+            raise ExactCallError('LAB_COMPOSITION_DENIED')
+        if index:
+            first = budget.model[0]
+            if (first['state'] != 'OBSERVED' or first['role'] != InvocationRole.BROWSER_PROPOSER
+                    or first['phase'] != InvocationPhase.INITIAL or first['operations']
+                    or first['session_sha256'] != context.session_sha256
+                    or first['turn_id_sha256'] != context.turn_id_sha256
+                    or first['invocation_id'] == context.invocation_id or first['model'] != request.requested_model):
+                raise ExactCallError('LAB_COMPOSITION_DENIED')
+        total = ceiling * (1 + int(continuous))
+        if min(budget.turn_cap, budget.month_cap - budget.prior_cost) < total:
             raise ExactCallError('MOD_AGENT_COST_LIMIT')
 
         def guard():
@@ -250,13 +264,15 @@ class ModularOpenRouter:
         guard()
         with self._refresh:
             key = read_openrouter_api_key()
-            view = discover(lambda: key, scoped=True, guard=guard, required_remaining_usd=ceiling)
+            view = discover(lambda: key, scoped=True, guard=guard,
+                            required_remaining_usd=total if proposing else ceiling)
             guard()
             row = next((r for r in view['models'] if r['id'] == request.requested_model), None)
             if (view['reason'] or view['authentication_status'] != 'AUTHENTICATION_VERIFIED'
                     or not row or row['kind'] != 'EXACT' or row['price_class'] != 'PAID'
                     or 'text' not in row['input_modalities'] or 'text' not in row['output_modalities']
-                    or 'max_completion_tokens' not in row['supported_parameters']):
+                    or 'max_completion_tokens' not in row['supported_parameters']
+                    or (proposing and 'response_format' not in row['supported_parameters'])):
                 raise ExactCallError(view['reason'] or 'MOD_MODEL_UNAVAILABLE')
             prices = _agent_prices(row)
             rates = {k: Decimal(v) for k, v in prices.items()}
@@ -275,7 +291,7 @@ class ModularOpenRouter:
             def before_send(body):
                 nonlocal receipt
                 guard()
-                if receipt is not None or budget.model or read_openrouter_api_key() != key:
+                if receipt is not None or len(budget.model) != index or read_openrouter_api_key() != key:
                     raise ExactCallError('LAB_REPORT_CHANGED')
                 receipt = ModelEntrypoint.wire(request, body)
                 budget.reserve_model(reserve, receipt)

@@ -179,7 +179,7 @@ class QuestionMission:
                  modular_coding_workspace=None, modular_git_factory=None, modular_host_github_app=False,
                  modular_native_host=None, modular_browser_broker=None, spark_p1_site_sha256=None,
                  modular_read_journal=None, modular_read_only=False, private_lab_provider=None,
-                 private_lab_report=None):
+                 private_lab_report=None, private_lab_continuous=False):
         from main import create_runtime
 
         read_host = None
@@ -226,16 +226,25 @@ class QuestionMission:
         self._browser_sessions = {}
         self.modular = None
         # Host-only composition. The provider root is read-only and never supplied by a chat client.
-        self._private_lab = private_lab_provider is not None or private_lab_report is not None
+        if type(private_lab_continuous) is not bool or (private_lab_continuous and private_lab_report is not None):
+            raise ExactCallError('LAB_COMPOSITION_DENIED')
+        priced_lab = private_lab_report is not None or private_lab_continuous
+        self._private_lab = private_lab_provider is not None or priced_lab
         self._paid_lab = None
-        if private_lab_report is not None:
+        self._lab_sample = None
+        if priced_lab:
             from runtime.mission.modular_commander import LabObservation, PrivateLabTurn
 
             if (modular != 'LIVE' or private_lab_provider is not None or modular_web_agent or modular_read_only
+                    or modular_host_github_app
                     or any(v is not None for v in (modular_native_host, modular_read_journal, modular_browser_broker,
                                                   modular_coding_workspace, spark_p1_site_sha256, live_coding))):
                 raise ExactCallError('LAB_COMPOSITION_DENIED')
-            self._paid_lab = LabObservation.from_host(private_lab_report)
+            if private_lab_continuous:
+                # One host challenge per private session. A saved report cannot open this mode.
+                self._lab_sample = 'Spark ' + secrets.token_hex(4).upper()
+            else:
+                self._paid_lab = LabObservation.from_host(private_lab_report)
         if private_lab_provider is not None:
             provider_root = Path(private_lab_provider)
             if (modular != 'FREE' or modular_native_host is not None or not provider_root.is_absolute()
@@ -297,7 +306,7 @@ class QuestionMission:
                        if modular == 'FREE' else None)
             capabilities = {Capability.READ, Capability.PROPOSE, Capability.OWNER_APPROVAL}
             self._modular_effect_approval = modular_coding_workspace is not None or live_coding is not None
-            models = ({'openrouter/' + PrivateLabTurn.PAID_MODEL} if self._paid_lab is not None
+            models = ({'openrouter/' + PrivateLabTurn.PAID_MODEL} if priced_lab
                       else {TEST_MODEL, 'openrouter/' + FREE_READ_MODEL})
             if modular_coding_workspace is not None or live_coding is not None:
                 capabilities.update({Capability.OWNER_APPROVAL, Capability.COMMIT})
@@ -327,8 +336,9 @@ class QuestionMission:
                                            spark_p1_site_sha256=spark_p1_site_sha256, read_only=modular_read_only)
                 self.modular.read_host = read_host
                 self.modular.private_lab = self._private_lab
-                if self._paid_lab is not None:
+                if priced_lab:
                     self.modular.paid_lab = True
+                    self.modular.lab_sample = self._lab_sample
                     self.modular.lab_observation = self._paid_lab
                 self.runtime = (create_runtime(inspection_only=True, borrowed_admission=self.core)
                                 if modular_native_host is None else modular_native_host.runtime)
@@ -1204,7 +1214,7 @@ class QuestionMission:
                     from runtime.mission.modular_commander import PrivateLabTurn
 
                     approver = self.core.local_operator(Capability.OWNER_APPROVAL)
-                    lab_model = PrivateLabTurn.PAID_MODEL if self._paid_lab is not None else FREE_READ_MODEL
+                    lab_model = PrivateLabTurn.PAID_MODEL if self.modular.paid_lab else FREE_READ_MODEL
 
                     def lab_guard():
                         check_document()

@@ -3387,7 +3387,11 @@ async function mountModularChat() {
     const complete = report ? 'PRIVATE_LAB_REPORT_COMPLETE' : 'PRIVATE_LAB_COMPLETE';
     const paid = lab.paid === true;
     const validPrice = value => typeof value === 'string' && /^0\.[0-9]{1,18}$/.test(value) && Number(value) > 0;
-    if (paid && (!report || !validPrice(lab.ceiling_usd) || Number(lab.ceiling_usd) > 0.001)) {
+    const continuous = paid && lab.summary_only === false && lab.profile === 'private-greenhouse-continuous-v1';
+    const units = value => BigInt(value.slice(2).padEnd(18, '0'));
+    if (paid && ((!report && !continuous) || lab.model !== 'openai/gpt-4.1-mini'
+        || (report && lab.profile !== 'private-greenhouse-paid-report-v1')
+        || lab.ceiling_usd !== (continuous ? '0.0016384' : '0.0008192'))) {
       throw new Error('LAB_BUDGET_DENIED');
     }
     const scope = node('p', lab.model + ' · OpenRouter · ' + (report ? '1 generacja' : 'maks. 2 generacje')
@@ -3395,12 +3399,13 @@ async function mountModularChat() {
     const note = node('p', (report ? 'Odpowiedź z zapisanego odczytu. Chromium pozostanie zamknięte. '
       : 'Prywatny Browser Lab. Chromium działa bez sieci. ')
       + 'Model otrzyma tylko poniższe zadanie, komunikat podglądu i nazwy odwiedzonych stron.');
-    composer.querySelector('label[for="prompt-input"]').textContent = 'Zadanie demonstracyjne';
+    composer.querySelector('label[for="prompt-input"]').textContent = continuous ? 'Zadanie w Chromium' : 'Zadanie demonstracyjne';
     composer.querySelector('.hint').hidden = true;
     composer.querySelector('.composer-actions').append(stop);
     prompt.value = lab.prompt;
     prompt.readOnly = true;
-    send.textContent = paid ? 'Wyślij jedno płatne pytanie' : report ? 'Zapytaj o zapisany wynik' : 'Uruchom jeden raz';
+    send.textContent = continuous ? 'Uruchom misję w Chromium' : paid ? 'Wyślij jedno płatne pytanie'
+      : report ? 'Zapytaj o zapisany wynik' : 'Uruchom jeden raz';
     send.disabled = lab.ready !== true || (paid && lab.funded !== true);
     status.textContent = paid && !lab.funded ? 'Brak dostępnego budżetu na odpowiedź.'
       : send.disabled ? 'Profil zajęty lub wykorzystany. Ponowienie jest zablokowane.' : '';
@@ -3443,14 +3448,27 @@ async function mountModularChat() {
           prompt: lab.prompt, browser_lab: lab.profile});
         if (stopped) return;
         const charge = result.cost_usd;
-        const billingOK = paid ? validPrice(charge) && Number(charge) <= Number(lab.ceiling_usd)
+        const roles = continuous ? ['BROWSER_PROPOSER', 'SYNTHESIZER'] : ['SYNTHESIZER'];
+        const calls = result.generations, ledger = result.agent_usage?.model;
+        const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) && !/^0+$/.test(value);
+        const billingOK = paid ? validPrice(charge) && units(charge) <= units(lab.ceiling_usd)
           && result.model === lab.model && result.ceiling_usd === lab.ceiling_usd && result.provider === 'openrouter'
-          && result.automatic_retry === false && result.actions?.length === 0
-          && result.generations?.length === 1 && result.generations[0].cost_usd === charge
-          && result.generations[0].role === 'SYNTHESIZER' && result.generations[0].identity === 'EXACT_MATCH'
-          && result.agent_usage?.model?.length === 1 && result.agent_usage.model[0].state === 'OBSERVED'
-          && result.agent_usage.model[0].charged_usd === charge
-          && result.agent_usage.model[0].request_sha256 === result.generations[0].request_sha256
+          && result.automatic_retry === false && Array.isArray(result.actions)
+          && result.actions.length === (continuous ? 4 : 0)
+          && Array.isArray(calls) && calls.length === roles.length
+          && Array.isArray(ledger) && ledger.length === roles.length
+          && roles.every((role, i) => calls[i].role === role && calls[i].identity === 'EXACT_MATCH'
+            && validPrice(calls[i].cost_usd) && units(calls[i].cost_usd) <= units('0.0008192')
+            && ledger[i].state === 'OBSERVED' && ledger[i].charged_usd === calls[i].cost_usd
+            && digest(calls[i].request_sha256) && ledger[i].request_sha256 === calls[i].request_sha256)
+          && calls.reduce((sum, item) => sum + units(item.cost_usd), BigInt(0)) === units(charge)
+          && (!continuous || (result.prior_record_sha256 === null && digest(result.browser_receipt_sha256)
+            && calls[0].request_sha256 !== calls[1].request_sha256
+            && calls[0].phase === 'INITIAL' && calls[1].phase === 'FINAL'
+            && roles.every((role, i) => ledger[i].role === role && ledger[i].phase === calls[i].phase
+              && ledger[i].model === lab.model && digest(ledger[i].session_sha256) && digest(ledger[i].turn_id_sha256))
+            && ledger[0].session_sha256 === ledger[1].session_sha256
+            && ledger[0].turn_id_sha256 === ledger[1].turn_id_sha256))
           : charge === '0';
         if (result.id !== id || result.profile !== lab.profile || result.state !== complete
             || result.live44 !== false || !billingOK) throw new Error('LAB_RECEIPT_DENIED');
@@ -3458,7 +3476,7 @@ async function mountModularChat() {
         showActivity(result.events, {actions: result.actions, observed: result.observed,
           generations: result.generations, browser_receipt_sha256: result.browser_receipt_sha256});
         status.textContent = (report ? 'Zapisany odczyt' : 'Chromium zamknięte')
-          + ' · ' + charge + ' USD · pokaz prywatny bez LIVE44';
+          + ' · ' + charge + ' USD · ' + (continuous ? 'misja prywatna' : 'pokaz prywatny') + ' bez LIVE44';
       } catch (error) {
         if (stopped) return;
         const dom = error.labReadback;

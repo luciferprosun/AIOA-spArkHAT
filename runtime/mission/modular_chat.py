@@ -155,6 +155,7 @@ class ModularChat:
         self.manager = manager
         self.private_lab = False
         self.paid_lab = False
+        self.lab_sample = None
         self.lab_observation = None
         self.allow_test = allow_test
         self.live = live
@@ -253,13 +254,19 @@ class ModularChat:
                      and not self.connect._claim_path(PrivateLabTurn.PROFILE).exists())
             if self.paid_lab:
                 from runtime.mission.modular_agent_usage import _limit
-                funded = min(_limit('AIOA_AGENT_TURN_USD'), _limit('AIOA_AGENT_MONTHLY_USD')) >= PrivateLabTurn.CEILING
+
+                fresh = self.lab_sample is not None
+                limit = PrivateLabTurn.CEILING * (2 if fresh else 1)
+                funded = min(_limit('AIOA_AGENT_TURN_USD'), _limit('AIOA_AGENT_MONTHLY_USD')) >= limit
+                ready = ready and funded and self.live is not None and (
+                    self.lab_observation is None and agent_preview_blocker() is None
+                    if fresh else self.lab_observation is not None)
+                profile = PrivateLabTurn.PAID_CONTINUOUS if fresh else PrivateLabTurn.PAID_REPORT
                 return {'modes': dict.fromkeys(RuntimeMode, 'HELD'), 'tools': [], 'automatic_retry': False,
-                        'paid_budget_nano_usd': int(PrivateLabTurn.CEILING * 10**9) if funded else 0,
-                        'private_lab': {'profile': PrivateLabTurn.PAID_REPORT, 'paid': True, 'funded': funded,
-                            'ceiling_usd': str(PrivateLabTurn.CEILING), 'prompt': PrivateLabTurn.GOAL,
-                            'summary_only': True, 'model': PrivateLabTurn.PAID_MODEL,
-                            'ready': ready and funded and self.lab_observation is not None and self.live is not None}}
+                        'paid_budget_nano_usd': int(limit * 10**9) if funded else 0,
+                        'private_lab': {'profile': profile, 'paid': True, 'funded': funded,
+                            'ceiling_usd': str(limit), 'prompt': PrivateLabTurn.goal(self.lab_sample),
+                            'summary_only': not fresh, 'model': PrivateLabTurn.PAID_MODEL, 'ready': ready}}
             ready = (ready and self.manager is not None and self.manager.free_openrouter
                      and (self.lab_observation is not None or agent_preview_blocker() is None))
             return {'modes': dict.fromkeys(RuntimeMode, 'HELD'), 'tools': [], 'automatic_retry': False,
@@ -375,7 +382,7 @@ class ModularChat:
             if self.pending or self.coding_thread or self.swarm or self.closed or self.writer is None:
                 raise ExactCallError('MOD_BUSY')
             if (not self.private_lab or turn.chat is not self or turn.paid != self.paid_lab
-                    or turn.previous is not self.lab_observation):
+                    or turn.previous is not self.lab_observation or turn.challenge != self.lab_sample):
                 raise ExactCallError('LAB_COMPOSITION_DENIED')
             usage_path = self.state / ('turn-' + turn.id + '.json')
             if (self.connect._claim_path(turn.id).exists() or usage_path.exists()
@@ -392,7 +399,8 @@ class ModularChat:
                                               'agent_usage': turn.budget.snapshot()})
 
                 turn.budget = AgentUsage(self.state, persist_usage, claim=usage_path, lock=self.lock)
-                if min(turn.budget.turn_cap, turn.budget.month_cap) < turn.CEILING:
+                turn.budget._read_usage()
+                if min(turn.budget.turn_cap, turn.budget.month_cap - turn.budget.prior_cost) < turn.ceiling:
                     raise ExactCallError('MOD_AGENT_COST_LIMIT')
             path = self.connect._claim(turn.PROFILE, turn.record('CLAIMED'))
             self.pending[turn.session] = cancel

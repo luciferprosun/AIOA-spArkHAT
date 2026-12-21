@@ -182,3 +182,69 @@ test('paid STOP suppresses the delayed result', async () => {
   assert.equal(ui.messages.length, 1);
   assert.equal(ui.calls[1].url, '/api/mod/stop');
 });
+
+const freshLab = {
+  profile: 'private-greenhouse-continuous-v1', summary_only: false, ceiling_usd: '0.0016384',
+  prompt: 'Sprawdź Spark C0DEC0DE'
+};
+function freshResponse(request) {
+  const calls = ['BROWSER_PROPOSER', 'SYNTHESIZER'].map((role, i) => ({
+    role, phase: i ? 'FINAL' : 'INITIAL', identity: 'EXACT_MATCH',
+    cost_usd: i ? '0.0001408' : '0.0001232', request_sha256: (i ? 'e' : 'f').repeat(64)
+  }));
+  return {...response(request), cost_usd: '0.000264', ceiling_usd: freshLab.ceiling_usd,
+    prior_record_sha256: null, automatic_retry: false, provider: 'openrouter',
+    actions: ['FILL', 'PREVIEW', 'OPEN_DETAILS', 'RETURN'], browser_receipt_sha256: 'b'.repeat(64),
+    generations: calls, agent_usage: {model: calls.map(c => ({...c, charged_usd: c.cost_usd,
+      model: request.model, session_sha256: 'a'.repeat(64), turn_id_sha256: 'c'.repeat(64), state: 'OBSERVED'}))}};
+}
+
+test('continuous sends one host-bound request and accepts the sum of two billed calls', async () => {
+  const ui = await setup(freshResponse, true, false, freshLab);
+  assert.equal(ui.submit.textContent, 'Uruchom misję w Chromium');
+  await ui.send();
+  await ui.send();
+  assert.equal(ui.calls.length, 1);
+  assert.deepEqual(ui.calls[0].data, {id: 'a'.repeat(32), mode: 'AUTO', model: 'openai/gpt-4.1-mini',
+    prompt: freshLab.prompt, browser_lab: freshLab.profile});
+  assert.equal(ui.messages[1].text, 'unit response');
+});
+
+test('continuous refuses mixed scopes, missing funding and a raised ceiling', async () => {
+  for (const change of [{summary_only: true}, {ceiling_usd: '0.002'}, {model: 'other'}]) {
+    await assert.rejects(() => setup(freshResponse, true, false, {...freshLab, ...change}), /LAB_BUDGET_DENIED/);
+  }
+  const ui = await setup(freshResponse, true, false, {...freshLab, funded: false});
+  await ui.send();
+  assert.equal(ui.calls.length, 0);
+});
+
+test('continuous rejects a saved DOM, wrong session, partial execution or inconsistent spend', async () => {
+  for (const mutate of [
+    r => {r.prior_record_sha256 = 'f'.repeat(64);}, r => {r.actions.pop();}, r => {r.generations.pop();},
+    r => {r.agent_usage.model[0].session_sha256 = 'e'.repeat(64);},
+    r => {r.agent_usage.model[1].turn_id_sha256 = 'e'.repeat(64);},
+    r => {r.agent_usage.model[1].state = 'UNKNOWN';}, r => {r.browser_receipt_sha256 = null;},
+    r => {r.generations[0].role = 'SYNTHESIZER';}, r => {r.cost_usd = '0.0001408';},
+    r => {r.agent_usage.model[0].charged_usd = '0.00011';}, r => {r.live44 = true;}
+  ]) {
+    const ui = await setup(data => {const result = freshResponse(data); mutate(result); return result;},
+      true, false, freshLab);
+    await ui.send();
+    assert.equal(ui.messages.length, 1);
+    assert.equal(ui.submit.disabled, true);
+  }
+});
+
+test('continuous STOP blocks result and repeat submission', async () => {
+  let resume;
+  const ui = await setup(data => new Promise(resolve => {resume = () => resolve(freshResponse(data));}),
+    true, false, freshLab);
+  const pending = ui.send();
+  await ui.stop();
+  resume();
+  await pending;
+  await ui.send();
+  assert.equal(ui.messages.length, 1);
+  assert.deepEqual(ui.calls.map(c => c.url), ['/api/mod/chat', '/api/mod/stop']);
+});
