@@ -323,7 +323,8 @@ class ModularOpenRouter:
         """Reserve the exact CPL invocation before any DNS, even if the outcome is lost."""
         from runtime.mission.model_entrypoint import ModelEntrypoint
         from runtime.mission.modular_read import check
-        from runtime.mission.owner_search_live import MODEL, QUESTION, RESERVES, ROUTE, check_rows, LiveTurn
+        from runtime.mission.owner_search_live import MODEL, RESERVES, ROUTE, check_rows, LiveTurn
+        from runtime.mission.owner_search_scope import instruction
 
         check(type(search) is LiveTurn and search.provider is self and stage in (0, 1, 2), ROUTE)
         m = search.m
@@ -352,8 +353,10 @@ class ModularOpenRouter:
                   and data['plugins'] == [{'id': name, 'enabled': False} for name in
                                           ('web', 'file-parser', 'response-healing')]
                   and len(data['messages']) == 2 and data['messages'][0]['role'] == 'system'
+                  and (not m.natural or (request.invocation.instructions == instruction(stage)
+                       and not request.invocation.inventory and not request.invocation.skill))
                   and data['messages'][1] == dict(role='user', content=json.dumps(dict(
-                      question=QUESTION, limit=2, untrusted_web_data=rows), ensure_ascii=False))
+                      question=search.ports.bound['question'], limit=2, untrusted_web_data=rows), ensure_ascii=False))
                   and not re.search(rb'https?://', body, re.I), ROUTE)
             search.request_hash = hashlib.sha256(body).hexdigest()
             receipt = dict(ModelEntrypoint.wire(request, body), route_sha256=route['route_sha256'],

@@ -5,6 +5,7 @@ from packet contents or the HTTP client. This code issues no decisions and
 does not authenticate reviewers. A pin is only a binding to that host check.
 """
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal
 import hashlib
@@ -22,6 +23,7 @@ from providers.tool_calling import strict_json
 from runtime.browser_agent.public_navigation import PublicNavigationBroker
 from runtime.core_admission import Capability
 from runtime.memory_patch.contracts.serialization import canonical_sha256 as digest
+from runtime.mission import owner_search_scope as scoped
 from runtime.mission.modular_agent_usage import _limit
 from runtime.mission.modular_read import check
 from runtime.tools import public_web
@@ -52,7 +54,7 @@ def _identity(path, kind):
     return [info.st_dev, info.st_ino]
 
 
-def release():
+def release(*, natural=False):
     """Only on a local Git checkout. Never derive authority from a client SHA."""
     from runtime.meta_hackathon.runtime_adapter import ROOT, current_source
 
@@ -62,7 +64,8 @@ def release():
         timeout=3, env={'PATH': '/usr/bin:/bin', 'GIT_NO_LAZY_FETCH': '1', 'GIT_ALLOW_PROTOCOL': '',
                         'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_NO_REPLACE_OBJECTS': '1'}).decode().split()
     check(head == actual and re.fullmatch('[a-f0-9]{40}', tree), REVIEW)
-    return dict(head=head, tree=tree, seal=seal, terms_sha256=TERMS)
+    terms = digest(scoped.terms()) if natural else TERMS
+    return dict(head=head, tree=tree, seal=seal, terms_sha256=terms)
 
 
 def _state(root):
@@ -73,14 +76,19 @@ def _state(root):
                    hashlib.sha256(paths[-1].read_bytes()).hexdigest()])
 
 
-def subject(root, turn):
+def subject(root, turn, *, question=None):
     """Public deterministic subject for the host. This function confers no authority."""
     check(type(turn) is str and re.fullmatch('[0-9a-f]{32}', turn) and turn != '0' * 32, REVIEW)
     root = Path(root)
-    return dict(schema='aioa.opr03.search.v1', profile=PROFILE, release=release(), turn=turn,
-                state_sha256=_state(root), question=QUESTION, limit=2,
-                upstream='openai', model=MODEL, index='wiby.me', max_https=9, max_cost_usd=str(CAP),
-                max_seconds=204, max_model_calls=3, automatic_retry=False, formal_live44='HELD')
+    bound = dict(schema='aioa.opr03.search.v1', profile=PROFILE, release=release(natural=question is not None),
+                 turn=turn, state_sha256=_state(root), question=QUESTION, limit=2,
+                 upstream='openai', model=MODEL, index='wiby.me', max_https=9, max_cost_usd=str(CAP),
+                 max_seconds=204, max_model_calls=3, automatic_retry=False, formal_live44='HELD')
+    if question is not None:
+        check(type(question) is scoped.Question and question.turn == turn, REVIEW)
+        question.current()
+        bound.update(schema=scoped.SCHEMA, question=question.text, session_binding=digest(question.session))
+    return bound
 
 
 def _packet(path, pin):
@@ -97,20 +105,63 @@ def _packet(path, pin):
 
 
 @dataclass(frozen=True, repr=False)
+class QuestionIntake:
+    """Trusted local chat attachment. Can propose a question, never issue a decision."""
+    root: Path
+    broker: PublicNavigationBroker = field(default_factory=PublicNavigationBroker, init=False)
+
+    def validate(self):
+        _identity(self.root, stat.S_ISDIR)
+        check(type(self.broker) is PublicNavigationBroker and self.broker._wire is None
+              and self.broker._offline_fixture is None and not self.broker.chromium_enabled
+              and self.broker._spark is None and self.broker._egress is None
+              and os.environ.get('AIOA_SEARCH_PROVIDER') == 'wiby'
+              and public_web.search_provider() is public_web.WIBY
+              and not any(os.path.lexists(self.root / stop) for stop in
+                          ('STOP', 'REVOKE', 'STOP_REQUESTED', 'STOP.json', 'stop.json')), REVIEW)
+
+    @contextmanager
+    def web_host(self, *, port):
+        """One private Unified Chat on the admitted READ host. No CLI or browser enrollment.
+
+        The trusted host keeps the profile handle while serving the normal UI.
+        It may inspect proposed_subject() and deliver externally verified decisions
+        with attach_review(). Never pass the profile handle to a client.
+        """
+        from runtime.mission.question import modular_read_question
+        from runtime.webapp import WebRuntimeService, make_server
+
+        check(type(port) is int and (port == 0 or 1024 <= port <= 65535), REVIEW)
+        with modular_read_question(self.root, owner_search=self) as question:
+            service = WebRuntimeService(question=question)
+            with make_server('127.0.0.1', port, service) as server:
+                server.daemon_threads = False
+                try:
+                    yield server, question.owner_public_read
+                finally:
+                    # Invalidate sessions and cancel tracked I/O before joining
+                    # request threads. The READ host releases its writer last.
+                    question.stop_read_requests()
+
+
+@dataclass(frozen=True, repr=False)
 class LiveSearch:
     """One trusted host attachment. No public factory/flag in webapp, CLI or env."""
     root: Path
     turn: str
     decisions: Path
     verified_pins: tuple[str, str, str]
-    broker: PublicNavigationBroker = field(default_factory=PublicNavigationBroker, init=False)
+    question: scoped.Question | None = field(default=None, kw_only=True)
+    broker: PublicNavigationBroker = field(init=False)
     used: threading.Event = field(default_factory=threading.Event, init=False)
     stopped: threading.Event = field(default_factory=threading.Event, init=False)
     finished: threading.Event = field(default_factory=threading.Event, init=False)
 
     def __post_init__(self):
         try:
-            bound = subject(self.root, self.turn)
+            bound = subject(self.root, self.turn, question=self.question)
+            broker = PublicNavigationBroker() if self.question is None else self.question.broker
+            object.__setattr__(self, 'broker', broker)
             object.__setattr__(self, 'bound', bound)
             object.__setattr__(self, 'binding', digest([bound, self.verified_pins]))
             ttl = self.validate() - time.time()
@@ -130,6 +181,16 @@ class LiveSearch:
                   and len(self.verified_pins) == 3 and digest([self.bound, self.verified_pins]) == self.binding
                   and self.turn == self.bound['turn']
                   and time.monotonic() < getattr(self, 'until', float('inf')), REVIEW)
+            if self.question is not None:
+                self.question.current()
+                check(self.broker is self.question.broker and self.question.turn == self.turn
+                      and self.bound['schema'] == scoped.SCHEMA
+                      and self.bound['release']['terms_sha256'] == digest(scoped.terms())
+                      and self.bound['session_binding'] == digest(self.question.session)
+                      and self.bound['question'] == self.question.text, REVIEW)
+            else:
+                check(self.bound['schema'] == 'aioa.opr03.search.v1' and self.bound['question'] == QUESTION
+                      and self.bound['release']['terms_sha256'] == TERMS, REVIEW)
             _identity(self.decisions, stat.S_ISDIR)
             check(not any(os.path.lexists(root / stop) for root in (self.decisions, self.root)
                           for stop in ('STOP', 'REVOKE', 'STOP_REQUESTED', 'STOP.json', 'stop.json')), REVIEW)
@@ -160,7 +221,8 @@ class LiveSearch:
         check(profile.model == MODEL and type(profile.chat.live) is ModularOpenRouter
               and profile.chat.manager is None and not profile.chat.allow_test and self.broker is profile.broker
               and profile.chat.state == self.root / 'modular-chat' and not self.used.is_set()
-              and self.bound == subject(self.root, self.turn)
+              and self.bound == subject(self.root, self.turn, question=self.question)
+              and (self.question is None or self.question is profile.proposal)
               and profile.host.source == {k: self.bound['release'][k] for k in ('head', 'seal')}, DENY)
 
     def ticket(self, profile, session):
@@ -196,9 +258,13 @@ class LiveSearch:
     def status(self, profile, session):
         status = dict(offline=False, max_sources=2, transport_scope='LIVE', max_https=9,
                       max_cost_usd=str(CAP), upstream='openai', authorization_sha256=self.binding,
-                      turn=self.turn, prompt=QUESTION, source=self.bound['release'], retry_allowed=False,
+                      turn=self.turn, prompt=self.bound['question'], source=self.bound['release'], retry_allowed=False,
                       stop_available=bool(session and profile.session == session and not self.stopped.is_set()
                                           and not self.finished.is_set()))
+        if self.question is not None:
+            if session != self.question.session:
+                return dict(offline=False, transport_scope='LIVE', state='HELD', blocker=scoped.HELD)
+            status.update(schema=scoped.SCHEMA, subject_sha256=digest(self.bound))
         try:
             self.validate()
             check(not self.used.is_set() and not os.path.lexists(profile.chat.connect._claim_path(self.turn)),
@@ -214,7 +280,8 @@ class LiveSearch:
         with profile.chat.lock:
             self.bind(profile)
             profile.host.core.require(principal, Capability.OWNER_APPROVAL, scope=profile.host.ledger.scope)
-            check(session and profile.session is None and not profile.chat.pending
+            check(session and (self.question is None or self.question.session == session)
+                  and profile.session is None and not profile.chat.pending
                   and body == {'action': 'authorize-search', 'scope_digest': self.ticket(profile, session)}
                   and not os.path.lexists(profile.chat.connect._claim_path(self.turn)), DENY)
             self._consume(profile, 'USED', body['scope_digest'])
@@ -236,13 +303,15 @@ _DISTANCE = re.compile(
     re.I | re.ASCII)
 
 
-def public_candidate(row, protected):
+def public_candidate(row, protected, *, query=None):
     host = row['host']
     if (host in ('wiby.me', 'openrouter.ai') or host.endswith(('.wiby.me', '.openrouter.ai'))
             or not re.fullmatch(r'[a-z0-9.-]{4,128}', host) or any(
             len(label) > 32 or re.search('[a-f0-9]{16}|[0-9]{7}', label) for label in host.split('.'))
             or any(_BAD.search(v) or protected(v) for v in row.values())):
         return None
+    if query is not None:
+        return scoped.topical_row(row, query)
     # Fixed vocabulary, canonical order, no hidden channel in word order or repeats.
     def terms(value):
         return ' '.join(sorted({m.group().lower() for m in _TOPIC.finditer(value)}))
@@ -295,16 +364,27 @@ def common_unit_words(pages):
 
 
 def check_rows(m, stage, rows):
-    check(m.turn.goal == QUESTION and m.limit == 2 and stage in (0, 1, 2), DATA)
+    check(m.turn.goal == m.live.ports.bound['question'] and m.limit == 2 and stage in (0, 1, 2), DATA)
+    if m.natural:
+        m.require_question()
+        if stage:
+            scoped.safe_query(m.turn.goal, m.query)
     expected = []
     if stage == 1:
         expected = [{k: row[k] for k in ('id', 'host', 'title', 'snippet')} for row in m.candidates]
-        check(2 <= len(expected) <= 10 and all(public_candidate(row, m.protected) == row for row in expected),
-              DATA)
+        query = m.query if m.natural else None
+        check(2 <= len(expected) <= 10 and all(public_candidate(row, m.protected, query=query) == row
+                                             for row in expected), DATA)
     elif stage == 2:
         expected = [{k: page[k] for k in ('id', 'excerpt', 'truncated')} for page in m.pages]
-        check(len(expected) == 2 and all(_DISTANCE.fullmatch(row['excerpt'])
-              and len(row['excerpt'].encode()) <= 1900 and type(row['truncated']) is bool for row in expected), DATA)
+        check(len(expected) == 2 and all(len(row['excerpt'].encode()) <= 1900
+              and type(row['truncated']) is bool for row in expected), DATA)
+        if m.natural:
+            check(all(tuple(row['excerpt'].split('\n')) == page['context'] and page['context']
+                      and all(not scoped.unsafe(line) and not m.protected(line) for line in page['context'])
+                      for row, page in zip(expected, m.pages, strict=True)), DATA)
+        else:
+            check(all(_DISTANCE.fullmatch(row['excerpt']) for row in expected), DATA)
     check(list(rows) == expected and not any(m.protected(value) for r in rows for value in r.values()
                                               if type(value) is str and value != r.get('id')), DATA)
 
@@ -366,12 +446,20 @@ class LiveTurn:
 
     def capture_dom(self, receipt, selected, full):
         check(self._passage is None and self.thread == threading.get_ident(), DENY)
-        self._passage = (digest(receipt), *distance_passage(selected, full, receipt['dom_codepoints']))
+        if self.m.natural:
+            spans = scoped.checked_passages(selected, full, receipt['dom_codepoints'], self.m.query, self.m.protected)
+        else:
+            spans = distance_passage(selected, full, receipt['dom_codepoints'])
+        self._passage = (digest(receipt), *spans)
 
     def passage(self, receipt, text):
         check(self._passage and self._passage[0] == digest(receipt), 'OWNER_SEARCH_EVIDENCE_MISMATCH')
         _, value, context = self._passage
         self._passage = None
+        if self.m.natural:
+            if not context or any(line not in text or self.m.protected(line) for line in context):
+                return '', ()
+            return value, context
         if not context or context not in text or self.m.protected(context):
             return '', ''
         return value, context
@@ -400,6 +488,8 @@ class LiveTurn:
         self.readback(match=True)
         check(_state(self.ports.root) == self.ports.bound['state_sha256'], REVIEW)
         state = m.check_current()
+        if m.natural:
+            m.require_question()
         p = m.profile
         check(self.ports is p.ports and self.binding == self.ports.binding and self.ports.used.is_set()
               and self.provider is p.chat.live and self.thread == threading.get_ident()
@@ -486,10 +576,13 @@ class LiveTurn:
         self.model_fence()
 
     def review_fields(self):
-        return dict(route='owner-public-search-live', transport='PUBLIC_GET',
-                    max_cost_usd=str(CAP), max_https=9, upstream='openai',
-                    authorization_sha256=self.binding, route_sha256=self.m.claim['route_sha256'],
-                    source_tree=self.ports.bound['release']['tree'])
+        fields = dict(route='owner-public-search-live', transport='PUBLIC_GET',
+                      max_cost_usd=str(CAP), max_https=9, upstream='openai',
+                      authorization_sha256=self.binding, route_sha256=self.m.claim['route_sha256'],
+                      source_tree=self.ports.bound['release']['tree'])
+        if self.m.natural:
+            fields.update(question_schema=scoped.SCHEMA, subject_sha256=digest(self.ports.bound))
+        return fields
 
     def model(self, stage, request, rows):
         m = self.m
@@ -528,9 +621,14 @@ class LiveTurn:
               and len(m.budget.model) == len(m.agent.generations) == 3
               and all(r['state'] == 'OBSERVED' for r in m.budget.model)
               and result['state'] == 'OBSERVED' and len(result['matching_ids']) == 2
-              and sum(len(v['ids']) for v in result['values']) == 2
-              and all(_DISTANCE.fullmatch(v['value']) for v in result['values'])
+              and (m.natural or (sum(len(v['ids']) for v in result['values']) == 2
+                   and all(_DISTANCE.fullmatch(v['value']) for v in result['values'])))
               and Decimal(m.agent.total_cost()) == m.budget._charged(m.budget.model) <= CAP, DENY)
+        if m.natural:
+            m.require_question()
+            check(result['subject_sha256'] == digest(self.ports.bound) and result['schema'] == scoped.SCHEMA
+                  and result['matching_ids'] == [s['id'] for s in result['synthesis']]
+                  and len(set(result['matching_ids'])) == 2, DENY)
         return dict(result, offline=False, transport_scope='LIVE', cost_usd=m.agent.total_cost(),
                     authorization_sha256=self.binding, route_sha256=m.claim['route_sha256'],
                     https_requests=len(self.events), qualification='PENDING_INDEPENDENT_ACCEPTANCE')

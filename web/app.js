@@ -3106,6 +3106,7 @@ function mountReadReview({node, button, details, get, post, status}) {
     const owner = task.owner, seen = owner.reviews, live = owner.live;
     if (live && (data.limit !== 2 || data.max_https !== 9 || data.upstream !== 'openai'
         || data.authorization_sha256 !== live.authorization_sha256 || data.source_tree !== live.source.tree
+        || data.question_schema !== live.schema || data.subject_sha256 !== live.subject_sha256
         || data.source?.head !== live.source.head || data.source?.seal !== live.source.seal
         || !/^[a-f0-9]{64}$/.test(data.route_sha256)
         || (seen.length && data.route_sha256 !== seen[0].route_sha256))) return false;
@@ -3404,25 +3405,146 @@ function mountPairReview({node, button, get, post, status, controls, isolated}) 
 
 function mountOwnerPublicRead({view, node, button, details, post, panel, heading, composer, prompt,
                                send, stop, log, status, activity, receipt}) {
-  for (const child of document.body.children) child.hidden = true;
-  const review = mountReadReview({node, button, details, get: jsonFetch, post, status});
-  const revoke = button('Odwołaj profil');
+  for (const child of document.body.children) if (child !== panel) child.hidden = true;
   const profile = view.profile;
   const search = profile === 'OWNER_PUBLIC_SEARCH_V1';
   const live = search && view.offline === false && view.transport_scope === 'LIVE';
   const bound = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+  const schema = 'aioa.owner.public-question.v1';
+  const terms = 'a98445b3fa659dedf055119e98175cc388506f6ec4bcacd6235767a91ebed7d2';
+  const natural = search && view.schema === schema;
+  const proposal = v => typeof v.prompt === 'string' && v.prompt.length >= 3 && v.prompt.length <= 480
+    && v.prompt.trim() === v.prompt && !/[\p{C}\r\n]/u.test(v.prompt)
+    && /^[a-f0-9]{32}$/.test(v.turn) && bound(v.subject_sha256);
+  const supported = v => v.profile === profile && v.schema === schema && v.offline === false
+    && v.model === 'openai/gpt-4.1-mini' && v.max_model_calls === 3 && v.max_https === 9
+    && v.max_sources === 2 && v.index === 'wiby.me' && v.max_cost_usd === '0.0336896'
+    && v.formal_live44 === 'HELD' && v.busy === false && v.automatic_retry === false
+    && v.redirects === 0 && v.methods?.length === 1 && v.methods[0] === 'GET';
+  if (search && view.transport_scope === 'LOCAL') {
+    // Same composer throughout. Submitting a question only drafts the exact scope.
+    // The browser cannot supply review packets or start a search on refresh.
+    let pending = null, busy = false, stopped = false, held = false, transitioned = false;
+    const note = node('p', 'Zapytaj o publiczny temat. Najpierw Core sprawdzi pytanie lokalnie. '
+      + 'Dwa źródła HTTPS przez Wiby, Chromium bez sieci. Do 3 generacji GPT-4.1 mini przez OpenRouter, '
+      + 'łącznie do 9 żądań HTTPS i 0,0336896 USD. Wyszukiwanie wymaga oddzielnej zgody.');
+    const binding = details('Pytanie i zakres do autoryzacji');
+    const exact = node('pre');
+    binding.append(exact);
+    binding.hidden = true;
+    composer.querySelector('label[for="prompt-input"]').textContent = 'Pytanie';
+    composer.querySelector('.hint').textContent = 'Pomiń adresy, dane osobowe i sekrety. Wpisz jedno pytanie po polsku lub angielsku.';
+    composer.querySelector('.composer-actions').append(stop);
+    prompt.placeholder = 'Czego chcesz się dowiedzieć?';
+    prompt.maxLength = 480;
+    prompt.spellcheck = false;
+    prompt.autocomplete = 'off';
+    prompt.value = '';
+    function controls() {
+      send.textContent = pending ? 'Sprawdź decyzje' : 'Wyślij pytanie';
+      send.disabled = prompt.readOnly = stopped || held || busy;
+      if (pending) prompt.readOnly = true;
+      stop.disabled = stopped || !(busy || pending || held);
+    }
+    function hold() {
+      held = true;
+      status.textContent = 'Brak potwierdzenia zakresu. Wstrzymano wyszukiwanie i ponowienia.';
+    }
+    function local(v) {
+      return supported(v) && v.transport_scope === 'LOCAL' && v.terms_sha256 === terms && v.approved === false;
+    }
+    function show(v) {
+      if (!local(v) || v.state !== 'AWAITING_AUTHORIZATION' || !proposal(v)) return hold();
+      pending = v;
+      prompt.value = v.prompt;
+      exact.textContent = [v.prompt, 'Misja ' + v.turn, 'Przedmiot ' + v.subject_sha256, 'Warunki ' + terms].join('\n');
+      binding.hidden = false;
+      status.textContent = 'Pytanie zapisane lokalnie. Czekam na decyzje recenzenta, platformy i właściciela. '
+        + 'Sprawdzenie decyzji nie uruchamia połączeń z internetem.';
+    }
+    async function cancel(event) {
+      if (!event.isTrusted || stopped || stop.disabled) return;
+      stopped = true;
+      controls();
+      try {
+        const ack = await post('stop', {});
+        if (ack.state !== 'STOP_REQUESTED') throw Error();
+        status.textContent = 'Core przyjął STOP. Pytanie wstrzymane.';
+      } catch {
+        status.textContent = 'Brak potwierdzenia STOP. Wstrzymano kolejne działania.';
+      }
+    }
+    async function submit(event) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.isTrusted || busy || stopped || held || send.disabled) return;
+      const text = prompt.value.trim();
+      if (!pending && (text.length < 3 || text.length > 480)) {
+        status.textContent = 'Wpisz pytanie o długości od 3 do 480 znaków.';
+        return;
+      }
+      busy = true;
+      controls();
+      try {
+        if (!pending) {
+          const v = await post('chat', {model: view.model, prompt: text});
+          if (stopped) return;
+          if (v.prompt !== text) return hold();
+          return show(v);
+        }
+        const v = await jsonFetch('/api/mod/status');
+        if (stopped) return;
+        if (!supported(v) || !proposal(v) || v.turn !== pending.turn || v.prompt !== pending.prompt
+            || text !== pending.prompt || v.subject_sha256 !== pending.subject_sha256) return hold();
+        if (v.transport_scope === 'LOCAL') return show(v);
+        if (v.transport_scope !== 'LIVE' || v.source?.terms_sha256 !== terms
+            || v.state !== 'REVIEW_REQUIRED' || !bound(v.scope_digest)) return hold();
+        composer.removeEventListener('submit', submit, true);
+        stop.removeEventListener('click', cancel);
+        panel.replaceChildren();
+        transitioned = true;
+        status.textContent = 'Sprawdź pytanie i warunki. Uruchomienie wymaga Twojej decyzji.';
+        mountOwnerPublicRead({view: v, node, button, details, post, panel, heading, composer, prompt,
+                              send, stop, log, status, activity, receipt});
+        return;
+      } catch (error) {
+        if (stopped) return;
+        if (!pending && error.message === 'OWNER_SEARCH_QUESTION_DENIED') {
+          status.textContent = 'Podaj publiczny temat bez danych prywatnych i adresów. Zakres obejmuje dwa źródła.';
+        } else hold();
+      } finally {
+        busy = false;
+        if (!transitioned) controls();
+      }
+    }
+    if (local(view) && view.state === 'QUESTION_REQUIRED' && view.prompt === undefined
+        && view.turn === undefined && view.subject_sha256 === undefined) {
+      status.textContent = 'Wpisz pytanie. Na tym etapie nic nie opuszcza komputera.';
+    } else show(view);
+    controls();
+    composer.addEventListener('submit', submit, true);
+    stop.addEventListener('click', cancel);
+    panel.append(heading, note, log, composer, status, binding);
+    document.body.append(panel);
+    return;
+  }
+  const review = mountReadReview({node, button, details, get: jsonFetch, post, status});
+  const revoke = button('Odwołaj profil');
   const scope = live && view.model === 'openai/gpt-4.1-mini' && view.upstream === 'openai'
-    && view.prompt === 'Compare the distance to the Andromeda Galaxy from two independent sources.'
+    && (natural ? supported(view) && proposal(view) && view.source?.terms_sha256 === terms
+      : view.schema === undefined && view.subject_sha256 === undefined
+        && view.prompt === 'Compare the distance to the Andromeda Galaxy from two independent sources.'
+        && view.source?.terms_sha256 === '82190cc8ec3346e0dca562f2c70d3fadea88fcb3d5f1163c34bc4e728b0ff2a1')
     && view.max_sources === 2 && view.max_https === 9 && view.max_cost_usd === '0.0336896'
     && view.automatic_retry === false && view.redirects === 0 && /^[a-f0-9]{32}$/.test(view.turn)
     && [view.scope_digest, view.authorization_sha256, view.source?.seal].every(bound)
-    && view.source?.terms_sha256 === '82190cc8ec3346e0dca562f2c70d3fadea88fcb3d5f1163c34bc4e728b0ff2a1'
     && [view.source.head, view.source.tree].every(s => /^[a-f0-9]{40}$/.test(s));
   // Cancellation stays available to the owning session after reload or a lost
   // response. It never restores consent, polling, review approval or replay.
   let cancelOnly = live && view.state === 'HELD' && view.stop_available === true;
   let disabled = view.state !== 'REVIEW_REQUIRED' || view.formal_live44 !== 'HELD' || !view.model
     || (live && (view.busy === true || view.stop_available === true))
+    || (search && !live && view.schema !== undefined)
     || (search && (view.max_model_calls !== 3 || view.index !== 'wiby.me'
       || (live ? !scope : view.offline !== true || view.transport_scope !== 'TEST' || view.max_sources !== 5)));
   let stopping = false;
@@ -3439,12 +3561,14 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
   composer.querySelector('.hint').textContent = live
     ? 'Zatwierdzenie uruchamia odczyt metadanych i płatne planowanie. Bez ponawiania. '
       + 'Model otrzyma pytanie, identyfikatory, nazwy hostów, wybrane słowa z indeksu, '
-      + 'cytowane odległości i informację o skróceniu tekstu.'
+      + (natural ? 'do dwóch zdań z każdego dokumentu i informację o skróceniu tekstu. Bez historii chatu.'
+        : 'cytowane odległości i informację o skróceniu tekstu.')
     : search ? 'Podaj publiczny temat bez adresów i danych prywatnych. Między odczytami mogą wystąpić przerwy po 30 sekund.'
     : 'Preferuj HTTPS. Pomiń parametry, dane logowania i tokeny.';
   if (scope) {
     const binding = details('Zakres decyzji LIVE');
     binding.append(node('pre', [
+      ...(natural ? [view.prompt, 'Przedmiot ' + view.subject_sha256] : []),
       'Misja ' + view.turn, 'Commit ' + view.source.head, 'Tree ' + view.source.tree,
       'Pieczęć ' + view.source.seal, 'Warunki ' + view.source.terms_sha256,
       'Autoryzacja ' + view.authorization_sha256, 'Zakres sesji ' + view.scope_digest,
@@ -3461,16 +3585,16 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
     }
     limit.value = live ? '2' : '5';
     limit.disabled = live;
-    composer.querySelector('.composer-actions').append(limit);
+    if (!natural) composer.querySelector('.composer-actions').append(limit);
   }
   composer.querySelector('.composer-actions').append(stop, revoke);
   prompt.value = scope ? view.prompt : '';
   prompt.readOnly = live;
-  prompt.placeholder = search ? 'Porównaj informacje o galaktyce Andromedy' : 'https://…';
+  prompt.placeholder = search ? 'Czego chcesz się dowiedzieć?' : 'https://…';
   prompt.spellcheck = false;
   prompt.maxLength = search ? 480 : 1024;
   prompt.autocomplete = 'off';
-  send.textContent = live ? 'Zatwierdź jedną próbę LIVE' : search ? 'Zaproponuj wyszukiwanie' : 'Sprawdź zakres odczytu';
+  send.textContent = natural ? 'Zatwierdź jedno wyszukiwanie' : live ? 'Zatwierdź jedną próbę LIVE' : search ? 'Zaproponuj wyszukiwanie' : 'Sprawdź zakres odczytu';
   function displaySearch(result, id) {
     const [index, ...reads] = active.reviews;
     const validHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -3527,7 +3651,7 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
       const labels = ids.map(key => {
         const pos = reads.findIndex(v => v.candidate === key);
         if (!matches.includes(key) || used.has(key) || !result.lines[pos].split('\n')[0].includes(value)
-            || (live && (result.lines[pos].split('\n')[0] !== '“' + value + '”'
+            || (live && !natural && (result.lines[pos].split('\n')[0] !== '“' + value + '”'
                 || !value.toLowerCase().includes(term.toLowerCase())
                 || typeof result.sources[pos].context !== 'string'
                 || !/^[A-Za-z0-9 ,.'()=:-]{4,200}$/.test(result.sources[pos].context)
@@ -3538,7 +3662,19 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
       });
       groups.push('„' + value + '” ' + labels.join(' '));
     }
-    if (live) {
+    if (natural) {
+      if (result.schema !== schema || result.subject_sha256 !== view.subject_sha256
+          || !Array.isArray(result.synthesis) || result.synthesis.length !== 2 || matches.length !== 2
+          || (used.size !== 0 && (used.size !== 2 || !term))) reject();
+      for (const [i, fact] of result.synthesis.entries()) {
+        const pos = reads.findIndex(r => r.candidate === fact?.id);
+        const quote = fact?.quote;
+        if (pos < 0 || fact.id !== matches[i] || typeof quote !== 'string' || quote.length < 16 || quote.length > 360
+            || !/^[A-Za-zÀ-ÖØ-öø-ÿĀ-ž0-9 (),.'’:%°+−–—-]+[.!]$/u.test(quote)
+            || quote !== result.sources[pos].context || result.lines[pos] !== '“' + quote + '”\n' + reads[pos].target
+            || (term && !(quote.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).includes(term.toLowerCase()))) reject();
+      }
+    } else if (live) {
       if (used.size !== 2 || matches.length !== 2) reject();
       const words = result.lines.map(line => (line.split('\n')[0].toLowerCase().match(/[a-z]{3,}/g) || [])
         .filter(word => word !== 'million'));
@@ -3550,13 +3686,26 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
     const common = term ? 'Wspólny termin „' + term + '” w ' + matches.length + ' fragmentach.' : '';
     addMessage('You', active.prompt);
     const comparison = used.size > 1 ? 'Porównanie cytowanych wartości\n' + groups.join('\n') : '';
-    const citations = result.lines.map((line, i) => '[' + (i+1) + '] '
+    const citations = natural ? matches.map(id => {
+      const i = result.sources.findIndex(s => s.id === id);
+      return '[' + (i+1) + '] ' + result.lines[i];
+    }) : result.lines.map((line, i) => '[' + (i+1) + '] '
       + (live ? '„' + result.sources[i].context + '”\n' : '') + line);
-    addMessage('AIOA spArkHAT · ' + (live ? 'LIVE' : 'offline') + ' · niezaufana treść',
-      [summary, common, comparison, ...citations].filter(Boolean).join('\n\n'));
+    const answer = addMessage('AIOA spArkHAT · ' + (live ? 'LIVE' : 'offline') + ' · niezaufana treść',
+      [natural ? 'Odpowiedź na podstawie dwóch źródeł' : summary, common, comparison, ...citations]
+        .filter(Boolean).join('\n\n'));
+    if (natural) {
+      // Only local references. An external link would open the personal browser outside the broker.
+      receipt.id = 'sources-' + id;
+      const link = node('a', 'Zobacz źródła i pokwitowania');
+      link.href = '#' + receipt.id;
+      link.addEventListener('click', () => { activity.open = true; });
+      answer.append(link);
+    }
     status.textContent = summary + (result.sources.some(s => s.truncated) ? ' · część tekstu skrócona' : '')
       + (live ? ' · ' + result.cost_usd + ' USD · sprawdź niezależność źródeł. LIVE44 wstrzymany.' : '');
     receipt.textContent = JSON.stringify({state: result.state, index: result.index_receipt,
+      ...(natural ? {subject_sha256: result.subject_sha256, synthesis: result.synthesis} : {}),
       approvals: result.reviews, sources: result.sources, model_calls: result.model_calls,
       cost_usd: result.cost_usd, transport: view.transport_scope, route: result.route_sha256}, null, 2);
     activity.hidden = false;
@@ -3595,7 +3744,7 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
   }
   stop.addEventListener('click', event => halt(event, false));
   revoke.addEventListener('click', event => halt(event, true));
-  composer.addEventListener('submit', async event => {
+  async function runRead(event) {
     event.preventDefault();
     event.stopImmediatePropagation();
     if (!event.isTrusted || active || disabled || send.disabled) return;
@@ -3653,7 +3802,14 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
     } catch (error) {
       if (!active.stopped) {
         cancelOnly = live;
-        status.textContent = 'Odczyt wstrzymany · ' + error.message + ' · bez ponowienia.';
+        const reason = natural && ({
+          OWNER_SEARCH_NOT_NEEDED: 'Model nie wybrał wyszukiwania. Indeks nie został odpytany.',
+          OWNER_SEARCH_DISTINCT_SOURCES_REQUIRED: 'Brakuje dwóch odrębnych źródeł.',
+          OWNER_SEARCH_EVIDENCE_REQUIRED: 'Odczytane dokumenty nie potwierdzają odpowiedzi.',
+          OWNER_SEARCH_RECEIPT_DENIED: 'Nie udało się potwierdzić źródła odpowiedzi.',
+          OWNER_SEARCH_MODEL_INVALID: 'Odpowiedź modelu nie przeszła weryfikacji.',
+        })[error.message];
+        status.textContent = 'Odczyt wstrzymany · ' + (reason || error.message) + ' · bez ponowienia.';
       }
     } finally {
       clearInterval(poll);
@@ -3662,7 +3818,18 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
       if (live) disabled = true;
       idleControls();
     }
-  }, true);
+  }
+  if (natural) {
+    // The global Enter handler uses requestSubmit(). It must never consume a paid consent.
+    send.type = 'button';
+    composer.addEventListener('submit', event => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, true);
+    send.addEventListener('click', runRead);
+  } else {
+    composer.addEventListener('submit', runRead, true);
+  }
   panel.append(heading, note, log, composer, status, review.panel, activity);
   document.body.append(panel);
 }

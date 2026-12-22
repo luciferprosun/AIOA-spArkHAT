@@ -75,13 +75,14 @@ def modular_read_question(state_root, *, spark_p1_site_sha256=None, owner_public
 
     if owner_search is not None:
         from runtime.mission.owner_public_search import OfflineSearch, OwnerSearchProfile
-        from runtime.mission.owner_search_live import LiveSearch
-        if (type(owner_search) not in (OfflineSearch, LiveSearch) or owner_public_read
+        from runtime.mission.owner_search_live import LiveSearch, QuestionIntake
+        if (type(owner_search) not in (OfflineSearch, LiveSearch, QuestionIntake) or owner_public_read
                 or spark_p1_site_sha256 is not None):
             raise ExactCallError('OWNER_SEARCH_PROFILE_DENIED')
         owner_search.validate()
-        if type(owner_search) is LiveSearch and (owner_search.root != Path(state_root)
-                                                or owner_search.used.is_set()):
+        if type(owner_search) in (LiveSearch, QuestionIntake) and owner_search.root != Path(state_root):
+            raise ExactCallError('OWNER_SEARCH_LIVE_DENIED')
+        if type(owner_search) is LiveSearch and (owner_search.question is not None or owner_search.used.is_set()):
             raise ExactCallError('OWNER_SEARCH_LIVE_DENIED')
     if type(owner_public_read) is not bool or owner_public_read and spark_p1_site_sha256 is not None:
         raise ExactCallError('OWNER_READ_PROFILE_DENIED')
@@ -1240,13 +1241,16 @@ class QuestionMission:
 
             if profile is not None:
                 if path == READ:
-                    if getattr(profile, 'live_search', False):
+                    if getattr(profile, 'live_search', False) or getattr(profile, 'intake', None) is not None:
                         check_document()
                         return 200, profile.status(session.identity_sha256)
                     return 200, profile.status()
-                if (path == '/api/mod/stop' and method == 'POST' and payload == {}
-                        and getattr(profile, 'live_search', False)):
-                    profile.ports.stop(profile)
+                if path == '/api/mod/stop' and method == 'POST' and payload == {}:
+                    if getattr(profile, 'live_search', False):
+                        profile.ports.stop(profile)
+                    elif getattr(profile, 'intake', None) is not None:
+                        profile.revoke()
+                        return 200, {'state': 'STOP_REQUESTED'}
                 if path == READ_APPROVAL and method == 'POST' and payload == {
                         'action': 'revoke', 'profile': profile.name}:
                     check_connection()
