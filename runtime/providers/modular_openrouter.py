@@ -104,7 +104,7 @@ class _SearchConnection(http.client.HTTPSConnection):
         self.search.begin(self.name)
         self.fence()
         family, kind, protocol, address = public_web._resolve(
-            self.host, lambda: self.token.check(self.until), pinned=self.search.origin_ips)
+            self.host, self.fence, pinned=self.search.origin_ips, in_turn=True)
         if self.search.origin_peer is None:
             self.search.origin_peer = address
         check(address == self.search.origin_peer, 'WEB_DNS_CHANGED')
@@ -144,6 +144,8 @@ class _SearchConnection(http.client.HTTPSConnection):
 
     def send(self, data):
         # http.client may split a POST into headers and body. Both remain fenced.
+        if self.body is None:
+            self.search.metadata_step(self.name, 'DNS_INTENT', 'SEND_INTENT')
         self.sock.settimeout(self.fence())
         return super().send(data)
 
@@ -415,6 +417,13 @@ class ModularOpenRouter:
             before_send(body)  # Durable POST_INTENT before the search transport can resolve.
             raw = _complete(body, key, request.max_response_bytes, cancel, deadline, search=search)
             response = _object(raw, request.max_response_bytes)
+            # Preserve a larger liability even if the remaining acknowledgement
+            # (provider, id, finish reason, etc.) is malformed. Never lower the
+            # reservation on partial evidence.
+            cost, diagnostics = _telemetry(response, key)
+            row = search.m.budget.model[-1]
+            if cost is not None and Decimal(cost) > Decimal(row['reserved_usd']):
+                search.m.budget.settle_model(row, 'UNKNOWN', cost=cost, usage=diagnostics.get('usage'))
             usage = response.get('usage')
             if (response.get('provider') not in ('OpenAI', 'openai') or type(usage) is not dict
                     or usage.get('is_byok') is not False):

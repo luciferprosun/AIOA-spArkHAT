@@ -3232,7 +3232,8 @@ function mountReadReview({node, button, details, get, post, status}) {
       } catch {
         if (active === task) {
           stop();
-          if (task.owner?.search) task.owner.stopped = true;
+          if (task.owner?.live) task.owner.decisionUnknown = true;
+          else if (task.owner?.search) task.owner.stopped = true;
           status.textContent = 'Nieznany wynik decyzji. Brak ponowienia. Użyj STOP.';
         }
       } finally { task.writing = false; }
@@ -3417,7 +3418,11 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
     && [view.scope_digest, view.authorization_sha256, view.source?.seal].every(bound)
     && view.source?.terms_sha256 === '82190cc8ec3346e0dca562f2c70d3fadea88fcb3d5f1163c34bc4e728b0ff2a1'
     && [view.source.head, view.source.tree].every(s => /^[a-f0-9]{40}$/.test(s));
+  // Cancellation stays available to the owning session after reload or a lost
+  // response. It never restores consent, polling, review approval or replay.
+  let cancelOnly = live && view.state === 'HELD' && view.stop_available === true;
   let disabled = view.state !== 'REVIEW_REQUIRED' || view.formal_live44 !== 'HELD' || !view.model
+    || (live && (view.busy === true || view.stop_available === true))
     || (search && (view.max_model_calls !== 3 || view.index !== 'wiby.me'
       || (live ? !scope : view.offline !== true || view.transport_scope !== 'TEST' || view.max_sources !== 5)));
   let stopping = false;
@@ -3513,7 +3518,7 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
     if (typeof term !== 'string' || term && !/^[\p{L}\p{N} ]{3,60}$/u.test(term)
         || !Array.isArray(matches) || new Set(matches).size !== matches.length
         || matches.some(i => !reads.some(v => v.candidate === i))
-        || (term ? matches.length < 2 : matches.length !== 0)) reject();
+        || (term || live ? matches.length < 2 : matches.length !== 0)) reject();
     const groups = [], used = new Set();
     if (!Array.isArray(result.values) || result.values.length > matches.length) reject();
     for (const {value, ids} of result.values) {
@@ -3523,19 +3528,30 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
         const pos = reads.findIndex(v => v.candidate === key);
         if (!matches.includes(key) || used.has(key) || !result.lines[pos].split('\n')[0].includes(value)
             || (live && (result.lines[pos].split('\n')[0] !== '“' + value + '”'
-                || !value.toLowerCase().includes(term.toLowerCase())))) reject();
+                || !value.toLowerCase().includes(term.toLowerCase())
+                || typeof result.sources[pos].context !== 'string'
+                || !/^[A-Za-z0-9 ,.'()=:-]{4,200}$/.test(result.sources[pos].context)
+                || !/\b(?:andromeda|m31|messier 31)\b/i.test(result.sources[pos].context)
+                || !result.sources[pos].context.includes(value)))) reject();
         used.add(key);
         return '[' + (pos+1) + ']';
       });
       groups.push('„' + value + '” ' + labels.join(' '));
     }
-    if (live && (used.size !== 2 || !term || matches.length !== 2)) reject();
+    if (live) {
+      if (used.size !== 2 || matches.length !== 2) reject();
+      const words = result.lines.map(line => (line.split('\n')[0].toLowerCase().match(/[a-z]{3,}/g) || [])
+        .filter(word => word !== 'million'));
+      const shared = words[0].filter(word => words[1].includes(word));
+      if (shared.length ? !shared.includes(term.toLowerCase()) : term !== '') reject();
+    }
     const summary = count ? 'Odczytane źródła · ' + count + '/' + index.limit
       : 'Brak potwierdzonych odczytów stron.';
     const common = term ? 'Wspólny termin „' + term + '” w ' + matches.length + ' fragmentach.' : '';
     addMessage('You', active.prompt);
     const comparison = used.size > 1 ? 'Porównanie cytowanych wartości\n' + groups.join('\n') : '';
-    const citations = result.lines.map((line, i) => '[' + (i+1) + '] ' + line);
+    const citations = result.lines.map((line, i) => '[' + (i+1) + '] '
+      + (live ? '„' + result.sources[i].context + '”\n' : '') + line);
     addMessage('AIOA spArkHAT · ' + (live ? 'LIVE' : 'offline') + ' · niezaufana treść',
       [summary, common, comparison, ...citations].filter(Boolean).join('\n\n'));
     status.textContent = summary + (result.sources.some(s => s.truncated) ? ' · część tekstu skrócona' : '')
@@ -3546,30 +3562,35 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
     activity.hidden = false;
     prompt.value = '';
   }
-  stop.disabled = true;
-  send.disabled = revoke.disabled = disabled;
-  if (disabled) status.textContent = 'Profil jest wyłączony. ' + (view.blocker || view.state);
+  function idleControls() {
+    stop.disabled = stopping || !cancelOnly;
+    revoke.disabled = stopping || (disabled && !cancelOnly);
+    send.disabled = disabled || stopping;
+    limit.disabled = prompt.readOnly = live || send.disabled;
+  }
+  idleControls();
+  if (disabled) status.textContent = cancelOnly
+    ? 'Próbę można tylko zatrzymać lub odwołać. Bez ponawiania.'
+    : 'Profil jest wyłączony. ' + (view.blocker || view.state);
   async function halt(event, permanent) {
-    if (!event.isTrusted || disabled || (!permanent && (!active || stopping))) return;
+    if (!event.isTrusted || stopping || (!cancelOnly && (disabled || (!permanent && !active)))) return;
     stopping = true;
+    cancelOnly = false;
     if (active) active.stopped = true;
     review.stop();
-    disabled = permanent;
-    stop.disabled = send.disabled = true;
-    if (permanent) revoke.disabled = true;
+    disabled = live || permanent;
+    stop.disabled = send.disabled = revoke.disabled = true;
     try {
       const result = await post(permanent ? 'read-approval' : 'stop', permanent ? {action: 'revoke', profile} : {});
       if (result.state !== (permanent ? 'REVOKED' : 'STOP_REQUESTED')) throw Error();
-      if (permanent || !disabled) {
-        status.textContent = permanent ? 'Profil odwołany w tej instancji.' : 'Core przyjął STOP. Wynik wstrzymany.';
-      }
+      status.textContent = permanent ? 'Profil odwołany w tej instancji.' : 'Core przyjął STOP. Wynik wstrzymany.';
     } catch {
       disabled = true;
+      cancelOnly = live;
       status.textContent = 'Brak potwierdzenia. Wstrzymano kolejne odczyty.';
     } finally {
       stopping = false;
-      if (live) disabled = revoke.disabled = true;
-      if (!active) send.disabled = prompt.readOnly = disabled;
+      if (!active || cancelOnly) idleControls();
     }
   }
   stop.addEventListener('click', event => halt(event, false));
@@ -3604,6 +3625,10 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
       const result = await post('chat', search ? {id, profile, prompt: url, limit: active.limit, model}
         : {id, profile, url, model});
       if (active.stopped) return;
+      if (active.decisionUnknown) {
+        cancelOnly = live;
+        return;
+      }
       if (search) return displaySearch(result, id);
       const r = result.receipt, doc = result.observation;
       if (result.profile !== profile || result.model_calls !== 0 || r?.profile !== profile
@@ -3626,14 +3651,16 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
       activity.hidden = false;
       prompt.value = '';
     } catch (error) {
-      if (!active.stopped) status.textContent = 'Odczyt wstrzymany · ' + error.message + ' · bez ponowienia.';
+      if (!active.stopped) {
+        cancelOnly = live;
+        status.textContent = 'Odczyt wstrzymany · ' + error.message + ' · bez ponowienia.';
+      }
     } finally {
       clearInterval(poll);
       review.stop();
       active = null;
-      stop.disabled = true;
-      if (live) disabled = revoke.disabled = true;
-      limit.disabled = send.disabled = prompt.readOnly = disabled || stopping;
+      if (live) disabled = true;
+      idleControls();
     }
   }, true);
   panel.append(heading, note, log, composer, status, review.panel, activity);

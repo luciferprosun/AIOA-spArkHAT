@@ -37,6 +37,12 @@ REVIEW = 'OWNER_SEARCH_LIVE_REVIEW_REQUIRED'
 DATA = 'OWNER_SEARCH_PUBLIC_DATA_DENIED'
 ROUTE = 'OWNER_SEARCH_ROUTE_DENIED'
 _HEX = re.compile('[0-9a-f]{64}')
+_FINALIZING = digest([PROFILE, 'finalizing'])[:32]
+
+
+def _require_finalized(profile):
+    check(not os.path.lexists(profile.chat.connect._claim_path(_FINALIZING)),
+          'OWNER_READ_RECONCILIATION_REQUIRED')
 
 
 def _identity(path, kind):
@@ -99,6 +105,8 @@ class LiveSearch:
     verified_pins: tuple[str, str, str]
     broker: PublicNavigationBroker = field(default_factory=PublicNavigationBroker, init=False)
     used: threading.Event = field(default_factory=threading.Event, init=False)
+    stopped: threading.Event = field(default_factory=threading.Event, init=False)
+    finished: threading.Event = field(default_factory=threading.Event, init=False)
 
     def __post_init__(self):
         try:
@@ -112,7 +120,8 @@ class LiveSearch:
 
     def validate(self):
         try:
-            check(type(self.broker) is PublicNavigationBroker and self.broker._wire is None
+            check(not self.stopped.is_set()
+                  and type(self.broker) is PublicNavigationBroker and self.broker._wire is None
                   and self.broker._offline_fixture is None and not self.broker.chromium_enabled
                   and self.broker._spark is None and self.broker._egress is None
                   and os.environ.get('AIOA_SEARCH_PROVIDER') == 'wiby'
@@ -147,6 +156,7 @@ class LiveSearch:
 
     def bind(self, profile):
         self.validate()
+        _require_finalized(profile)
         check(profile.model == MODEL and type(profile.chat.live) is ModularOpenRouter
               and profile.chat.manager is None and not profile.chat.allow_test and self.broker is profile.broker
               and profile.chat.state == self.root / 'modular-chat' and not self.used.is_set()
@@ -166,7 +176,16 @@ class LiveSearch:
             id=self.decision_id(), action='owner-search-consent', state=state,
             scope_sha256=scope, authorization_sha256=self.binding, automatic_retry=False))
 
+    def interrupt(self, profile):
+        # Signal before waiting for a send fence. A blocked sendall must not
+        # prevent cancellation of its own tracked socket.
+        self.stopped.set()
+        cancel = profile.chat.pending.get(profile.session)
+        if cancel is not None:
+            cancel.cancel()
+
     def stop(self, profile):
+        self.interrupt(profile)
         with profile.chat.lock:
             profile.revoked = True
             for cancel in profile.chat.pending.values():
@@ -177,7 +196,9 @@ class LiveSearch:
     def status(self, profile, session):
         status = dict(offline=False, max_sources=2, transport_scope='LIVE', max_https=9,
                       max_cost_usd=str(CAP), upstream='openai', authorization_sha256=self.binding,
-                      turn=self.turn, prompt=QUESTION, source=self.bound['release'], retry_allowed=False)
+                      turn=self.turn, prompt=QUESTION, source=self.bound['release'], retry_allowed=False,
+                      stop_available=bool(session and profile.session == session and not self.stopped.is_set()
+                                          and not self.finished.is_set()))
         try:
             self.validate()
             check(not self.used.is_set() and not os.path.lexists(profile.chat.connect._claim_path(self.turn)),
@@ -232,13 +253,45 @@ def public_candidate(row, protected):
     return dict(row, title=title[:180], snippet=snippet[:350])
 
 
-def distance_excerpt(text):
-    check(not _BAD.search(text), DATA)
-    for match in _DISTANCE.finditer(text):
-        context = text[max(0, match.start() - 230):match.end() + 120]
-        if re.search(r'\b(?:Andromeda|M31)\b', context, re.I | re.ASCII):
-            return match.group()
-    raise ExactCallError('OWNER_SEARCH_DISTANCE_REQUIRED')
+# Admit only a direct, unambiguous assertion about the requested object. A
+# nearby subject, a diameter, a second estimate or a whitespace-normalized
+# reconstruction cannot establish a quotation. Keep this line local to the UI.
+_SUBJECT = r'(?:the )?(?:Andromeda(?: Galaxy)?(?: \((?:M31|Messier 31)\))?|M31|Messier 31)'
+_STATEMENT = re.compile(
+    r'(?:^|(?<=[.!?\n]))[ \t]*(?P<context>'
+    r'(?:(?:(?:the )?distance to ' + _SUBJECT + r'|' + _SUBJECT + r"(?:'s)? distance)(?: is|:| =)"
+    r'|' + _SUBJECT + r' (?:is|lies|is located|is situated)(?: at a distance of)?)'
+    r' (?:(?:approximately|about|roughly|around|nearly|some) )?(?P<value>' + _DISTANCE.pattern + r')'
+    r'(?P<relation> (?:away(?: from (?:Earth|us|the Sun))?|from (?:Earth|us|the Sun)|distant))?)'
+    r'(?=[.!](?:\s|$)|\n|$)', re.I | re.ASCII)
+
+
+def distance_passage(selected, full, lengths):
+    """Require the very same literal span in the semantic and whole-body DOM."""
+    if _BAD.search(selected) or _BAD.search(full):
+        return '', ''
+    # A worker cap is not a sentence boundary. Also reject a terminal
+    # period that could still belong to an abbreviation in the hidden tail.
+    def complete(text, field):
+        for match in _STATEMENT.finditer(text):
+            if lengths[field] == len(text) or match.end() + 1 < len(text):
+                yield match
+
+    spans = {}
+    for match in complete(full, 'full_text'):
+        context = match['context']
+        if 'distance' in context.lower() or match['relation']:
+            spans.setdefault(match['value'], context)
+    if len(spans) == 1:
+        value, context = next(iter(spans.items()))
+        if any(m['context'] == context for m in complete(selected, 'text')):
+            return value, context
+    return '', ''
+
+
+def common_unit_words(pages):
+    words = [set(re.findall('[a-z]{3,}', page['excerpt'].lower())) - {'million'} for page in pages]
+    return set.intersection(*words)
 
 
 def check_rows(m, stage, rows):
@@ -267,6 +320,7 @@ def ensure_budget(m):
 
 
 def preflight(m, state):
+    _require_finalized(m.profile)
     exp = state['exposure']
     risk = state.get('execution_capacity', {}).get('capacity', {}).get('risk_limits', {})
     policy = m.profile.host.journal.governor.policy
@@ -284,7 +338,10 @@ def preflight(m, state):
         check(not path.is_symlink() and path.is_file() and path.stat().st_size <= 512 * 1024, DENY)
         record = strict_json(path.read_text())
         if record.get('profile') == PROFILE and record.get('offline') is not True:
-            check(record.get('state') in ('OBSERVED', 'DENIED', 'STOPPED', 'HELD')
+            metadata = record.get('metadata', [])
+            check(type(metadata) is list and record.get('https', [])[:3] == [r['name'] for r in metadata]
+                  and all(r['state'] == 'OBSERVED' for r in metadata)
+                  and record.get('state') in ('OBSERVED', 'DENIED', 'STOPPED', 'HELD')
                   and all(r['state'] == 'OBSERVED' for r in record['agent_usage']['model'])
                   and all(a['state'] == 'OBSERVED' for a in record['attempts']),
                   'OWNER_READ_RECONCILIATION_REQUIRED')
@@ -297,14 +354,27 @@ class LiveTurn:
         profile = mission.profile
         self.ports, self.provider = profile.ports, profile.chat.live
         self.route = None
-        self.events = []
+        self.events, self.metadata = [], []
         self.key_hash = None
+        self._passage = None
         self.origin_ips, self.origin_peer = set(), None
         self.binding = self.ports.binding
         self.thread = threading.get_ident()
         self.durable = digest(mission.claim)
-        mission.claim.update(authorization_sha256=self.binding, https=self.events,
+        mission.claim.update(authorization_sha256=self.binding, https=self.events, metadata=self.metadata,
                              scope_digest=self.ports.ticket(profile, mission.turn.session))
+
+    def capture_dom(self, receipt, selected, full):
+        check(self._passage is None and self.thread == threading.get_ident(), DENY)
+        self._passage = (digest(receipt), *distance_passage(selected, full, receipt['dom_codepoints']))
+
+    def passage(self, receipt, text):
+        check(self._passage and self._passage[0] == digest(receipt), 'OWNER_SEARCH_EVIDENCE_MISMATCH')
+        _, value, context = self._passage
+        self._passage = None
+        if not context or context not in text or self.m.protected(context):
+            return '', ''
+        return value, context
 
     def readback(self, *, match=False):
         """Refuse a lost or altered intent before another dispatch or overwrite."""
@@ -319,6 +389,7 @@ class LiveTurn:
             check(digest(record) == self.durable, code)
             if match:
                 check(record.get('attempts', []) == m.attempts and record.get('https', []) == self.events
+                      and record.get('metadata', []) == self.metadata
                       and record['agent_usage'] == m.budget.snapshot()
                       and record['authorization_sha256'] == self.binding, code)
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
@@ -366,7 +437,18 @@ class LiveTurn:
         n = len(self.events)
         check(n < len(order) and order[n] == name, 'CONNECT_NO_REPLAY')
         self.guard()
+        check(all(r['state'] == 'OBSERVED' for r in self.metadata), 'OWNER_SEARCH_METADATA_UNKNOWN')
         self.events.append(name)
+        if n < 3:
+            self.metadata.append(dict(name=name, state='DNS_INTENT'))
+        self.m.persist()
+
+    def metadata_step(self, name, prior, state):
+        self.guard()
+        check(self.events[-1] == name and self.metadata[-1] == dict(name=name, state=prior)
+              and (prior, state) in (('DNS_INTENT', 'SEND_INTENT'), ('SEND_INTENT', 'OBSERVED')),
+              'OWNER_SEARCH_METADATA_UNKNOWN')
+        self.metadata[-1]['state'] = state
         self.m.persist()
 
     def model_fence(self):
@@ -415,10 +497,34 @@ class LiveTurn:
         check_rows(m, stage, rows)
         return self.provider.generate_search(request, self, stage, rows)
 
+    def finalize(self):
+        # A failed directory fsync can leave an apparently OBSERVED replacement
+        # visible. Fence future admissions until the final write and readback
+        # both return. A surviving intent requires reconciliation, never retry.
+        try:
+            pending = self.m.profile.chat.connect._claim(_FINALIZING, dict(
+                id=_FINALIZING, action='owner-search-finalizing', turn=self.ports.turn,
+                authorization_sha256=self.binding, state='FINAL_WRITE_INTENT',
+                on_loss='UNKNOWN_HELD', automatic_retry=False))
+            self.m.persist()
+            self.guard()
+            pending.unlink()
+        except OSError:
+            raise ExactCallError('BROWSER_RECEIPT_WRITE_UNKNOWN') from None
+        try:
+            fd = os.open(pending.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            raise ExactCallError('OWNER_SEARCH_FINALIZATION_UNKNOWN') from None
+
     def result(self, result):
         m = self.m
         self.model_fence()
-        check(len(self.events) == 9 and len(m.attempts) == 3 and len(m.pages) == 2
+        check(len(self.metadata) == 3 and all(r['state'] == 'OBSERVED' for r in self.metadata)
+              and len(self.events) == 9 and len(m.attempts) == 3 and len(m.pages) == 2
               and len(m.budget.model) == len(m.agent.generations) == 3
               and all(r['state'] == 'OBSERVED' for r in m.budget.model)
               and result['state'] == 'OBSERVED' and len(result['matching_ids']) == 2

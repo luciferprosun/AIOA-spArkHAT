@@ -191,16 +191,22 @@ class ModularChat:
             os.close(fd)
             raise ExactCallError('MOD_STATE_ALREADY_IN_USE') from None
         self.writer = fd
-        self.broker_recovery = None
-        if self.web_agent:
-            from runtime.mission.modular_documents import recover_abandoned_brokers
+        try:
+            self.broker_recovery = None
+            if self.web_agent:
+                from runtime.mission.modular_documents import recover_abandoned_brokers
 
-            self.broker_recovery = recover_abandoned_brokers(state)
-        self.swarm = ModularSwarm(self, write_atomic) if self.web_agent and not read_only else None
-        self.connect = ConnectRegistry(self, write_atomic, github_app if self.web_agent else None,
-                                       browser_broker=browser_broker)
-        self.spark_p1 = (SparkP1Qualification(self, spark_p1_site_sha256)
-                         if spark_p1_site_sha256 is not None else None)
+                self.broker_recovery = recover_abandoned_brokers(state)
+            self.swarm = ModularSwarm(self, write_atomic) if self.web_agent and not read_only else None
+            self.connect = ConnectRegistry(self, write_atomic, github_app if self.web_agent else None,
+                                           browser_broker=browser_broker)
+            self.spark_p1 = (SparkP1Qualification(self, spark_p1_site_sha256)
+                             if spark_p1_site_sha256 is not None else None)
+        except BaseException:
+            # Construction did not return an object the caller could close.
+            os.close(fd)
+            self.writer = None
+            raise
 
     def prune(self, sessions):
         with self.lock:

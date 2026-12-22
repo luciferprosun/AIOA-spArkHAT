@@ -1094,6 +1094,22 @@ class QuestionMission:
     def request(self, token, method, path, payload=None):
         if self.modular is None:
             return self._request(token,method,path,payload)
+        # An authorized revocation must be able to interrupt sendall before
+        # traffic() takes chat.lock. The normal admission and revoke path
+        # below still runs in full. No other request can use this signal.
+        profile = self.owner_public_read
+        if (method == 'POST' and path == '/api/mod/read-approval'
+                and getattr(profile, 'live_search', False) and type(payload) is dict
+                and payload == {'action': 'revoke', 'profile': 'OWNER_PUBLIC_SEARCH_V1'}):
+            with self._lock:
+                session = self._sessions.get(token)
+                if self._closed or session is None or session.expires <= time.monotonic():
+                    raise ExactCallError('QUESTION_SESSION_REQUIRED')
+                principal = self.core.local_operator(Capability.OWNER_APPROVAL)
+                self.core.require(principal, Capability.OWNER_APPROVAL, scope=self.scope)
+                self.modular.connect.interlock.guard()
+                if session.identity_sha256 == profile.session:
+                    profile.ports.interrupt(profile)
         with self.modular.connect.interlock.traffic(method,path):
             return self._request(token,method,path,payload)
 

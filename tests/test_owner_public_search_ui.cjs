@@ -58,7 +58,7 @@ function answer(count, limit = 5) {
 
 function ui(updates = {}, mode = '') {
   const controls = {}, calls = [], messages = [];
-  let tick, response, finish, acknowledge;
+  let tick, response, finish, acknowledge, lose;
   const panel = element('section'), composer = element('form'), prompt = element('textarea');
   const status = element('p'), receipt = element('pre'), stop = element('button'), send = element('button');
   const context = {document:{body:element('body')}, crypto:{randomUUID:()=>id},
@@ -68,7 +68,8 @@ function ui(updates = {}, mode = '') {
   vm.runInNewContext(read + owner, context);
   const post = async (action, data) => {
     calls.push([action, JSON.parse(JSON.stringify(data))]);
-    if (action === 'chat') return new Promise(resolve=>{finish=resolve;});
+    if (action === 'chat') return new Promise((resolve,reject)=>{finish=resolve; lose=reject;});
+    if (data.action === 'approve' && mode === 'read-lost') throw Error('READ_UNKNOWN');
     if (data.action === 'authorize-search') {
       const result = {state:'APPROVED', scope_digest:mode==='wrong' ? digest(0) : data.scope_digest};
       if (mode === 'pause') return new Promise(resolve=>{acknowledge=()=>resolve(result);});
@@ -86,7 +87,7 @@ function ui(updates = {}, mode = '') {
   const select = composer.querySelector('.composer-actions').children[0];
   const reviewPanel = panel.children.at(-2);
   return {calls, controls, composer, messages, stop, send, reviewPanel, status, receipt, select,
-    finish:result=>finish(result), acknowledge:()=>acknowledge(),
+    finish:result=>finish(result), acknowledge:()=>acknowledge(), lose:()=>lose(Error('CHAT_UNKNOWN')),
     async poll(i, changes={}) { response={...decision(i,Number(select.value)), ...changes}; await tick(); },
     async approve(i) {
       await this.poll(i);
@@ -201,6 +202,7 @@ function liveAnswer() {
   res.sources.forEach((s,i)=>{
     const text = (i ? '2.54' : '2.5') + ' million light-years';
     res.lines[i]='“' + text + '”\n' + target(i+1);
+    s.context = 'Andromeda Galaxy distance is ' + text;
     res.values.push({value:text, ids:[s.id]});
     Object.assign(s.receipt,{transport_mode:'PUBLIC_GET',render_mode:'NETWORKLESS_CHROMIUM',
       source_sha:view.source.head,capsule_digest:view.source.seal,guard_truncated:false});
@@ -258,6 +260,7 @@ test('LIVE reject inconsistent transport, debit, route, release or cleanup',asyn
   for (const mutate of [r=>r.sources[0].receipt.transport_mode='OFFLINE_FIXTURE',
     r=>r.sources[0].receipt.render_mode='OFFLINE_NETWORKLESS_CHROMIUM',
     r=>r.sources[1].receipt.profile_cleanup='SIMULATED', r=>r.sources[1].receipt.source_sha='b',
+    r=>r.sources[0].context='M33 at a different distance',r=>r.common_term='',
     r=>r.common_term='other',r=>r.lines[0]='“new ' + r.lines[0].slice(1),
     r=>r.qualification='PASS', r=>r.cost_usd='0.0336897',r=>r.route_sha256=digest(876),
     r=>r.cost_usd='0.03368960000000000001',r=>r.https_requests=10,r=>r.offline=true,r=>r.values.pop()]) {
@@ -271,6 +274,64 @@ test('LIVE reject inconsistent transport, debit, route, release or cleanup',asyn
     assert.equal(c.send.disabled,true);
     assert.match(c.status.textContent,/wstrzymany/);
   }
+});
+
+test('LIVE held reload and lost result allow cancellation alone', async()=>{
+  for (const action of ['stop', 'revoke']) {
+    const c=ui({...subject(), scope_digest:undefined, state:'HELD', busy:true, stop_available:true});
+    const control=action==='stop' ? c.stop : c.controls['Odwołaj profil'];
+    assert.equal(control.disabled,false);
+    assert.equal(c.send.disabled,true);
+    await c.composer.fire('submit');
+    await control.fire('click',false);
+    assert.equal(c.calls.length,0);
+    await control.fire('click');
+    await c.composer.fire('submit');
+    assert.deepEqual(c.calls,action==='stop' ? [['stop',{}]] : [['read-approval',{action,profile}]]);
+  }
+  const c=ui(subject()), {done}=await startLive(c);
+  c.finish(null);
+  await done;
+  assert.equal(c.stop.disabled,false);
+  await c.stop.fire('click');
+  await c.composer.fire('submit');
+  assert.deepEqual(c.calls.map(([op])=>op),['read-approval','chat','stop']);
+  const other=ui({...subject(),state:'HELD',busy:true,stop_available:false});
+  assert.equal(other.stop.disabled,true);
+  await other.stop.fire('click');
+  assert.equal(other.calls.length,0);
+});
+
+test('Missing READ and CHAT replies never remove the last cancellation control',async()=>{
+  for (const lost of [false,true]) {
+    const c=ui(subject(),'read-lost'), {done}=await startLive(c);
+    await c.poll(0,liveDecision(0));
+    await c.controls['Zatwierdź jeden odczyt'].fire('click');
+    if (lost) c.lose();
+    else c.finish(liveAnswer());
+    await done;
+    assert.equal(c.messages.length,0);
+    assert.equal(c.send.disabled,true);
+    assert.equal(c.stop.disabled,false);
+    await c.stop.fire('click');
+    await c.composer.fire('submit');
+    assert.deepEqual(c.calls.map(([op])=>op),['read-approval','chat','read-approval','stop']);
+  }
+});
+
+test('Two literal measurements with different units keep both local contexts', async()=>{
+  const c=ui(subject()), {done}=await startLive(c);
+  await reviewLive(c);
+  const res=liveAnswer();
+  res.common_term='';
+  res.values[0].value='780 kpc';
+  res.sources[0].context='The distance to M31 is 780 kpc';
+  res.lines[0]='“780 kpc”\n' + target(1);
+  c.finish(res);
+  await done;
+  assert.match(c.messages[1][1],/The distance to M31 is 780 kpc/);
+  assert.match(c.messages[1][1],/2.54 million light-years/);
+  assert.doesNotMatch(c.messages[1][1],/Wspólny termin/);
 });
 
 test('LIVE approval loss or STOP before acknowledgment never submits chat', async()=>{

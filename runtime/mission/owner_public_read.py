@@ -64,6 +64,9 @@ class OwnerGrant:
 
     def check_resources(self):
         _checked_swap(self.initial_swap)
+        if self.turn.owner_search is not None and self.turn.owner_search.live is not None:
+            # The collection loop also runs between browser launch and readback.
+            self.cancel.check(self.deadline)
 
     def check(self):
         self.cancel.check(self.deadline)

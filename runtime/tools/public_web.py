@@ -90,9 +90,13 @@ def owner_page_url(url):
     return parsed._replace(scheme=url.split(':', 1)[0])
 
 
-def _resolve(host, check, *, pinned=None, lookup_host=None, port=443):
-    # getaddrinfo has no portable cancellation interface. Keep stragglers bounded
-    # and discard their answers when the calling turn stops or times out.
+def _resolve(host, check, *, pinned=None, lookup_host=None, port=443, in_turn=False):
+    # A live search cannot leave even a resolver behind. Run its one blocking
+    # system lookup on the issuing thread, with fresh checks on both sides.
+    # No chat lock is held. STOP can invalidate the result but cannot interrupt
+    # libc, so the turn keeps its slot until that lookup has drained.
+    if in_turn and (lookup_host is not None or port != 443 or pinned is None):
+        raise ExactCallError('WEB_DNS_DENIED')
     check()
     if not _RESOLVERS.acquire(blocking=False):
         raise ExactCallError('WEB_DNS_BUSY')
@@ -107,12 +111,20 @@ def _resolve(host, check, *, pinned=None, lookup_host=None, port=443):
         finally:
             _RESOLVERS.release()
 
-    worker = threading.Thread(target=lookup, daemon=True)
-    try:
-        worker.start()
-    except RuntimeError:
-        _RESOLVERS.release()
-        raise ExactCallError('WEB_DNS_UNAVAILABLE') from None
+    if in_turn:
+        try:
+            check()
+        except BaseException:
+            _RESOLVERS.release()
+            raise
+        lookup()
+    else:
+        worker = threading.Thread(target=lookup, daemon=True)
+        try:
+            worker.start()
+        except RuntimeError:
+            _RESOLVERS.release()
+            raise ExactCallError('WEB_DNS_UNAVAILABLE') from None
     while True:
         check()
         try:
@@ -256,6 +268,8 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
         plaintext = owner_grant is not None and parsed.scheme == 'http'
         if plaintext:
             lookup['port'] = 80
+        if live_search:
+            lookup['in_turn'] = True
         endpoint = (_resolve(parsed.hostname, check, pinned=dns_pins, **lookup) if dns_pins is not None
                     else _resolve(parsed.hostname, check, **lookup))
         family, kind, protocol, address = endpoint

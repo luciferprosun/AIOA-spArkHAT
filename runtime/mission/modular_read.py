@@ -130,8 +130,10 @@ class ReadHost:
                     def approve(tx):
                         self._verify(tx, review)
                         self.ledger.approve_in_transaction(tx, review.warrant)
+                    # Include journal and lock latency in the LIVE read window.
+                    approved_at = time.monotonic()
                     self.journal._run(principal, Capability.OWNER_APPROVAL, approve)
-                    decision.append(True)
+                    decision.append(approved_at)
             except Exception:
                 raise ExactCallError('READ_APPROVAL_HELD') from None
             finally:
@@ -152,6 +154,7 @@ class ReadHost:
             while not event.wait(.025):
                 cancel.check(deadline)
             check(decision, 'READ_OWNER_DENIED')
+            return decision[0]
         finally:
             with self.lock:
                 del self.pending[session]
@@ -394,8 +397,16 @@ class ReadTurn:
                 check(type(journey) is Journey and journey.turn is self, 'SPARK_PRIVATE_LINK_REQUIRED')
                 preview = journey.preview(frame, tool, args, outcome, cancel, deadline)
             review = self._prepare(frame, tool, args, outcome, backend, deadline, budget, pair_preview=preview)
-            host.wait(self.session, review, cancel, deadline)
+            approved_at = host.wait(self.session, review, cancel, deadline)
             view = json.loads(review.view)
+            if self.owner_search is not None and self.owner_search.live is not None:
+                from runtime.mission.owner_public_read import READ_SECONDS
+                check(view['route'] == 'owner-public-search-live' and type(approved_at) is float
+                      and 0 < approved_at <= time.monotonic(), 'READ_REVIEW_EXPIRED')
+                remaining = (review.warrant.expires_at - host.ledger.clock()).total_seconds()
+                deadline = min(deadline, approved_at + READ_SECONDS, time.monotonic() + remaining)
+                self.owner_search.deadline = deadline
+                cancel.check(deadline)
             check(self.spark_path is journey and view.get('spark_pair') == preview, 'SPARK_PREVIEW_LOST')
             question = nullcontext()
             if journey is not None:
@@ -417,6 +428,7 @@ class ReadTurn:
                     if brave:
                         budget.check_brave()
                         check(budget.brave_cap == view['brave_limit'])
+                    cancel.check(deadline)
                     started = True
                     host.start(review)
                     if brave:

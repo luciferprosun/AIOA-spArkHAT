@@ -438,6 +438,9 @@ class PublicNavigationBroker:
         doc = DocumentObservation(url, title, text, ack['truncated'], digest)
         receipt = self._owner_receipt(grant, doc, kind, ack['lengths'])
         grant.check()
+        search = grant.turn.owner_search
+        if search is not None and search.live is not None:
+            search.live.capture_dom(receipt, ack['text'], ack['full_text'])
         return ChromiumReadback(doc, kind, receipt)
 
     def verify_owner(self, grant, result, *, protected):

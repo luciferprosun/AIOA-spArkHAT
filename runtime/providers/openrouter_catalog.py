@@ -131,8 +131,8 @@ def _read_json(path, key, deadline, guard, *, search=None):
             token.check(deadline)
             if (length is not None and len(body) != length) or (length is None and not response.trailers_complete):
                 raise ExactCallError('CATALOG_RESPONSE_FRAMING_INVALID')
-        return json.loads(body.decode('utf-8'), object_pairs_hook=_unique_object,
-                          parse_float=Decimal, parse_constant=_invalid_constant)
+        decoded = json.loads(body.decode('utf-8'), object_pairs_hook=_unique_object,
+                             parse_float=Decimal, parse_constant=_invalid_constant)
     except PermissionError:
         raise ExactCallError('CATALOG_NETWORK_DENIED') from None
     except TimeoutError:
@@ -147,6 +147,10 @@ def _read_json(path, key, deadline, guard, *, search=None):
             watchdog.join()
         token.detach()
         connection.close()
+    if search is not None:
+        token.check(deadline)
+        search.metadata_step(connection.name, 'SEND_INTENT', 'OBSERVED')
+    return decoded
 
 
 def _validate_key_response(payload):
@@ -375,6 +379,8 @@ def discover(resolve, *, guard=None, review_paid_question=False, scoped=False, r
             )
         return view
     except ExactCallError as error:
+        if search is not None and error.code == 'BROWSER_RECEIPT_WRITE_UNKNOWN':
+            raise  # Never rewrite an uncertain durable metadata intent as a route rejection.
         return catalog_view(source_path=path, reason=error.code, credential=credential, authentication=authentication)
 
 
