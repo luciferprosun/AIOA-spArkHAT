@@ -1,6 +1,7 @@
 """Reserve native AUTO usage in the existing durable turn claim."""
 from datetime import datetime, timezone
 from decimal import Decimal
+from itertools import chain
 import json
 import os
 import re
@@ -56,7 +57,10 @@ class AgentUsage:
         self.prior_brave = 0
         start = datetime.fromisoformat(self.month + '-01').replace(tzinfo=timezone.utc).timestamp()
         try:
-            for path in self.state.glob('turn-*.json'):
+            # Owner searches keep their usage in the exclusive connect claim.
+            # Do not treat other connection profiles as an extra charge.
+            searches = self.state.glob('connect-' + '[0-9a-f]' * 32 + '.json')
+            for path in chain(self.state.glob('turn-*.json'), searches):
                 if path == self.claim:
                     continue
                 info = path.lstat()
@@ -65,7 +69,23 @@ class AgentUsage:
                 if not stat.S_ISREG(info.st_mode) or info.st_size > 512 * 1024:
                     raise ValueError
                 with path.open() as handle:
-                    prior = json.load(handle).get('agent_usage')
+                    record = json.load(handle)
+                prior = record.get('agent_usage')
+                if path.name.startswith('connect-'):
+                    if record.get('profile') != 'OWNER_PUBLIC_SEARCH_V1':
+                        continue
+                    if record.get('id') != path.stem[len('connect-'):]:
+                        raise ValueError
+                    if prior is None and record.get('state') == 'CLAIMED':
+                        continue  # The initial claim precedes the first POST reservation.
+                    if prior['brave'] != 0 or type(prior['model']) is not list:
+                        raise ValueError
+                    for row in prior['model']:
+                        amount = Decimal(row['charged_usd'])
+                        if not amount.is_finite() or amount < 0:
+                            raise ValueError
+                        if row['state'] in ('POST_INTENT', 'UNKNOWN') and amount < Decimal(row['reserved_usd']):
+                            raise ValueError
                 if prior is not None and prior['month'] == self.month:
                     self.prior_cost += self._charged(prior['model'])
                     self.prior_brave += prior['brave']

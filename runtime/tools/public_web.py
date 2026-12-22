@@ -225,10 +225,15 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
     def check():
         cancel.check(deadline)
 
-    fixture_index = search and offline_wire is not None
+    # A reviewed index must keep the same checks with or without a test wire.
+    strict_index = search and (offline_wire is not None or request_admission is not None or send_fence is not None)
+    if strict_index and (not callable(request_admission) or send_fence is None):
+        raise ExactCallError('OWNER_READ_SCOPE_DENIED')
     pinned = origin_pins
     if origin is not None and pinned is None:
         pinned = set()
+    strict_response = pinned is not None or strict_index
+    dns_pins = set() if strict_index and pinned is None else pinned
     query_url = url if exact_query and pinned is not None else None
     for _ in range(3):
         check()
@@ -241,13 +246,15 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
         else:
             parsed = (origin_page_url(url, origin, exact_query=url == query_url)
                       if pinned is not None else page_url(url, search=search))
+        if strict_index and parsed.hostname != _WIBY_HOST:
+            raise ExactCallError('OWNER_READ_SCOPE_DENIED')
         if protected(unquote(url)):
             raise ExactCallError('WEB_PROTECTED_VALUE')
         lookup = {} if offline_wire is None else {'lookup_host': offline_wire.resolve}
         plaintext = owner_grant is not None and parsed.scheme == 'http'
         if plaintext:
             lookup['port'] = 80
-        endpoint = (_resolve(parsed.hostname, check, pinned=pinned, **lookup) if pinned is not None
+        endpoint = (_resolve(parsed.hostname, check, pinned=dns_pins, **lookup) if dns_pins is not None
                     else _resolve(parsed.hostname, check, **lookup))
         family, kind, protocol, address = endpoint
         open_socket = socket.socket if offline_wire is None else offline_wire.socket
@@ -255,7 +262,7 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
             connection = http.client.HTTPConnection(parsed.hostname)
         else:
             if offline_wire is None:
-                if owner_grant is None:
+                if owner_grant is None and not strict_index:
                     context = ssl.create_default_context()
                 else:
                     # No proxy, client certificate or SSLKEYLOGFILE from the owner's environment.
@@ -279,7 +286,7 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
                 check()
                 raw_socket.settimeout(max(.001, deadline - time.monotonic()))
                 raw_socket.connect(address)
-                if (pinned is not None or fixture_index) and raw_socket.getpeername() != address:
+                if strict_response and raw_socket.getpeername() != address:
                     raise ExactCallError('WEB_PEER_DENIED')
                 transport = raw_socket
                 if not plaintext:
@@ -301,6 +308,8 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
                     'Accept': ('*/*' if file_response is not None else
                                'application/json' if search else 'text/html, text/plain'),
                 }
+                if strict_index or owner_grant is not None:
+                    headers['User-Agent'] = 'AIOA-spArkHAT/0.2'
                 # The subscription token belongs only to the fixed, non-redirecting index.
                 if search and parsed.hostname == _SEARCH_HOST:
                     if parsed.path != _SEARCH_ENDPOINTS[_SEARCH_HOST] or offline_wire is not None:
@@ -329,7 +338,10 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
                             or response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
                             not in ('text/html', 'text/plain')):
                         raise ExactCallError('WEB_CONTENT_UNSUPPORTED')
-                    if pinned is not None or fixture_index:
+                    if strict_index and (response.headers.get_all('Content-Disposition')
+                                         or response.headers.get_all('Content-Range')):
+                        raise ExactCallError('WEB_CONTENT_UNSUPPORTED')
+                    if strict_response:
                         if (len(response.headers.get_all('Content-Type', [])) != 1
                                 or any(len(response.headers.get_all(header, [])) > 1 for header in
                                        ('Content-Encoding', 'Content-Disposition'))):
@@ -358,7 +370,7 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
                         body.extend(chunk)
                     check()
                     truncated = len(body) > _MAX_BYTES
-                    if pinned is not None and truncated:
+                    if strict_response and truncated:
                         raise ExactCallError('WEB_DOCUMENT_TOO_LARGE')
                     return url, content_type, bytes(body[:_MAX_BYTES]), truncated
         except DownloadRejected as error:
@@ -368,7 +380,7 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
             raise ExactCallError('WEB_TRANSPORT_UNAVAILABLE') from None
         finally:
             watchdog.cancel()
-            if (pinned is not None or fixture_index) and watchdog_started:
+            if strict_response and watchdog_started:
                 watchdog.join()
             cancel.detach()
             connection.close()
