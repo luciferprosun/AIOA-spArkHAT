@@ -13,6 +13,25 @@ from runtime.providers.config import ProviderManager
 
 
 class AdapterProjectionTests(unittest.TestCase):
+    def test_release_checks_all_source_bindings_without_granting_execution(self):
+        self.assertEqual(len(catalog._ADAPTER_MANIFESTS), 21)
+        for key in catalog._ADAPTER_MANIFESTS:
+            with self.subTest(adapter=key):
+                row = catalog._declared(key)
+                self.assertEqual(row["authority"], "NONE")
+                catalog._check_manifest(row)
+                if row["scope"] == "DESCRIPTIVE":
+                    with self.assertRaisesRegex(ValueError, "GITHUB_ADAPTER_DISABLED"):
+                        catalog.checked_adapter_binding(key, scope="TEST")
+        chromium = "mission.local-chromium-read"
+        binding = catalog.checked_adapter_binding(chromium, scope="TEST")
+        self.assertEqual(binding["adapter_id"], chromium)
+        with self.assertRaisesRegex(ValueError, "GITHUB_ADAPTER_DISABLED"):
+            catalog.checked_adapter_binding(chromium, scope="LIVE")
+        with patch.object(catalog, "_implementation_sha256", return_value="0" * 64):
+            with self.assertRaisesRegex(ValueError, "GITHUB_ADAPTER_IMPLEMENTATION_MISMATCH"):
+                catalog.checked_adapter_binding(chromium, scope="TEST")
+
     def test_one_catalog_projects_legacy_subset_and_scoped_advisory_status(self):
         with patch.object(ProviderManager, "strict_status", side_effect=AssertionError("credential path")):
             result = catalog.project(None)

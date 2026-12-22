@@ -28,7 +28,8 @@ test('owner chooses an offered transport, follows one link and disconnects', asy
   const requests = [], messages = [];
   const ctx = {node, button: label => node('button', label), labeled: (_label, input) => input,
     Option: class { constructor(label, value) { this.value = value; } },
-    managedCodingModel: false, readOnly: false, connectBusy: false, sending: false, stopping: false, autonomous: null,
+    directHome: true, managedCodingModel: false, readOnly: false, connectBusy: false,
+    sending: false, stopping: false, autonomous: null,
     documentActions: null, activeDocumentRequest: null, proposal: null, connectionList: node('ul'),
     connectionStatus: node('p'), jsonFetch: async () => ({services: [service]}),
     controls() {}, showConnectEvidence() {}, explain: message => message,
@@ -43,6 +44,9 @@ test('owner chooses an offered transport, follows one link and disconnects', asy
     },
   };
   vm.runInNewContext(handlers, ctx);
+  await ctx.loadConnections();
+  assert.equal(ctx.connectionList.children.length, 0);
+  ctx.directHome = false;
   ctx.readOnly = true;
   await ctx.loadConnections();
   assert.equal(ctx.connectionList.children.length, 0);

@@ -4010,7 +4010,11 @@ async function mountModularChat() {
   const live = view.transport === 'LIVE';
   const managedCodingModel = view.managed_coding_model;
   const muse = live && !managedCodingModel && ['/', '/index.html'].includes(location.pathname);
-  const workspace = !readOnly && view.agent_workspace ? mountAgentWorkspace(post, explain, (action, operation) => {
+  // A normal owner landing page is a model conversation. The console keeps
+  // its existing AUTO contract. Dedicated READ profiles returned above.
+  const directHome = muse && !readOnly && !readReview && !view.spark_p1_qualification;
+  const directReady = view.modes.DIRECT_CHAT === 'READY' && view.profile == null;
+  const workspace = !directHome && !readOnly && view.agent_workspace ? mountAgentWorkspace(post, explain, (action, operation) => {
     const command = action + ' verified PDF ' + operation;
     if (prompt.value.trim() && prompt.value !== command) {
       status.textContent = 'Your draft is still in the composer. Finish it before selecting a PDF action.';
@@ -4020,10 +4024,10 @@ async function mountModularChat() {
     controls();
     prompt.focus();
   }) : null;
-  const coding = view.coding_workspace ? mountCodingWorkspace(post, explain) : null;
-  const commander = !readOnly && view.commander_workspace
+  const coding = !directHome && view.coding_workspace ? mountCodingWorkspace(post, explain) : null;
+  const commander = !directHome && !readOnly && view.commander_workspace
     ? mountCommanderWorkspace(view.commander_workspace, view.github_workspace, runDiagnostic) : null;
-  const autonomous = view.modes.SWARM === 'READY' ? mountAutonomousMission(
+  const autonomous = !directHome && view.modes.SWARM === 'READY' ? mountAutonomousMission(
     post, code => { status.textContent = explain(code); }, view.coding_workspace) : null;
   const search = node('input');
   search.type = 'search';
@@ -4031,11 +4035,11 @@ async function mountModularChat() {
   const models = node('select');
   models.className = 'select';
   models.id = 'modular-model';
-  const refresh = button('Refresh models');
+  const refresh = button(directHome ? 'Wczytaj modele' : 'Refresh models');
   const modelControls = node('div');
   modelControls.className = 'modular-model-controls';
   modelControls.append(labeled('Model', models));
-  if (view.search_backends) {
+  if (!directHome && view.search_backends) {
     const backends = Object.entries(view.search_backends).map(([name, state]) =>
       name + ' · ' + state);
     modelControls.append(node('span', backends.join(' | ')));
@@ -4078,8 +4082,14 @@ async function mountModularChat() {
     model.add(new Option('Formal binding required', ''));
     cpl.append(labeled(role, model));
   }
-  if (live) settings.append(labeled('Search catalog', search), refresh);
-  if (!managedCodingModel && !readOnly) settings.append(connections, hats);
+  if (directHome) {
+    search.placeholder = 'Filtruj modele';
+    settings.append(labeled('Filtr modeli', search));
+    modelControls.append(refresh);
+  } else if (live) {
+    settings.append(labeled('Search catalog', search), refresh);
+  }
+  if (!directHome && !managedCodingModel && !readOnly) settings.append(connections, hats);
   settings.append(cpl);
   if (autonomous) settings.append(autonomous.configuration);
   const skills = details('Skills');
@@ -4119,7 +4129,7 @@ async function mountModularChat() {
     }
   }
 
-  let catalog = Object.entries(view.models || {}).filter(([, scope]) => scope !== 'HELD')
+  let catalog = Object.entries(directHome ? {} : view.models || {}).filter(([, scope]) => scope !== 'HELD')
     .map(([id, scope]) => ({id, name: id, price_class: scope}));
   let selected = live ? modularSessionStorage?.getItem('aioa-modular-model') || '' : catalog[0]?.id || '';
   let catalogReason = view.provider_readiness?.reason;
@@ -4128,6 +4138,7 @@ async function mountModularChat() {
   let sending = false;
   let loading = false;
   let stopping = false;
+  let activeDirectTurn = null;
   let missionCheck = false;
   let missionMessage = null;
   let connectBusy = false;
@@ -4215,7 +4226,7 @@ async function mountModularChat() {
   }
 
   async function loadConnections() {
-    if (managedCodingModel || readOnly) return;
+    if (directHome || managedCodingModel || readOnly) return;
     try {
       const {services} = await jsonFetch('/api/mod/connections');
       connectionList.replaceChildren();
@@ -4382,13 +4393,16 @@ async function mountModularChat() {
       .test(prompt.value.normalize('NFKD').replace(/\p{M}/gu, ''));
     const localPrompt = view.modes.AGENT === 'READY' &&
       (capabilityPrompt || /\bzenodo\b|https:\/\/|\b(?:verified|zweryfikowany) PDF [a-f0-9]{32}/i.test(prompt.value));
-    send.disabled = sending || stopping || pairReview?.busy() || connectBusy || active || (!models.value && (readOnly || (!githubPrompt && !localPrompt)));
+    const blocked = directHome
+      ? !directReady || loading || !models.value || !catalog.some(row => row.id === models.value)
+      : !models.value && (readOnly || (!githubPrompt && !localPrompt));
+    send.disabled = sending || stopping || pairReview?.busy() || connectBusy || active || blocked;
     stop.disabled = stopping;
     approveRead.disabled = sending || connectBusy || active;
     models.disabled = search.disabled = sending || active;
     profile.disabled = sending || active || nosanaTurn;
     prompt.readOnly = sending;
-    refresh.disabled = loading || sending || active;
+    refresh.disabled = loading || sending || active || (directHome && !directReady);
     workspace?.setSending(sending || active || nosanaTurn);
     commander?.setSending(sending || active || nosanaTurn,
       catalog.some(model => model.id === models.value && model.agent_supported));
@@ -4422,13 +4436,14 @@ async function mountModularChat() {
     const term = search.value.toLowerCase().trim();
     const matches = catalog.filter(model => model.id === selected ||
       [model.name, model.id, model.price_class, ...(model.aliases || [])].join(' ').toLowerCase().includes(term));
-    const placeholder = new Option(matches.length ? 'Select a model' : 'No matching models', '');
+    const placeholder = new Option(directHome ? (matches.length ? 'Wybierz model' : 'Brak modeli')
+      : (matches.length ? 'Select a model' : 'No matching models'), '');
     placeholder.disabled = true;
     models.replaceChildren(placeholder);
     for (const model of matches) {
       let label = model.name === model.id ? model.id : model.name + ' (' + model.id + ')';
       label += ' · ' + model.price_class;
-      if (model.agent_supported) label += ' · Tools';
+      if (!directHome && model.agent_supported) label += ' · Tools';
       if (model.provider === 'openai-compat') label += ' · Direct Chat';
       if (live) {
         const {prompt: input, completion: output} = model.pricing_usd;
@@ -4440,9 +4455,10 @@ async function mountModularChat() {
     models.value = matches.some(model => model.id === selected) ? selected : '';
     controls();
   }
-  async function loadModels() {
+  async function loadModels(event) {
+    if (directHome && (!event?.isTrusted || !directReady || refresh.disabled)) return;
     loading = true;
-    readiness.textContent = 'Loading model catalog…';
+    readiness.textContent = directHome ? 'Wczytuję katalog modeli…' : 'Loading model catalog…';
     controls();
     try {
       const result = await jsonFetch('/api/mod/models');
@@ -4469,6 +4485,7 @@ async function mountModularChat() {
     const openrouter = catalog.filter(model => !model.provider || model.provider === 'openrouter');
     const toolCount = openrouter.filter(model => model.agent_supported).length;
     const openrouterStatus = catalogReason ? 'OpenRouter · ' + explain(catalogReason)
+      : directHome ? 'Modele OpenRouter · ' + openrouter.length
       : openrouter.length + ' OpenRouter models · ' + toolCount + ' support tools';
     const nosanaSelected = isNosanaModel(selected);
     const nosanaStatus = nosanaReadiness?.state === 'HELD' ? 'Nosana qualification held'
@@ -4662,10 +4679,10 @@ async function mountModularChat() {
     return guidance[code] || code;
   }
 
-  send.textContent = 'Send';
-  prompt.placeholder = muse ? 'Ask AIOA' : 'Write a message';
+  send.textContent = directHome ? 'Wyślij' : 'Send';
+  prompt.placeholder = directHome ? 'Napisz wiadomość do AIOA' : muse ? 'Ask AIOA' : 'Write a message';
   prompt.maxLength = 4096;
-  composer.querySelector('label[for="prompt-input"]').textContent = 'Message';
+  composer.querySelector('label[for="prompt-input"]').textContent = directHome ? 'Wiadomość' : 'Message';
   composer.querySelector('.hint').hidden = true;
   composer.querySelector('.composer-actions').append(stop);
   for (const child of document.body.children) child.hidden = true;
@@ -4682,7 +4699,7 @@ async function mountModularChat() {
     brand.src = '/white-hole.svg';
     brand.alt = '';
     brand.width = brand.height = 30;
-    const consoleLink = node('a', 'Full console');
+    const consoleLink = node('a', directHome ? 'Pełna konsola' : 'Full console');
     consoleLink.className = 'muse-console-link';
     consoleLink.href = '/console';
     const site = node('a', 'sparkhat.eu');
@@ -4709,9 +4726,25 @@ async function mountModularChat() {
 
     const hero = node('header');
     hero.className = 'muse-hero';
-    heading.textContent = 'AIOA Chat';
-    hero.append(heading, modelControls, readiness);
-    panel.append(hero, log, consent, composer, status, activity, settings, skills);
+    heading.textContent = directHome ? 'Direct Chat' : 'AIOA Chat';
+    hero.append(heading);
+    if (directHome) {
+      panel.classList.add('direct-home');
+      const scope = node('div');
+      scope.className = 'direct-scope';
+      scope.append(node('strong', directReady ? 'Czat gotowy' : 'Czat wstrzymany'),
+        node('span', 'Wyszukiwanie i odczyt stron · HELD'));
+      const note = node('p', 'W tym czacie model odpowiada bez przeglądania internetu. '
+        + 'Wczytanie katalogu łączy się z dostawcą. Wysłanie wiadomości może wiązać się z opłatą.');
+      note.id = 'direct-scope-note';
+      prompt.setAttribute('aria-describedby', note.id);
+      hero.append(scope, note);
+      readiness.textContent = directReady ? 'Wczytaj modele i wybierz jeden do rozmowy.'
+        : 'Core nie potwierdził dostępności Direct Chat.';
+    }
+    hero.append(modelControls, readiness);
+    panel.append(hero, log, consent, composer, status, activity, settings);
+    if (!directHome) panel.append(skills);
     if (workspace) {
       const files = details('Files & memory');
       files.append(workspace.panel);
@@ -4732,13 +4765,22 @@ async function mountModularChat() {
   if (pairReview) consent.before(pairReview.panel);
   document.body.append(panel);
   showModels();
-  if (live) void loadModels();
-  else void loadConnections();
+  if (!directHome) {
+    if (live) void loadModels();
+    else void loadConnections();
+  }
   if (autonomous) {
     void checkMission(true);
     setInterval(() => { if (autonomous.isActive()) void checkMission(); }, 750);
   }
   stop.addEventListener('click', async () => {
+    if (stopping) return;
+    const turn = activeDirectTurn;
+    if (turn) {
+      // Mark the current turn before awaiting STOP. Its reply can already be in flight.
+      turn.stopped = true;
+      status.textContent = 'Wysyłam STOP…';
+    }
     stopping = true;
     readReview?.stop();
     pairReview?.stop();
@@ -4746,19 +4788,28 @@ async function mountModularChat() {
     clearDocumentActions();
     controls();
     try {
-      await post('stop', {});
+      const ack = await post('stop', {});
+      if (directHome && ack?.state !== 'STOP_REQUESTED') throw new Error('MOD_STOP_UNKNOWN');
       clearProposal();
-      status.textContent = 'STOP requested';
+      status.textContent = directHome ? 'STOP · żądanie przyjęte' : 'STOP requested';
       void loadConnections();
       if (autonomous?.isActive()) await checkMission();
     } catch {
-      status.textContent = 'STOP · outcome unknown';
-    } finally { stopping = false; controls(); }
+      status.textContent = directHome ? 'STOP · brak potwierdzenia' : 'STOP · outcome unknown';
+    } finally {
+      if (turn) status.textContent += ' · Bez automatycznego ponowienia';
+      stopping = false;
+      controls();
+    }
   });
 
   composer.addEventListener('submit', async event => {
     event.preventDefault();
     event.stopImmediatePropagation();
+    if (directHome) {
+      controls();
+      if (!event.isTrusted) return;
+    }
     if (send.disabled || !prompt.value.trim()) return;
     clearProposal();
     const message = prompt.value;
@@ -4794,21 +4845,36 @@ async function mountModularChat() {
       if (saved) modularSessionStorage.setItem('aioa-mission-recovery', saved);
       else modularSessionStorage.removeItem('aioa-mission-recovery');
     };
+    const turn = directHome ? {id, stopped: false} : null;
+    activeDirectTurn = turn;
+    function suppressedAfterStop(result) {
+      if (!turn?.stopped) return false;
+      prompt.value = '';
+      // STOP does not prove that the provider cancelled billing. Never render late content.
+      const cost = result?.cost_usd;
+      showActivity([], {turn_id: turn.id, display: 'SUPPRESSED_AFTER_STOP',
+        cost_usd: typeof cost === 'string' && /^\d+(\.\d+)?$/.test(cost) ? cost : 'UNKNOWN',
+        automatic_retry: false});
+      activity.open = true;
+      return true;
+    }
     sending = true;
     controls();
     const submitted = addMessage('You', message);
     coding?.setSending(true);
-    status.textContent = 'Waiting for response';
+    status.textContent = directHome ? 'Czekam na odpowiedź modelu…' : 'Waiting for response';
     showActivity([]);
     readReview?.start(id);
     pairReview?.begin(id);
     let polling = false;
     const poll = setInterval(async () => {
+      if (turn && (turn.stopped || activeDirectTurn !== turn)) return;
       void readReview?.poll();
       if (polling) return;
       polling = true;
       try {
         const task = await jsonFetch('/api/mod/progress');
+        if (turn && (turn.stopped || activeDirectTurn !== turn)) return;
         if (sending && task.task_id === id) showActivity(task.events);
         if (sending && task.c5?.turn === id) void pairReview?.watch(id);
       } catch {
@@ -4817,13 +4883,20 @@ async function mountModularChat() {
     }, 500);
     try {
       const request = {id, prompt: message, model,
-        mode: managedCodingModel ? 'CODING' : nosanaTurn ? 'DIRECT_CHAT' : 'AUTO'};
+        mode: managedCodingModel ? 'CODING' : (directHome || nosanaTurn) ? 'DIRECT_CHAT' : 'AUTO'};
       if (request.mode === 'AUTO' && readClarification) request.read_clarification = readClarification;
       readClarification = null;
-      if (!managedCodingModel && !nosanaTurn && !readOnly) Object.assign(request, {workspace: selection,
+      if (request.mode === 'AUTO' && !readOnly) Object.assign(request, {workspace: selection,
         repository_context: publicDownload || artifactRequest ? undefined : commander?.context(),
         mission, hat: profile.value || undefined});
       const result = await post('chat', request);
+      if (directHome && (result.state !== 'LIVE' || typeof result.reply !== 'string' || !result.reply.trim()
+          || (nosanaTurn ? result.provider !== 'nosana' : result.model !== model)
+          || result.mission || result.execution || result.native_auto || result.coding || result.sources?.length
+          || result.page_reads?.length || result.tool_receipts?.length || result.observed_results?.length)) {
+        throw new Error('DIRECT_CHAT_READBACK_UNAVAILABLE');
+      }
+      if (suppressedAfterStop(result)) return;
       const measurement = readOnly ? sparkMeasurement(result.c5_measurement) : null;
       if (measurement) pairReview?.stop();
       else void pairReview?.watch(id);
@@ -4906,7 +4979,7 @@ async function mountModularChat() {
           + measurement.measurement_sha256;
         return;
       }
-      status.textContent = [labels[skill], result.state,
+      status.textContent = [directHome ? 'Direct Chat' : labels[skill], result.state,
         result.provider === 'nosana' ? 'Nosana' : '',
         result.cost_usd != null ? result.cost_usd + ' USD' :
           (result.state === 'LIVE' || result.native_auto && result.invocations?.length ? 'cost unknown' : ''),
@@ -4916,6 +4989,7 @@ async function mountModularChat() {
         result.agent_state !== result.state ? result.agent_state : '']
         .filter(Boolean).join(' · ');
     } catch (error) {
+      if (suppressedAfterStop()) return;
       const code = error.message;
       const beforeDispatch = ['MOD_AGENT_MODEL_UNAVAILABLE', 'MOD_MODEL_UNAVAILABLE', 'MOD_COMPAT_ROUTE_UNCONFIGURED', 'MOD_SKILL_HELD',
         'MOD_MISSION_HELD', 'MOD_MISSION_CONTEXT_UNSUPPORTED', 'MOD_GITHUB_SCOPE_DENIED',
@@ -4930,11 +5004,18 @@ async function mountModularChat() {
         profile.value = '';
         workspace?.clearSelection();
       }
-      status.textContent = code === 'MOD_STOPPED' ? 'STOP · outcome held' : explain(code)
-        + (beforeDispatch ? '' : ' · Automatic retry disabled');
-      if (!beforeDispatch) void checkMission();
+      if (directHome) {
+        const reason = code === 'DIRECT_CHAT_READBACK_UNAVAILABLE' ? 'Nie udało się potwierdzić odpowiedzi modelu'
+          : code === 'MOD_STOPPED' ? 'STOP · wynik wstrzymany' : explain(code);
+        status.textContent = reason + (beforeDispatch ? '' : ' · Bez automatycznego ponowienia');
+      } else {
+        status.textContent = code === 'MOD_STOPPED' ? 'STOP · outcome held' : explain(code)
+          + (beforeDispatch ? '' : ' · Automatic retry disabled');
+        if (!beforeDispatch) void checkMission();
+      }
     } finally {
       clearInterval(poll);
+      activeDirectTurn = null;
       readReview?.stop();
       sending = false;
       coding?.setSending(false);

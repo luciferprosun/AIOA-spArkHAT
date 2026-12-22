@@ -1473,6 +1473,56 @@ html:has(body.mission-control) { scrollbar-color: #303b56 var(--cosmic-backgroun
   overflow-wrap: anywhere;
 }
 
+.direct-home .direct-scope, .direct-home .modular-model-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .55rem .9rem;
+}
+
+.direct-home .direct-scope {
+  font-size: .9rem;
+}
+
+.direct-home .direct-scope span {
+  padding: .2rem .65rem;
+  border: 1px solid #b49b634d;
+  border-radius: .6rem;
+  color: #ffda92;
+  background: #43332566;
+}
+
+.direct-home #direct-scope-note {
+  margin: .65rem 0 1rem;
+  color: var(--cosmic-muted);
+  font-size: .94rem;
+}
+
+.direct-home .modular-model-controls label {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.direct-home .modular-model-controls button {
+  min-height: 44px;
+}
+
+.direct-home .modular-model-controls > span {
+  flex-basis: 100%;
+  color: var(--cosmic-muted);
+  font: .78rem CosmicMono, monospace;
+}
+
+.direct-home .chat-log {
+  min-height: 0;
+  max-height: 52vh;
+  overscroll-behavior: contain;
+}
+
+@media (max-width: 480px) {
+  .direct-home .modular-model-controls button { width: 100%; }
+}
+
 .modular-console .owner-review:not([hidden]) {
   display: grid;
   gap: .45rem;

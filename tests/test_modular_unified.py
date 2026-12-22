@@ -92,6 +92,27 @@ def test_conversation_preserves_selected_chat_only_model_and_two_prior_turns(cre
     assert len(provider.requests[-1].messages) == 2
 
 
+def test_direct_chat_never_selects_auto_tools_or_inherits_owner_read(create_chat, monkeypatch):
+    monkeypatch.setenv('AIOA_AGENT_LOOP', '1')
+    provider = Provider()
+    chat = create_chat(provider)
+    assert chat.agent_loop and chat.read_host is None
+    payload = turn('Read ' + FIRST, mode='DIRECT_CHAT')
+    with pytest.raises(ExactCallError, match='MOD_INVALID_REQUEST'):
+        chat.request('owner', CHAT, dict(payload, public_read=True))
+    with pytest.raises(ExactCallError, match='MOD_INVALID_REQUEST'):
+        chat.request('owner', CHAT, dict(payload, workspace={}))
+    assert provider.requests == []
+    status, result = chat.request('owner', CHAT, payload)
+    assert status == 200 and result['reply'] == 'Fixture reply'
+    assert result['model'] == payload['model'] and result['state'] == 'LIVE'  # Scripted provider only.
+    assert not {'sources', 'mission', 'execution', 'page_reads', 'native_auto', 'tool_receipts'} & result.keys()
+    assert len(provider.requests) == 1
+    with pytest.raises(ExactCallError, match='MOD_NO_REPLAY'):
+        chat.request('owner', CHAT, payload)
+    assert len(provider.requests) == 1
+
+
 def test_scope_and_model_denials_before_any_dispatch(create_chat, tmp_path):
     provider = Provider()
     chat = create_chat(provider)

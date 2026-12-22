@@ -231,14 +231,23 @@ class NativeBoundaryTests(unittest.TestCase):
                               ci_sha256=fixtures._write(layout.ci, dict(fixture.ci, parent=parent, result=result)))
             target.check_ci(layout, release)
 
-        reviewed = "9fde1af799a08bfd305820676d49e247b66cc8ca"
+        reviewed = "95c6c6e82677ba06b04b9578235a7aae831dec8b"
+        self.assertEqual(target.PARENT, reviewed)
         verify(reviewed)
-        for stale in ("a6b179848ef1e2cf2504d6eddf7bded278e9008a",
+        for stale in ("753e07ec32738f8fa352f28a508a96006b1795fb",
+                      "56f430e89c3dbb22ae8b5267eded28ea2797780b",
+                      "6197b0a92b894b97f7b774944f960eddddeb9df3",
+                      "07282443db15755e24b29d6b8cf59b0ed4dc82ee",
+                      "d8ab829adfa610c5ca169182b132fd28851deaa6",
+                      "aecb048403ae8156ad5d07b71f8d9e6bcaddc693",
+                      "9fde1af799a08bfd305820676d49e247b66cc8ca",
+                      "a6b179848ef1e2cf2504d6eddf7bded278e9008a",
                       "d7697424fd4548cff026c08039904dcc01c6d1f0", "ee44d93f603858fabdd343c22527801410e9ab73",
                       "ff6148df3a7ec42fe48460c1a94bdd85d2b1887c", "2665482e679624397e02f5ae6662cbef6299f568",
                       "ea86c892e61d81c20adeb38d2fa9d977fb8d461d", "a705628a9832978a95fddfe4090ab2b467cba4bb",
                       "f25e76f9a5bc933adbfd582a2e83a230fea4f4f3", "9c92f6e3d540da4929119860f27248e8f668f6eb",
                       "37930fc1377ddfec1b3144cbdcd9db0f042b9702", "a8ea57afbceaeb0fd9fddc67dddaf910c956faba"):
+            self.assertIn(stale, target.SUPERSEDED)
             with self.assertRaisesRegex(PlatformHeld, "H2_PUBLICATION_PARENT_DRIFT"):
                 verify(stale)
             with self.assertRaisesRegex(_Held, "H2_PUBLICATION_RECORD_MISMATCH"):
@@ -251,8 +260,13 @@ class NativeBoundaryTests(unittest.TestCase):
         release=flow.h._Release("1"*40,"2"*40,*map(sup.digest,("pub","ci","manifest")))
         self.assertEqual(target.subject(release,comp,img,subject)["scope"],"RELEASE_BINDING_ONLY")
         from dataclasses import replace
+        self.assertEqual(target.OLD_TREE, "4af1d5837c67d544f727478f3f7bf1b7a5fb7cb6")
+        self.assertIn("4e8bbfe893eb97bfc6fca17eda0faf276963f628", target.STAGE_III_TREES)
+        self.assertIn("2e5533aeedbe753a43f8d437d7889ef4c3a7943f", target.STAGE_III_TREES)
         for rel,c in ((replace(release,head=target.PARENT),comp),(replace(release,tree=target.OLD_TREE),comp),
                       *((replace(release,head=head),comp) for head in target.SUPERSEDED),
+                      *((replace(release,tree=tree),comp) for tree in target.STAGE_III_TREES),
+                      (release,target.STAGE_III_RELEASE_COMPONENT),
                       (replace(release,tree=target.PREVIOUS_PARENT_TREE),comp),
                       (replace(release,tree=target.LAST_PUBLISHED_TREE),comp),
                       (replace(release,tree=target.PREVIOUS_CI_TREE),comp),

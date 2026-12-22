@@ -9376,8 +9376,8 @@
     },
     "runtime/main.py": {
       "path": "runtime/main.py",
-      "git_blob": "cc8d69c86c3c28bafe28750550b80f62f4a90550",
-      "sha256": "1df337f350c61ab7bc6c62f04e7c7cfe715bbc51ae4a3f53053c5e511b606f92",
+      "git_blob": "d5fec45b8655a15470b7209fe303fc79bb0f53a6",
+      "sha256": "f53326f803d051c251d775e98357f31eb07094a0ea3076991a1f9b0e3e8b89bc",
       "definitions": [
         {
           "name": "EpistemicSafeguards",
@@ -9425,15 +9425,15 @@
         },
         {
           "name": "print_banner",
-          "line": 1639
+          "line": 1661
         },
         {
           "name": "create_runtime",
-          "line": 1651
+          "line": 1673
         },
         {
           "name": "main",
-          "line": 1764
+          "line": 1786
         },
         {
           "name": "__init__",
@@ -9460,236 +9460,240 @@
           "line": 300
         },
         {
-          "name": "run_spark_program",
+          "name": "run_owner_public_read",
           "line": 344
         },
         {
+          "name": "run_spark_program",
+          "line": 366
+        },
+        {
           "name": "agent_run",
-          "line": 359
+          "line": 381
         },
         {
           "name": "_operator_console",
-          "line": 368
+          "line": 390
         },
         {
           "name": "operator_status",
-          "line": 374
+          "line": 396
         },
         {
           "name": "operator_stop",
-          "line": 379
+          "line": 401
         },
         {
           "name": "operator_reconcile",
-          "line": 385
+          "line": 407
         },
         {
           "name": "_require_operational_runtime",
-          "line": 391
+          "line": 413
         },
         {
           "name": "mission_doctor",
-          "line": 399
+          "line": 421
         },
         {
           "name": "render_system_prompt",
-          "line": 404
+          "line": 426
         },
         {
           "name": "critical_loop",
-          "line": 417
+          "line": 439
         },
         {
           "name": "_check_cpl_safeguards",
-          "line": 430
+          "line": 452
         },
         {
           "name": "plan_critical_loop",
-          "line": 438
+          "line": 460
         },
         {
           "name": "assistant_request",
-          "line": 441
+          "line": 463
         },
         {
           "name": "run_cpl_fixture",
-          "line": 476
+          "line": 498
         },
         {
           "name": "close",
-          "line": 486
+          "line": 508
         },
         {
           "name": "lite_status",
-          "line": 517
-        },
-        {
-          "name": "lite_tick",
-          "line": 533
-        },
-        {
-          "name": "lite_run",
           "line": 539
         },
         {
-          "name": "lite_request_stop",
-          "line": 545
+          "name": "lite_tick",
+          "line": 555
         },
         {
-          "name": "lite_chat",
-          "line": 549
-        },
-        {
-          "name": "lite_nachwg_chat",
+          "name": "lite_run",
           "line": 561
         },
         {
+          "name": "lite_request_stop",
+          "line": 567
+        },
+        {
+          "name": "lite_chat",
+          "line": 571
+        },
+        {
+          "name": "lite_nachwg_chat",
+          "line": 583
+        },
+        {
           "name": "lite_memory_status",
-          "line": 574
+          "line": 596
         },
         {
           "name": "lite_cpl_status",
-          "line": 578
+          "line": 600
         },
         {
           "name": "lite_dynamics_status",
-          "line": 582
+          "line": 604
         },
         {
           "name": "lite_memory_retrieve",
-          "line": 586
+          "line": 608
         },
         {
           "name": "lite_memory_operator_request",
-          "line": 592
+          "line": 614
         },
         {
           "name": "nonzero_config",
-          "line": 599
+          "line": 621
         },
         {
           "name": "nonzero_status",
-          "line": 603
+          "line": 625
         },
         {
           "name": "nonzero_cloudops",
-          "line": 616
+          "line": 638
         },
         {
           "name": "memory_patch_config",
-          "line": 632
+          "line": 654
         },
         {
           "name": "memory_patch_status",
-          "line": 635
+          "line": 657
         },
         {
           "name": "memory_patch_operator_request",
-          "line": 646
+          "line": 668
         },
         {
           "name": "build_model_request",
-          "line": 693
+          "line": 715
         },
         {
           "name": "snapshot_status",
-          "line": 754
+          "line": 776
         },
         {
           "name": "_provider_fallback_chain",
-          "line": 796
+          "line": 818
         },
         {
           "name": "_provider_status",
-          "line": 802
+          "line": 824
         },
         {
           "name": "ask_model",
-          "line": 808
+          "line": 830
         },
         {
           "name": "handle_user_request",
-          "line": 838
+          "line": 860
         },
         {
           "name": "handle_external_review_route",
-          "line": 971
+          "line": 993
         },
         {
           "name": "enable_orchestrator",
-          "line": 1040
+          "line": 1062
         },
         {
           "name": "handle_orchestrated_request",
-          "line": 1053
+          "line": 1075
         },
         {
           "name": "create_plan",
-          "line": 1141
+          "line": 1163
         },
         {
           "name": "build_plan_request",
-          "line": 1214
+          "line": 1236
         },
         {
           "name": "execute_planned_actions",
-          "line": 1243
+          "line": 1265
         },
         {
           "name": "run_text_request",
-          "line": 1292
+          "line": 1314
         },
         {
           "name": "handle_local_route",
-          "line": 1315
+          "line": 1337
         },
         {
           "name": "handle_knowledge_route",
-          "line": 1353
+          "line": 1375
         },
         {
           "name": "emit_epistemic_unknown",
-          "line": 1418
+          "line": 1440
         },
         {
           "name": "handle_model_unavailable",
-          "line": 1439
+          "line": 1461
         },
         {
           "name": "bootstrap_local_context",
-          "line": 1464
+          "line": 1486
         },
         {
           "name": "save_page_text_snapshot",
-          "line": 1538
+          "line": 1560
         },
         {
           "name": "result_for_model",
-          "line": 1552
+          "line": 1574
         },
         {
           "name": "log_session_event",
-          "line": 1568
+          "line": 1590
         },
         {
           "name": "log_reasoning_trace",
-          "line": 1578
+          "line": 1600
         },
         {
           "name": "log_error",
-          "line": 1583
+          "line": 1605
         },
         {
           "name": "print_action",
-          "line": 1591
+          "line": 1613
         },
         {
           "name": "print_result",
-          "line": 1599
+          "line": 1621
         },
         {
           "name": "_close_runtime",
-          "line": 1805
+          "line": 1827
         },
         {
           "name": "current",
@@ -9697,7 +9701,11 @@
         },
         {
           "name": "current",
-          "line": 353
+          "line": 352
+        },
+        {
+          "name": "current",
+          "line": 375
         }
       ],
       "symbolic_callees": [
@@ -9825,6 +9833,8 @@
         "previous_results.append",
         "print",
         "print_banner",
+        "profile.current",
+        "profile.read",
         "program.execute",
         "program.stop.set",
         "prompt.encode",
@@ -9862,6 +9872,7 @@
         "runtime_state_dir",
         "self._agent_bindings.run",
         "self._agent_bindings.step",
+        "self._check_cpl_safeguards",
         "self._coding_tasks.close",
         "self._coding_tasks.request",
         "self._cpl_service.close",
@@ -9970,8 +9981,8 @@
         "value.strip().lower",
         "value.update"
       ],
-      "call_site_count": 680,
-      "call_sites_sha256": "217efedd1c5c1dcd2d205de6f474811a1a5576c4918c724c2eaa0931958a7bd5"
+      "call_site_count": 687,
+      "call_sites_sha256": "c3fb8f3ad35992e94df7770d09fbfdbc2481cbb0297bd5678186e7b0645d2d8e"
     },
     "runtime/providers/config.py": {
       "path": "runtime/providers/config.py",
@@ -10396,8 +10407,8 @@
     },
     "runtime/webapp.py": {
       "path": "runtime/webapp.py",
-      "git_blob": "52acd6b5cfef505f32c994ae905090930fe13a32",
-      "sha256": "2ff49a3250064c70d1c20ecb61d80403fc67461a8fc99d6da29afbd07c4a2143",
+      "git_blob": "11488c22f44d3809e3bcef3bb0ea928a658e5ef2",
+      "sha256": "377ab9137e18612e73df1123ebb1d675b40eccaeb5bf85d93a1c5de6c331ad35",
       "definitions": [
         {
           "name": "_coding_mission_purpose",
@@ -10421,51 +10432,51 @@
         },
         {
           "name": "_operator_socket_address",
-          "line": 1724
+          "line": 1729
         },
         {
           "name": "make_mobile_operator_server",
-          "line": 1739
+          "line": 1744
         },
         {
           "name": "mobile_operator_client",
-          "line": 1800
+          "line": 1805
         },
         {
           "name": "make_server",
-          "line": 1826
+          "line": 1831
         },
         {
           "name": "_launch_mobile_console",
-          "line": 1878
+          "line": 1883
         },
         {
           "name": "_open_mobile_console",
-          "line": 1884
+          "line": 1889
         },
         {
           "name": "_parser",
-          "line": 1893
+          "line": 1898
         },
         {
           "name": "_launch_bounded",
-          "line": 1953
+          "line": 1960
         },
         {
           "name": "_launch_question",
-          "line": 1985
+          "line": 1992
         },
         {
           "name": "_serve_protected_question",
-          "line": 2016
+          "line": 2023
         },
         {
           "name": "_modular_question",
-          "line": 2050
+          "line": 2057
         },
         {
           "name": "main",
-          "line": 2077
+          "line": 2085
         },
         {
           "name": "__init__",
@@ -10589,115 +10600,115 @@
         },
         {
           "name": "_handle_alpha",
-          "line": 1120
+          "line": 1125
         },
         {
           "name": "_handle_nonzero",
-          "line": 1200
+          "line": 1205
         },
         {
           "name": "_handle_personal_ai",
-          "line": 1216
+          "line": 1221
         },
         {
           "name": "_check_memory_patch_operator",
-          "line": 1243
+          "line": 1248
         },
         {
           "name": "_handle_memory_patch",
-          "line": 1255
+          "line": 1260
         },
         {
           "name": "_handle_mission_chat",
-          "line": 1288
+          "line": 1293
         },
         {
           "name": "_write_agent_denial",
-          "line": 1309
+          "line": 1314
         },
         {
           "name": "_handle_agent",
-          "line": 1318
+          "line": 1323
         },
         {
           "name": "_handle_meta",
-          "line": 1372
+          "line": 1377
         },
         {
           "name": "_handle_mobile_console_delivery",
-          "line": 1395
+          "line": 1400
         },
         {
           "name": "_handle_mobile_operator",
-          "line": 1435
+          "line": 1440
         },
         {
           "name": "_handle_mobile",
-          "line": 1471
+          "line": 1476
         },
         {
           "name": "_check_local_request",
-          "line": 1514
+          "line": 1519
         },
         {
           "name": "_native_denied",
-          "line": 1568
+          "line": 1573
         },
         {
           "name": "_check_native_coding_auth",
-          "line": 1578
+          "line": 1583
         },
         {
           "name": "_require_console_cookie",
-          "line": 1608
+          "line": 1613
         },
         {
           "name": "_check_console_cookie",
-          "line": 1619
+          "line": 1624
         },
         {
           "name": "_check_token",
-          "line": 1627
+          "line": 1632
         },
         {
           "name": "_write_cpl_error",
-          "line": 1633
+          "line": 1638
         },
         {
           "name": "log_message",
-          "line": 1640
-        },
-        {
-          "name": "_read_json_body",
-          "line": 1644
-        },
-        {
-          "name": "_write_json",
-          "line": 1691
-        },
-        {
-          "name": "Handler",
-          "line": 1756
-        },
-        {
-          "name": "Server",
-          "line": 1793
-        },
-        {
-          "name": "write_json",
           "line": 1645
         },
         {
+          "name": "_read_json_body",
+          "line": 1649
+        },
+        {
+          "name": "_write_json",
+          "line": 1696
+        },
+        {
+          "name": "Handler",
+          "line": 1761
+        },
+        {
+          "name": "Server",
+          "line": 1798
+        },
+        {
+          "name": "write_json",
+          "line": 1650
+        },
+        {
           "name": "handle",
-          "line": 1757
+          "line": 1762
         },
         {
           "name": "serve_handoff",
-          "line": 2034
+          "line": 2041
         },
         {
           "name": "invalidate",
-          "line": 1780
+          "line": 1785
         }
       ],
       "symbolic_callees": [
@@ -11053,8 +11064,8 @@
         "worker.start",
         "write_json"
       ],
-      "call_site_count": 1176,
-      "call_sites_sha256": "68f2a11bb78de2fbc459bb757e952a9ffed66dea87c57576446ada2d7e798749"
+      "call_site_count": 1183,
+      "call_sites_sha256": "ea89a99080383caf2b402a9053a512649b0c372bfdcc1dc34c9abb0dad953adb"
     },
     "runtime/mission/patch_capsule.py": {
       "path": "runtime/mission/patch_capsule.py",
@@ -17339,8 +17350,8 @@
     },
     "runtime/meta_hackathon/runtime_adapter.py": {
       "path": "runtime/meta_hackathon/runtime_adapter.py",
-      "git_blob": "f159afd829d326a015fc830f80f401770c15c558",
-      "sha256": "805e4c7f1982380bbcc5aeea44c74af48bd1e5c11275ce228cf6553315d45edb",
+      "git_blob": "96ad648f4fd532ef58647a216d84ec250be18de3",
+      "sha256": "39437428a75dbac62ffc0e10f6c8c5eeabb68d7b2d5a2f077dbbcf10dde73ab7",
       "definitions": [
         {
           "name": "__getattr__",
@@ -17348,131 +17359,131 @@
         },
         {
           "name": "sealed_source_path",
-          "line": 282
+          "line": 286
         },
         {
           "name": "current_source",
-          "line": 296
+          "line": 300
         },
         {
           "name": "OfflineMetaComposition",
-          "line": 324
+          "line": 328
         },
         {
           "name": "_desktop_operator_uid",
-          "line": 411
+          "line": 415
         },
         {
           "name": "NativeMobileComposition",
-          "line": 441
+          "line": 445
         },
         {
           "name": "__init__",
-          "line": 325
+          "line": 329
         },
         {
           "name": "enable_unified",
-          "line": 366
+          "line": 370
         },
         {
           "name": "close",
-          "line": 402
+          "line": 406
         },
         {
           "name": "__init__",
-          "line": 448
+          "line": 452
         },
         {
           "name": "_initialize",
-          "line": 561
+          "line": 565
         },
         {
           "name": "_record_initial_admission",
-          "line": 689
+          "line": 693
         },
         {
           "name": "readiness",
-          "line": 700
-        },
-        {
-          "name": "operator_principal",
           "line": 704
         },
         {
+          "name": "operator_principal",
+          "line": 708
+        },
+        {
           "name": "_chat_authority",
-          "line": 719
+          "line": 723
         },
         {
           "name": "_chat_credit_authority",
-          "line": 739
+          "line": 743
         },
         {
           "name": "qualify_tls",
-          "line": 761
+          "line": 765
         },
         {
           "name": "_require_qualified_operator",
-          "line": 808
+          "line": 812
         },
         {
           "name": "public_settings",
-          "line": 814
+          "line": 818
         },
         {
           "name": "model_calls",
-          "line": 820
+          "line": 824
         },
         {
           "name": "operator_auth_status",
-          "line": 826
+          "line": 830
         },
         {
           "name": "renew_operator",
-          "line": 841
+          "line": 845
         },
         {
           "name": "_renew_foundation",
-          "line": 914
+          "line": 918
         },
         {
           "name": "operator_request",
-          "line": 990
+          "line": 994
         },
         {
           "name": "_operator_request",
-          "line": 999
+          "line": 1003
         },
         {
           "name": "_close_native",
-          "line": 1075
+          "line": 1079
         },
         {
           "name": "close",
-          "line": 1133
+          "line": 1137
         },
         {
           "name": "fixture",
-          "line": 347
+          "line": 351
         },
         {
           "name": "record",
-          "line": 692
+          "line": 696
         },
         {
           "name": "inspect",
-          "line": 1062
+          "line": 1066
         },
         {
           "name": "record",
-          "line": 964
+          "line": 968
         },
         {
           "name": "revoke",
-          "line": 1054
+          "line": 1058
         },
         {
           "name": "record",
-          "line": 888
+          "line": 892
         }
       ],
       "symbolic_callees": [
@@ -17712,7 +17723,7 @@
         "x509.load_der_x509_certificate"
       ],
       "call_site_count": 573,
-      "call_sites_sha256": "2153180b1aa34b21042a4774013c2d657b2aeaf933c9dd75a0d862009290ab3b"
+      "call_sites_sha256": "656b65f5ff9e1f2e160011a84223ae4cb44e669a7684147b6ad6f391ba8609e5"
     },
     "runtime/mission/dependency_lock.py": {
       "path": "runtime/mission/dependency_lock.py",
@@ -21927,6 +21938,6 @@
     "DUPLICATE_VERIFIED": 16,
     "EXCLUDED_UNSAFE": 2
   },
-  "current_target_binding_note": "NZ13 explicit local REARM current blob/AST identities only: closed policy5 uses the same Core write port, durable executor ACK and independent full readback. Focused 98-case Core/SQLite/guard/ACK controls passed sequentially on Python3.12 and3.11 on working map fabb74f9dd88c81610bb769abad533798aaca5b8d249708bf487377ac61bc979. These current identities do not qualify product physical INIT, policy5 STARTED no-release, source-hidden installed artifacts, Native, model/provider inference or full69 parity. Historical69 assessments/source/MIT remain unchanged; final exact-SHA qualification and owner publication gates are separate. G08 Task2 refreshes only runtime_adapter current blob/AST identity after extending the existing source fence with the recomputed finite F11 physical/Core closure. File equality, focused tests and this metadata do not activate Native/Portable factories or qualify full/product/installed/model gates; historical69 assessments, original source SHA and MIT attribution remain unchanged. Native coding admission Task1 refreshes only the two existing Native modules current blob/AST identities: explicit closed host configV2 retains a same-composition registry and derives model eligibility at the original Core constructor. V1 and the chat/host exclusion remain; eligibility supplies no selection, approval, spending, model call or LIVE certification. Shared S2, S3-S5, physical Native and final Master qualification remain separate. All69 historical source/blob/MIT assessments and source_modules are unchanged. Integrated B704 and bounded mobile denial correction: updated exact target blobs and static call sites. Behavioral scope retains each recorded evidence boundary. Core redaction imports use the shared dependency-free policy. Target blobs and static call sites are current for that import-only change. Final repair_validation import ordering within the same module dependencies. E18 updates the exact CodingTasks and Native authority target identities for the staged START and CONTROL fixes. E18 corrective qualification defers Native host configuration import until explicit Native use. LIVE-32 reconciles target identities against integration base a7c54b326299dfb407fe46fd3253edbeb1b749a7 and the final coding-contract validation change. The historical source identities and dispositions retain their original scope. See NZ12_TARGET_BINDINGS_LIVE32.md for reviewed target anchors and boundaries. LIVE-33 updates runtime_adapter for the expanded finite source closure and ProviderManager for the strict legacy generation check before request access. The historical mapping and its disposition remain unchanged. See LIVE33_MODEL_BOUNDARY.md. LIVE44 S3-09 refreshes the runtime/main.py and runtime/meta_hackathon/runtime_adapter.py target identities, definitions and call sites after Spark integration. The 69 original source modules, historical assessments and MIT attribution remain unchanged. These identities grant no LIVE permission. LIVE44 S3-18 refreshes runtime/main.py and runtime/webapp.py target blobs, definitions and calls for the private Chromium chat. Source provenance, assessments and authorization are unchanged.",
+  "current_target_binding_note": "NZ13 explicit local REARM current blob/AST identities only: closed policy5 uses the same Core write port, durable executor ACK and independent full readback. Focused 98-case Core/SQLite/guard/ACK controls passed sequentially on Python3.12 and3.11 on working map fabb74f9dd88c81610bb769abad533798aaca5b8d249708bf487377ac61bc979. These current identities do not qualify product physical INIT, policy5 STARTED no-release, source-hidden installed artifacts, Native, model/provider inference or full69 parity. Historical69 assessments/source/MIT remain unchanged; final exact-SHA qualification and owner publication gates are separate. G08 Task2 refreshes only runtime_adapter current blob/AST identity after extending the existing source fence with the recomputed finite F11 physical/Core closure. File equality, focused tests and this metadata do not activate Native/Portable factories or qualify full/product/installed/model gates; historical69 assessments, original source SHA and MIT attribution remain unchanged. Native coding admission Task1 refreshes only the two existing Native modules current blob/AST identities: explicit closed host configV2 retains a same-composition registry and derives model eligibility at the original Core constructor. V1 and the chat/host exclusion remain; eligibility supplies no selection, approval, spending, model call or LIVE certification. Shared S2, S3-S5, physical Native and final Master qualification remain separate. All69 historical source/blob/MIT assessments and source_modules are unchanged. Integrated B704 and bounded mobile denial correction: updated exact target blobs and static call sites. Behavioral scope retains each recorded evidence boundary. Core redaction imports use the shared dependency-free policy. Target blobs and static call sites are current for that import-only change. Final repair_validation import ordering within the same module dependencies. E18 updates the exact CodingTasks and Native authority target identities for the staged START and CONTROL fixes. E18 corrective qualification defers Native host configuration import until explicit Native use. LIVE-32 reconciles target identities against integration base a7c54b326299dfb407fe46fd3253edbeb1b749a7 and the final coding-contract validation change. The historical source identities and dispositions retain their original scope. See NZ12_TARGET_BINDINGS_LIVE32.md for reviewed target anchors and boundaries. LIVE-33 updates runtime_adapter for the expanded finite source closure and ProviderManager for the strict legacy generation check before request access. The historical mapping and its disposition remain unchanged. See LIVE33_MODEL_BOUNDARY.md. LIVE44 S3-09 refreshes the runtime/main.py and runtime/meta_hackathon/runtime_adapter.py target identities, definitions and call sites after Spark integration. The 69 original source modules, historical assessments and MIT attribution remain unchanged. These identities grant no LIVE permission. LIVE44 S3-18 refreshes runtime/main.py and runtime/webapp.py target blobs, definitions and calls for the private Chromium chat. Source provenance, assessments and authorization are unchanged. LIVE44 Stage III release fix records the guarded owner READ entry, loopback and profile checks, and five additions to the existing source seal. The original 69 assessments, source and MIT attribution remain unchanged. No execution or release authority is granted.",
   "nz12_binding_before_nz13_sha256": "cfca6195089170934076cd15ac80a5b26786e947338b089dd75926d545b971b2"
 }
