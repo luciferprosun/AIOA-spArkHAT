@@ -60,7 +60,7 @@ def _question_operator_token(root):
 
 
 @contextmanager
-def modular_read_question(state_root, *, spark_p1_site_sha256=None, owner_public_read=False):
+def modular_read_question(state_root, *, spark_p1_site_sha256=None, owner_public_read=False, owner_search=None):
     """Own the private local READ composition for webapp or an in-process runner."""
     from providers.openrouter_catalog import EXACT_MODEL_DENIED, MODEL_ID
     from runtime.browser_agent.public_navigation import PublicNavigationBroker
@@ -73,6 +73,11 @@ def modular_read_question(state_root, *, spark_p1_site_sha256=None, owner_public
     from runtime.red_hat.native_stop_gate import NativeStopCasGate, StopGateUnavailable, bind_transaction_runner
     from runtime.secret_redaction import contains_sensitive_material
 
+    if owner_search is not None:
+        from runtime.mission.owner_public_search import OfflineSearch, OwnerSearchProfile
+        if type(owner_search) is not OfflineSearch or owner_public_read or spark_p1_site_sha256 is not None:
+            raise ExactCallError('OWNER_SEARCH_PROFILE_DENIED')
+        owner_search.validate()
     if type(owner_public_read) is not bool or owner_public_read and spark_p1_site_sha256 is not None:
         raise ExactCallError('OWNER_READ_PROFILE_DENIED')
     root = Path(state_root)
@@ -118,7 +123,7 @@ def modular_read_question(state_root, *, spark_p1_site_sha256=None, owner_public
                 bind_transaction_runner(runner, gate)
                 governor = CoreDualGovernor(core, runner, policy)
                 journal = CoreIntentJournal(CoreWarrantLedger(core, runner, scope), governor)
-                broker = PublicNavigationBroker()
+                broker = owner_search.broker if owner_search is not None else PublicNavigationBroker()
                 question = QuestionMission(root, modular='LIVE', modular_web_agent=True,
                                            modular_browser_broker=broker, modular_read_journal=journal,
                                            modular_read_only=True, spark_p1_site_sha256=spark_p1_site_sha256)
@@ -136,6 +141,8 @@ def modular_read_question(state_root, *, spark_p1_site_sha256=None, owner_public
             if owner_public_read:
                 from runtime.mission.owner_public_read import OwnerReadProfile
                 question.owner_public_read = OwnerReadProfile(question)
+            elif owner_search is not None:
+                question.owner_public_read = OwnerSearchProfile(question, owner_search)
         except (MemoryPatchError, OSError, StopGateUnavailable):
             raise ExactCallError('READ_HOST_START_HELD') from None
         yield question

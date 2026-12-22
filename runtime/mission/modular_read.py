@@ -201,6 +201,7 @@ class ReadTurn:
         self.ordinal = 0
         self.managed = self.route_guard = self.sealed_receipt = self.verified_result = None
         self.spark_path = None
+        self.owner_search = None
         self._terminal = False
         self._active = None
 
@@ -247,6 +248,18 @@ class ReadTurn:
         self._guard()
         state['started'] = True
 
+    def verify_started(self, review):
+        """Revalidate the exact consumed READ on its issuing thread at the send fence."""
+        host, active = self.host, self._active
+        check(active and active[0] is review and active[1] == threading.get_ident()
+              and active[2] == {'started': True} and host._releasing == (review.key, active[1])
+              and host.ledger.clock() < review.warrant.expires_at, 'OWNER_READ_SCOPE_DENIED')
+
+        def verify(tx):
+            host._verify(tx, review)
+            host.ledger.require_active_in_transaction(tx, review.warrant, consumed=True)
+
+        host.journal._run(host.core.local_operator(Capability.READ), Capability.READ, verify)
     def observe(self, result, proof):
         review, thread, state = self._active
         check(thread == threading.get_ident() and state == {'started': True} and proof,
@@ -300,6 +313,12 @@ class ReadTurn:
         adapter = 'modular_commander' if commander else 'modular_web_agent'
         if owner_read:
             adapter = 'PublicNavigationBroker.render_owner'
+        search = self.owner_search
+        if search is not None:
+            from runtime.mission.owner_public_search import SearchMission
+            check(type(search) is SearchMission and search.turn is self and not self.managed
+                  and self.spark_path is None and not pair_preview, 'OWNER_SEARCH_SCOPE_DENIED')
+            adapter, provider, target = search.admit(tool, args, self.ordinal)
         revision = digest([host.source, adapter, tool, target])
         scope = host.ledger.scope
         owner = digest(scope)
@@ -326,6 +345,8 @@ class ReadTurn:
             view.update(lane=public_web.OWNER_PROFILE, route='networkless-chromium',
                         method='GET', redirects=0, model_calls=0, formal_live44=False,
                         transport='HTTPS' if parsed.scheme == 'https' else 'HTTP_PLAINTEXT')
+        if search is not None:
+            view.update(search.review_fields(tool))
         if pair_preview is not None:
             check(not self.managed and tool == SPARK_READ and pair_preview['target'] == target
                   and pair_preview['read'] == outcome, 'SPARK_PREVIEW_LOST')
@@ -340,7 +361,7 @@ class ReadTurn:
                        principal_session_id=reader.actor_session_id, assignment=reader.assignment_revision,
                        brave_month=view['month'], brave_limit=view['brave_limit'],
                        review=digest(view), arguments=digest(args), nonce=nonce, task=frame.task_id)
-        if self.managed or owner_read:
+        if self.managed or owner_read or search is not None:
             payload['model_route'] = view['route']
         operation = dict(operation_class='READ', target_fingerprint=fingerprint,
                          expected_target_revision=revision, payload=payload)

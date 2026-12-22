@@ -138,8 +138,25 @@ class WebAgentTurn:
         scope, _ = self.bound_document
         if scope is not grant.request:
             raise ExactCallError('OWNER_READ_SCOPE_DENIED')
-        progress('RUNNING_TOOL', public_web.OWNER_READ)
+        progress('RUNNING_TOOL', grant.tool)
         return self._read_document(grant.cancel, grant.deadline, protected, progress)
+
+    def run_owner_search(self, mission):
+        """One bounded search. Selection is frozen before the first untrusted DOM."""
+        if self.read_turn.owner_search is not mission or self.native.registry():
+            raise ExactCallError('OWNER_SEARCH_SCOPE_DENIED')
+        self.execution = {}
+        prompt = self.native.prompt
+        binding = dict(relation='NEW_TASK', authority='PUBLIC_READ', instruction=prompt,
+                       outcomes=[dict(scope=prompt, via='web_search', evidence='READ')])
+        self._bind_native(binding, mission.persist, allowed=self.native.permits_effect, tool='web_search')
+        mission.plan()
+        mission.read('web_search', {'query': mission.query})
+        if mission.candidates:
+            mission.select()
+            for item in mission.selection:
+                mission.read('web_fetch', {'url': item['url']})
+        return mission.answer()
 
     def run_public_read(self, cancel, protected_values, progress):
         scope, _ = self.bound_document

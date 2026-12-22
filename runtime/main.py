@@ -342,9 +342,10 @@ class AgentRuntime:
             return turn.answer(result, cancel)
 
     def run_owner_public_read(self, question, token, session, body, guard):
-        """One reviewed GET through this Core. No model or shell dispatch."""
+        """Run a host-bound owner profile. Every GET requires its own Core review."""
         from providers.exact import ExactCallError
         from runtime.mission.owner_public_read import OwnerReadProfile
+        from runtime.mission.owner_public_search import OwnerSearchProfile
 
         profile = question.owner_public_read
 
@@ -354,7 +355,8 @@ class AgentRuntime:
             if (self._agent_closed or self._nonzero_closed or not self._inspection_only
                     or self._memory_patch_admission is not question.core or question.runtime is not self
                     or self.executor is not None or self._spark_turn is not None or self._read_agent is not None
-                    or type(profile) is not OwnerReadProfile or profile is not question.owner_public_read):
+                    or type(profile) not in (OwnerReadProfile, OwnerSearchProfile)
+                    or profile is not question.owner_public_read):
                 raise ExactCallError('OWNER_READ_PROFILE_DENIED')
             profile.current()
 

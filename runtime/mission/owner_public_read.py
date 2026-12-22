@@ -1,4 +1,5 @@
 """Host-only OWNER_PUBLIC_READ_V1. One local READ warrant, one GET, one passive DOM."""
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -53,8 +54,12 @@ class OwnerGrant:
     def fence(self):
         return self.profile.chat.lock
 
+    @property
+    def tool(self):
+        return public_web.OWNER_READ if self.turn.owner_search is None else 'web_fetch'
+
     def begin(self):
-        self.turn.begin_io(public_web.OWNER_READ, {'url': self.request.url})
+        self.turn.begin_io(self.tool, {'url': self.request.url})
         self.check()
 
     def check_resources(self):
@@ -66,25 +71,21 @@ class OwnerGrant:
         blocker = self.profile.blocker()
         check(not blocker, blocker)
         host = self.profile.host
-        active = self.turn._active
-        check(self.turn.host is host and active and active[0] is self.review
-              and active[1] == threading.get_ident() and active[2] == {'started': True}
-              and host._releasing == (self.review.key, active[1])
-              and self.turn.session == self.request.owner_session_sha256
+        check(self.turn.host is host and self.turn.session == self.request.owner_session_sha256
               and self.turn.turn == self.request.request_id
-              and self.turn.goal == self.request.url
               and self.profile.chat.pending.get(self.turn.session) is self.cancel,
               'OWNER_READ_SCOPE_DENIED')
         view = json.loads(self.review.view)
-        check(view['lane'] == public_web.OWNER_PROFILE and view['tool'] == public_web.OWNER_READ
+        if self.turn.owner_search is None:
+            check(self.turn.goal == self.request.url and self.profile.name == public_web.OWNER_PROFILE,
+                  'OWNER_READ_SCOPE_DENIED')
+        else:
+            self.turn.owner_search.check_document(self, view)
+        check(view['lane'] == self.profile.name and view['tool'] == self.tool
               and view['arguments'] == {'url': self.request.url} and view['epoch'] == self.profile.epoch
               and host.ledger.clock() < self.review.warrant.expires_at, 'OWNER_READ_SCOPE_DENIED')
 
-        def verify(tx):
-            host._verify(tx, self.review)
-            host.ledger.require_active_in_transaction(tx, self.review.warrant, consumed=True)
-
-        host.journal._run(host.core.local_operator(Capability.READ), Capability.READ, verify)
+        self.turn.verify_started(self.review)
         self.cancel.check(self.deadline)
 
     def claim_transport(self):
@@ -98,7 +99,7 @@ class OwnerGrant:
         self.check()
 
     def binding(self, kind, body_sha256, source, mode):
-        return digest([public_web.OWNER_PROFILE, self.review.binding(), self.request.digest,
+        return digest([self.profile.name, self.review.binding(), self.request.digest,
                        kind, body_sha256, source, mode])
 
 
@@ -153,6 +154,44 @@ class OwnerReadProfile:
                 cancel.cancel()
             return self.status()
 
+    @contextmanager
+    def _operation(self, identity, request_id, claim, cancel, expires):
+        chat = self.chat
+        with chat.lock:
+            cancel.check(expires)
+            if chat.connect._claim_path(request_id).exists():
+                raise ExactCallError('CONNECT_NO_REPLAY')
+            check(not chat.pending, 'MOD_BROWSER_BUSY')
+            state = self.host.journal.governor.inspect(self.host.core.local_operator(Capability.READ))
+            check(not state['kill'] and state['epoch'] == self.epoch, 'READ_EPOCH_CHANGED')
+            check(not any(item['state'] == 'UNKNOWN' for item in state['reservations'].values()),
+                  'OWNER_READ_RECONCILIATION_REQUIRED')
+            blocker = self.blocker()
+            check(not blocker, blocker)
+            initial_swap = _checked_swap()
+            check(_browser_slot.acquire(blocking=False), 'MOD_BROWSER_BUSY')
+            try:
+                path = chat.connect._claim(request_id, claim)
+            except BaseException:
+                _browser_slot.release()
+                raise
+            chat.pending[identity] = cancel
+            events = []
+            chat.agent_progress[identity] = request_id, events
+
+        def progress(stage, tool, detail=None):
+            with chat.lock:
+                events.append({'state': stage, 'tool': tool, 'detail': detail})
+
+        try:
+            yield path, initial_swap, progress
+        finally:
+            with chat.lock:
+                if chat.pending.get(identity) is cancel:
+                    del chat.pending[identity]
+                _browser_slot.release()
+                chat._release_writer()
+
     def read(self, token, session, body, guard):
         check(type(body) is dict and set(body) == {'profile', 'id', 'model', 'url'}
               and body['profile'] == self.name and body['model'] == self.model and type(body['id']) is str
@@ -176,71 +215,40 @@ class OwnerReadProfile:
         claim = dict(profile=self.name, id=scope.request_id, request_sha256=scope.digest,
                      state='CLAIMED', automatic_retry=False)
         chat = self.chat
-        with chat.lock:
-            cancel.check(expires)
-            if chat.connect._claim_path(scope.request_id).exists():
-                raise ExactCallError('CONNECT_NO_REPLAY')
-            check(not chat.pending, 'MOD_BROWSER_BUSY')
-            state = self.host.journal.governor.inspect(self.host.core.local_operator(Capability.READ))
-            check(not state['kill'] and state['epoch'] == self.epoch, 'READ_EPOCH_CHANGED')
-            check(not any(item['state'] == 'UNKNOWN' for item in state['reservations'].values()),
-                  'OWNER_READ_RECONCILIATION_REQUIRED')
-            blocker = self.blocker()
-            check(not blocker, blocker)
-            initial_swap = _checked_swap()
-            check(_browser_slot.acquire(blocking=False), 'MOD_BROWSER_BUSY')
+        with self._operation(identity, scope.request_id, claim, cancel, expires) as (path, initial_swap, progress):
             try:
-                path = chat.connect._claim(scope.request_id, claim)
-            except BaseException:
-                _browser_slot.release()
+                progress('REVIEW_REQUIRED', public_web.OWNER_READ)
+                with turn.release(frame, public_web.OWNER_READ, {'url': url}, 'READ', None, cancel, expires) as review:
+                    grant = OwnerGrant(self, turn, review, scope, cancel,
+                                       min(expires, time.monotonic() + READ_SECONDS), initial_swap)
+
+                    def document(control, deadline, protect):
+                        check(control is cancel and deadline == grant.deadline, 'OWNER_READ_SCOPE_DENIED')
+                        return self.broker.render_owner(grant, protected=protect)
+
+                    agent = WebAgentTurn(bound_document=(scope, document))
+                    readback = agent.run_owner_read(grant, protected, progress)
+                    self.broker.verify_owner(grant, readback, protected=protected)
+                    with chat.lock:
+                        grant.check()
+                        result = {'profile': self.name, 'observation': readback.observation(),
+                                  'receipt': readback.receipt, 'model_calls': 0, 'automatic_retry': False}
+                        turn.observe(result, readback.receipt)
+                        proof = turn.settle(result)
+                        evidence = {'receipt': result['receipt'], 'read': proof,
+                                    'observation_sha256': digest(result['observation'])}
+                        try:
+                            chat.connect.write_atomic(path, evidence)
+                        except OSError:
+                            raise ExactCallError('BROWSER_RECEIPT_WRITE_UNKNOWN') from None
+                        return 200, {**result, 'read': proof}
+            except ExactCallError as error:
+                if error.code != 'BROWSER_RECEIPT_WRITE_UNKNOWN':
+                    if error.code == 'READ_OWNER_DENIED':
+                        state = 'DENIED'
+                    elif cancel.cancelled:
+                        state = 'STOPPED'
+                    else:
+                        state = 'UNKNOWN_HELD' if turn.ordinal else 'HELD'
+                    chat.connect._settle_lab_claim(path, dict(claim, state=state, reason=error.code))
                 raise
-            chat.pending[identity] = cancel
-            events = []
-            chat.agent_progress[identity] = scope.request_id, events
-
-        def progress(stage, tool, detail=None):
-            with chat.lock:
-                events.append({'state': stage, 'tool': tool, 'detail': detail})
-
-        try:
-            progress('REVIEW_REQUIRED', public_web.OWNER_READ)
-            with turn.release(frame, public_web.OWNER_READ, {'url': url}, 'READ', None, cancel, expires) as review:
-                grant = OwnerGrant(self, turn, review, scope, cancel,
-                                   min(expires, time.monotonic() + READ_SECONDS), initial_swap)
-
-                def document(control, deadline, protect):
-                    check(control is cancel and deadline == grant.deadline, 'OWNER_READ_SCOPE_DENIED')
-                    return self.broker.render_owner(grant, protected=protect)
-
-                agent = WebAgentTurn(bound_document=(scope, document))
-                readback = agent.run_owner_read(grant, protected, progress)
-                self.broker.verify_owner(grant, readback, protected=protected)
-                with chat.lock:
-                    grant.check()
-                    result = {'profile': self.name, 'observation': readback.observation(),
-                              'receipt': readback.receipt, 'model_calls': 0, 'automatic_retry': False}
-                    turn.observe(result, readback.receipt)
-                    proof = turn.settle(result)
-                    evidence = {'receipt': result['receipt'], 'read': proof,
-                                'observation_sha256': digest(result['observation'])}
-                    try:
-                        chat.connect.write_atomic(path, evidence)
-                    except OSError:
-                        raise ExactCallError('BROWSER_RECEIPT_WRITE_UNKNOWN') from None
-                    return 200, {**result, 'read': proof}
-        except ExactCallError as error:
-            if error.code != 'BROWSER_RECEIPT_WRITE_UNKNOWN':
-                if error.code == 'READ_OWNER_DENIED':
-                    state = 'DENIED'
-                elif cancel.cancelled:
-                    state = 'STOPPED'
-                else:
-                    state = 'UNKNOWN_HELD' if turn.ordinal else 'HELD'
-                chat.connect._settle_lab_claim(path, dict(claim, state=state, reason=error.code))
-            raise
-        finally:
-            with chat.lock:
-                if chat.pending.get(identity) is cancel:
-                    del chat.pending[identity]
-                _browser_slot.release()
-                chat._release_writer()

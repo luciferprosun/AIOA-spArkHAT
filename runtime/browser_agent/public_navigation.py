@@ -397,7 +397,7 @@ class PublicNavigationBroker:
         mode = self._owner_mode(grant)
         binding = grant.binding(content_type, doc.document_sha256, self._source, mode)
         receipt = {
-            'profile': public_web.OWNER_PROFILE, 'operation': public_web.OWNER_READ,
+            'profile': grant.profile.name, 'operation': grant.tool,
             'state': 'OBSERVED', 'request_id': request.request_id, 'request_sha256': request.digest,
             'review_sha256': grant.review.warrant.approval_digest, 'binding_sha256': binding,
             'source_sha': self._source[0], 'capsule_digest': self._source[1],

@@ -3102,17 +3102,44 @@ function mountReadReview({node, button, details, get, post, status}) {
     const owner = url => /^https:\/\/([a-z0-9.-]+)(?:\/[!-\x7e]*)?$/u.exec(url)?.[1];
     return Boolean(owner(link.source)) && owner(link.source) === owner(pair.target);
   }
+  function searchScope(data, task) {
+    const owner = task.owner, seen = owner.reviews;
+    if (seen.length !== task.used.size || data.ordinal !== seen.length + 1
+        || data.lane !== 'OWNER_PUBLIC_SEARCH_V1' || data.route !== 'offline-search'
+        || data.goal !== owner.prompt || data.model !== owner.model || data.formal_live44 !== false
+        || data.transport !== 'OFFLINE_FIXTURE' || data.method !== 'GET' || data.redirects !== 0
+        || data.nominal_usd !== '0' || data.brave_requests !== 0 || data.risk_units !== 1 || data.model_calls !== 0
+        || data.max_cost_usd !== '0' || data.max_model_calls !== 3 || data.max_gets !== data.limit + 1
+        || !Number.isInteger(data.limit) || data.limit < 1 || data.limit > owner.limit || data.spark_pair
+        || !data.arguments || Object.keys(data.arguments).length !== 1) return false;
+    if (!seen.length) {
+      return data.tool === 'web_search' && data.provider === 'wiby.me' && data.target === data.provider
+        && data.base === null && data.index_receipt === null && data.candidate === null
+        && data.selection_sha256 === null && typeof data.arguments.query === 'string'
+        && /^[\p{L}\p{N}]+(?: [\p{L}\p{N}]+){0,15}$/u.test(data.arguments.query);
+    }
+    const root = seen[0];
+    return data.tool === 'web_fetch' && data.provider === 'owner-public-read' && seen.length <= root.limit
+      && data.limit === root.limit && data.arguments.url === data.target
+      && /^https:\/\/[a-z0-9.-]+(?:\/[a-zA-Z0-9._~/-]*)?$/.test(data.target)
+      && ['goal', 'task', 'scope', 'epoch', 'session', 'binding'].every(k => data[k] === root[k])
+      && data.source?.head === root.source.head && data.source?.seal === root.source.seal
+      && /^sha256:[0-9a-f]{64}$/.test(data.base) && /^[a-f0-9]{16}$/.test(data.candidate)
+      && [data.index_receipt, data.selection_sha256].every(s => /^[0-9a-f]{64}$/.test(s))
+      && !seen.some(r => r.target === data.target || r.candidate === data.candidate)
+      && (seen.length === 1 || ['base', 'index_receipt', 'selection_sha256'].every(k => data[k] === seen[1][k]));
+  }
   function paint(data, task) {
     const hash = data.review_digest;
     const expires = Date.parse(data.expires);
     if (data.state !== 'REVIEW_REQUIRED' || data.turn !== task.id || task.used.has(hash) || !pairScope(data)
-        || (task.owner ? (task.used.size || data.lane !== 'OWNER_PUBLIC_READ_V1' || data.tool !== 'owner_public_read'
+        || (task.owner?.search ? !searchScope(data, task) : task.owner ? (task.used.size || data.lane !== 'OWNER_PUBLIC_READ_V1' || data.tool !== 'owner_public_read'
           || data.provider !== 'owner-public-read' || data.goal !== task.owner.url
           || data.method !== 'GET' || data.redirects !== 0 || data.model_calls !== 0 || data.nominal_usd !== '0'
           || data.route !== 'networkless-chromium' || data.model !== task.owner.model
           || data.target !== task.owner.url || data.arguments?.url !== task.owner.url
           || data.transport !== (task.owner.url.startsWith('http://') ? 'HTTP_PLAINTEXT' : 'HTTPS')
-          || data.formal_live44 !== false || data.spark_pair) : data.lane === 'OWNER_PUBLIC_READ_V1')
+          || data.formal_live44 !== false || data.spark_pair) : ['OWNER_PUBLIC_READ_V1', 'OWNER_PUBLIC_SEARCH_V1'].includes(data.lane))
         || !/^sha256:[0-9a-f]{64}$/.test(hash) || !Number.isFinite(expires) || expires <= Date.now()
         || ![data.target, data.tool, data.provider, data.scope, data.task, data.model, data.route,
           data.nominal_usd, data.source?.head, data.source?.seal].every(s => typeof s === 'string' && s)
@@ -3156,7 +3183,14 @@ function mountReadReview({node, button, details, get, post, status}) {
       audit.append(entry('Referencja linku', link.reference), entry('Odcisk pierwszego widoku', link.snapshot),
         entry('Pokwitowanie pierwszego odczytu', link.receipt));
     }
-    if (task.owner) {
+    if (task.owner?.search) {
+      panel.append(node('strong', data.ordinal === 1 ? 'Indeks testowy · jedno zapytanie offline'
+        : 'Źródło ' + (data.ordinal - 1) + ' z maksymalnie ' + data.limit + ' · jeden odczyt offline'));
+      panel.append(node('p', 'Cała misja · do ' + data.max_gets + ' odczytów GET i do '
+        + data.max_model_calls + ' wywołań modelu testowego · maks. 0 USD.'));
+      if (data.ordinal > 1) audit.append(entry('Pokwitowanie wyszukania', data.index_receipt),
+        entry('Odcisk wyboru', data.selection_sha256), entry('Identyfikator strony', data.candidate));
+    } else if (task.owner) {
       panel.append(node('strong', data.transport === 'HTTP_PLAINTEXT'
         ? 'Uwaga! HTTP przesyła adres i treść bez szyfrowania. Wybierz HTTPS, jeśli jest dostępny.'
         : 'HTTPS · jeden GET bez przekierowań. Chromium działa bez sieci.'));
@@ -3172,16 +3206,20 @@ function mountReadReview({node, button, details, get, post, status}) {
       if (Date.now() >= expires) { clear(); return; }
       task.used.add(hash);
       task.writing = true;
-      if (task.owner && action === 'approve') task.owner.approval = hash;
+      if (task.owner?.search && action === 'approve') task.owner.reviews.push(data);
+      else if (task.owner && action === 'approve') task.owner.approval = hash;
       clear();
       try {
         const result = await post('read-approval', {action, review_digest: hash});
         if (result.state !== (action === 'approve' ? 'APPROVED' : 'DENIED')) throw Error('READ_UNKNOWN');
         if (active === task) status.textContent = action === 'approve'
-          ? 'Zgoda przyjęta. Czekam na wynik odczytu.' : 'Odmowa przyjęta.';
+          ? (task.owner?.search && data.ordinal >= 4 && data.ordinal <= data.limit
+            ? 'Zgoda przyjęta. Kolejny odczyt może wymagać 30 sekund przerwy.'
+            : 'Zgoda przyjęta. Czekam na wynik odczytu.') : 'Odmowa przyjęta.';
       } catch {
         if (active === task) {
           stop();
+          if (task.owner?.search) task.owner.stopped = true;
           status.textContent = 'Nieznany wynik decyzji. Brak ponowienia. Użyj STOP.';
         }
       } finally { task.writing = false; }
@@ -3356,20 +3394,106 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
   const review = mountReadReview({node, button, details, get: jsonFetch, post, status});
   const revoke = button('Odwołaj profil');
   const profile = view.profile;
-  let disabled = view.state !== 'REVIEW_REQUIRED' || view.formal_live44 !== 'HELD' || !view.model;
+  const search = profile === 'OWNER_PUBLIC_SEARCH_V1';
+  let disabled = view.state !== 'REVIEW_REQUIRED' || view.formal_live44 !== 'HELD' || !view.model
+    || (search && (view.offline !== true || view.transport_scope !== 'TEST' || view.max_sources !== 5
+      || view.max_model_calls !== 3 || view.index !== 'wiby.me'));
   let stopping = false;
   let active = null;
-  const note = node('p', 'Odczyt prywatny · 1 adres · bez wywołań modelu i przekierowań. '
-    + 'Treść strony jest niezaufana. Formalny LIVE44 pozostaje wstrzymany.');
-  composer.querySelector('label[for="prompt-input"]').textContent = 'Adres publicznego dokumentu';
-  composer.querySelector('.hint').textContent = 'Preferuj HTTPS. Pomiń parametry, dane logowania i tokeny.';
+  const note = node('p', search
+    ? 'Test offline · model i indeks testowe · do pięciu źródeł. Każdy odczyt wymaga osobnej decyzji. '
+      + 'Treść stron jest niezaufana. LIVE44 pozostaje wstrzymany.'
+    : 'Odczyt prywatny · 1 adres · bez wywołań modelu i przekierowań. '
+      + 'Treść strony jest niezaufana. Formalny LIVE44 pozostaje wstrzymany.');
+  composer.querySelector('label[for="prompt-input"]').textContent = search ? 'Pytanie' : 'Adres publicznego dokumentu';
+  composer.querySelector('.hint').textContent = search
+    ? 'Podaj publiczny temat bez adresów i danych prywatnych. Między odczytami mogą wystąpić przerwy po 30 sekund.'
+    : 'Preferuj HTTPS. Pomiń parametry, dane logowania i tokeny.';
+  const limit = node('select');
+  if (search) {
+    limit.setAttribute('aria-label', 'Maksymalna liczba źródeł');
+    for (let n = 5; n > 0; n--) {
+      const option = node('option', n + (n === 1 ? ' źródło' : n === 5 ? ' źródeł' : ' źródła'));
+      option.value = String(n);
+      limit.append(option);
+    }
+    limit.value = '5';
+    composer.querySelector('.composer-actions').append(limit);
+  }
   composer.querySelector('.composer-actions').append(stop, revoke);
   prompt.value = '';
-  prompt.placeholder = 'https://…';
+  prompt.placeholder = search ? 'Porównaj informacje o galaktyce Andromedy' : 'https://…';
   prompt.spellcheck = false;
-  prompt.maxLength = 1024;
+  prompt.maxLength = search ? 480 : 1024;
   prompt.autocomplete = 'off';
-  send.textContent = 'Sprawdź zakres odczytu';
+  send.textContent = search ? 'Zaproponuj wyszukiwanie' : 'Sprawdź zakres odczytu';
+  function displaySearch(result, id) {
+    const [index, ...reads] = active.reviews;
+    const validHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+    const count = reads.length;
+    const expected = !count ? 'NO_VERIFIED_SOURCES' : count < index.limit ? 'PARTIAL' : 'OBSERVED';
+    const reject = () => { throw Error('OWNER_SEARCH_RECEIPT_DENIED'); };
+    if (!index || result.id !== id || result.profile !== profile || result.state !== expected
+        || result.offline !== true || result.formal_live44 !== 'HELD' || result.automatic_retry !== false
+        || result.cost_usd !== '0' || !validHash(result.index_receipt) || result.limit !== index.limit
+        || !(count ? result.model_calls === 3 : [1, 2].includes(result.model_calls))
+        || !Array.isArray(result.sources) || result.sources.length !== count
+        || !Array.isArray(result.lines) || result.lines.length !== count
+        || JSON.stringify(result.reviews) !== JSON.stringify(active.reviews.map(v => v.review_digest))) reject();
+    const urls = new Set(), hashes = new Set([result.index_receipt]);
+    for (const [i, source] of result.sources.entries()) {
+      const r = source.receipt, view = reads[i];
+      if (view.target !== source.url || view.candidate !== source.id || view.index_receipt !== result.index_receipt
+          || !validHash(source.receipt_sha256) || hashes.has(source.receipt_sha256)
+          || r?.profile !== profile || r.request_id !== id || r.operation !== 'web_fetch'
+          || r.state !== 'OBSERVED' || r.review_sha256 !== view.review_digest || r.formal_live44 !== 'HELD'
+          || r.transport_mode !== 'OFFLINE_FIXTURE' || r.transport !== 'MEDIATED_HTTPS_DOCUMENT'
+          || r.transport_closed !== true || r.worker_closed !== true || r.automatic_retry !== false
+          || r.method !== 'GET' || r.redirects !== 0 || typeof source.truncated !== 'boolean'
+          || typeof r.truncated !== 'boolean' || (r.truncated && !source.truncated)
+          || !validHash(r.receipt_sha256) || !validHash(r.document_sha256)
+          || !(r.render_mode === 'OFFLINE_NETWORKLESS_CHROMIUM' && r.chromium_launched === true
+              && r.profile_cleanup === 'VERIFIED' || r.render_mode === 'OFFLINE_FIXTURE'
+              && r.chromium_launched === false && r.profile_cleanup === 'SIMULATED')) reject();
+      hashes.add(source.receipt_sha256);
+      urls.add(source.url);
+    }
+    for (const [i, line] of result.lines.entries()) {
+      if (typeof line !== 'string' || !line.endsWith('\n' + reads[i].target) || !/^“[^\r\n]+”\nhttps:\/\//u.test(line)
+          || !urls.delete(line.split('\n')[1]) || line.split('\n').length !== 2) reject();
+    }
+    const term = result.common_term, matches = result.matching_ids;
+    if (typeof term !== 'string' || term && !/^[\p{L}\p{N} ]{3,60}$/u.test(term)
+        || !Array.isArray(matches) || new Set(matches).size !== matches.length
+        || matches.some(i => !reads.some(v => v.candidate === i))
+        || (term ? matches.length < 2 : matches.length !== 0)) reject();
+    const groups = [], used = new Set();
+    if (!Array.isArray(result.values) || result.values.length > matches.length) reject();
+    for (const {value, ids} of result.values) {
+      if (typeof value !== 'string' || !/^[\p{L}\p{N}_ %°.,+−-]{1,80}$/u.test(value)
+          || !Array.isArray(ids) || !ids.length) reject();
+      const labels = ids.map(key => {
+        const pos = reads.findIndex(v => v.candidate === key);
+        if (!matches.includes(key) || used.has(key) || !result.lines[pos].split('\n')[0].includes(value)) reject();
+        used.add(key);
+        return '[' + (pos+1) + ']';
+      });
+      groups.push('„' + value + '” ' + labels.join(' '));
+    }
+    const summary = count ? 'Odczytane źródła · ' + count + '/' + index.limit
+      : 'Brak potwierdzonych odczytów stron.';
+    const common = term ? 'Wspólny termin „' + term + '” w ' + matches.length + ' fragmentach.' : '';
+    addMessage('You', active.prompt);
+    const comparison = used.size > 1 ? 'Porównanie cytowanych wartości\n' + groups.join('\n') : '';
+    const citations = result.lines.map((line, i) => '[' + (i+1) + '] ' + line);
+    addMessage('AIOA spArkHAT · offline · niezaufana treść',
+      [summary, common, comparison, ...citations].filter(Boolean).join('\n\n'));
+    status.textContent = summary + (result.sources.some(s => s.truncated) ? ' · część tekstu skrócona' : '');
+    receipt.textContent = JSON.stringify({state: result.state, index: result.index_receipt,
+      approvals: result.reviews, sources: result.sources, model_calls: result.model_calls}, null, 2);
+    activity.hidden = false;
+    prompt.value = '';
+  }
   stop.disabled = true;
   send.disabled = revoke.disabled = disabled;
   if (disabled) status.textContent = 'Profil jest wyłączony. ' + (view.blocker || view.state);
@@ -3404,17 +3528,21 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
     const url = prompt.value.trim();
     const id = crypto.randomUUID().replaceAll('-', '');
     const model = view.model;
-    active = {stopped: false, url, model, approval: null};
+    active = search ? {stopped: false, search, prompt: url, model, limit: Number(limit.value), reviews: []}
+      : {stopped: false, url, model, approval: null};
+    limit.disabled = true;
     send.disabled = prompt.readOnly = true;
     stop.disabled = false;
     activity.hidden = true;
     receipt.textContent = '';
-    status.textContent = 'Sprawdzam adres. Wywołanie wymaga Twojej decyzji.';
+    status.textContent = search ? 'Model testowy przygotowuje zapytanie.' : 'Sprawdzam adres. Wywołanie wymaga Twojej decyzji.';
     review.start(id, active);
     const poll = setInterval(review.poll, 500);
     try {
-      const result = await post('chat', {id, profile, url, model});
+      const result = await post('chat', search ? {id, profile, prompt: url, limit: active.limit, model}
+        : {id, profile, url, model});
       if (active.stopped) return;
+      if (search) return displaySearch(result, id);
       const r = result.receipt, doc = result.observation;
       if (result.profile !== profile || result.model_calls !== 0 || r?.profile !== profile
           || !active.approval || r.review_sha256 !== active.approval || r.operation !== 'owner_public_read'
@@ -3442,7 +3570,7 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
       review.stop();
       active = null;
       stop.disabled = true;
-      send.disabled = prompt.readOnly = disabled || stopping;
+      limit.disabled = send.disabled = prompt.readOnly = disabled || stopping;
     }
   }, true);
   panel.append(heading, note, log, composer, status, review.panel, activity);
@@ -3492,7 +3620,7 @@ async function mountModularChat() {
     method: 'POST', body: JSON.stringify(data)
   });
   const view = await jsonFetch('/api/mod/status');
-  if (view.profile === 'OWNER_PUBLIC_READ_V1') {
+  if (view.profile === 'OWNER_PUBLIC_READ_V1' || view.profile === 'OWNER_PUBLIC_SEARCH_V1') {
     mountOwnerPublicRead({view, node, button, details, post, panel, heading, composer, prompt,
                           send, stop, log, status, activity, receipt});
     return;
@@ -4567,7 +4695,7 @@ async function bootstrap() {
       state.sessionToken = savedModularSession;
       try {
         const view = await jsonFetch('/api/mod/status');
-        if (view.modes || view.profile === 'OWNER_PUBLIC_READ_V1') {
+        if (view.modes || view.profile === 'OWNER_PUBLIC_READ_V1' || view.profile === 'OWNER_PUBLIC_SEARCH_V1') {
           await mountModularChat();
           return;
         }

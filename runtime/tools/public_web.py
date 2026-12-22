@@ -225,6 +225,7 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
     def check():
         cancel.check(deadline)
 
+    fixture_index = search and offline_wire is not None
     pinned = origin_pins
     if origin is not None and pinned is None:
         pinned = set()
@@ -247,7 +248,7 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
         if plaintext:
             lookup['port'] = 80
         endpoint = (_resolve(parsed.hostname, check, pinned=pinned, **lookup) if pinned is not None
-                    else _resolve(parsed.hostname, check))
+                    else _resolve(parsed.hostname, check, **lookup))
         family, kind, protocol, address = endpoint
         open_socket = socket.socket if offline_wire is None else offline_wire.socket
         if plaintext:
@@ -278,7 +279,7 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
                 check()
                 raw_socket.settimeout(max(.001, deadline - time.monotonic()))
                 raw_socket.connect(address)
-                if pinned is not None and raw_socket.getpeername() != address:
+                if (pinned is not None or fixture_index) and raw_socket.getpeername() != address:
                     raise ExactCallError('WEB_PEER_DENIED')
                 transport = raw_socket
                 if not plaintext:
@@ -328,7 +329,7 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
                             or response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
                             not in ('text/html', 'text/plain')):
                         raise ExactCallError('WEB_CONTENT_UNSUPPORTED')
-                    if pinned is not None:
+                    if pinned is not None or fixture_index:
                         if (len(response.headers.get_all('Content-Type', [])) != 1
                                 or any(len(response.headers.get_all(header, [])) > 1 for header in
                                        ('Content-Encoding', 'Content-Disposition'))):
@@ -367,7 +368,7 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
             raise ExactCallError('WEB_TRANSPORT_UNAVAILABLE') from None
         finally:
             watchdog.cancel()
-            if pinned is not None and watchdog_started:
+            if (pinned is not None or fixture_index) and watchdog_started:
                 watchdog.join()
             cancel.detach()
             connection.close()
@@ -751,7 +752,14 @@ def relevant_results(query, rows, *, rank_only=False):
     return [row for _, _, row in sorted(ranked, key=lambda match: match[:2], reverse=True)]
 
 
-def search_pages(query, cancel, deadline, *, protected, rank_only=False, expected_provider=None, evidence=None):
+def search_pages(query, cancel, deadline, *, protected, rank_only=False, expected_provider=None, evidence=None,
+                 owner_search=None):
+    transport = {}
+    if owner_search is not None:
+        from runtime.mission.owner_public_search import SearchMission
+        if type(owner_search) is not SearchMission or expected_provider is not WIBY or not rank_only:
+            raise ExactCallError('OWNER_SEARCH_PROFILE_DENIED')
+        transport = owner_search.index_transport(query, cancel, deadline)
     provider = search_provider()
     if expected_provider is not None and provider != expected_provider:
         raise ExactCallError('SEARCH_PROVIDER_CHANGED')
@@ -769,7 +777,8 @@ def search_pages(query, cancel, deadline, *, protected, rank_only=False, expecte
     params = {'q': query}
     if provider is BRAVE:
         params.update(count=5, result_filter='web', text_decorations='false')
-    observed_url, _, body, truncated = _get(provider.endpoint(params), cancel, deadline, search=True, protected=private)
+    observed_url, _, body, truncated = _get(provider.endpoint(params), cancel, deadline,
+                                           search=True, protected=private, **transport)
     try:
         payload = json.loads(body)
         if truncated:
@@ -802,7 +811,8 @@ def search_pages(query, cancel, deadline, *, protected, rank_only=False, expecte
             seen.add(url)
             rows.append({'url': url, 'title': redact_sensitive_text(title)[:180],
                          'snippet': redact_sensitive_text(snippet)[:350]})
-        results = relevant_results(query, rows, rank_only=rank_only)[:3]
+        ranked = relevant_results(query, rows, rank_only=rank_only)
+        results = ranked[:3] if owner_search is None else owner_search.filter_candidates(ranked)
         if evidence is not None:
             if observed_url != provider.endpoint(params):
                 raise ExactCallError('READ_OBSERVATION_MISMATCH')
