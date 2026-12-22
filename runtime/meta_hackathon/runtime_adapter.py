@@ -153,7 +153,8 @@ SOURCE_FILES += ('runtime/browser_agent/agent_preview_worker.py', 'runtime/missi
                  'runtime/mission/github_qualification.py', 'runtime/mission/github_model_tools.py')
 SOURCE_FILES += ('runtime/browser_agent/public_navigation.py', 'runtime/tools/public_web.py',
                  'runtime/mission/owner_public_read.py',
-                 'runtime/mission/owner_public_search.py',
+                 'runtime/mission/owner_public_search.py', 'runtime/mission/owner_search_live.py',
+                 'runtime/providers/openrouter_catalog.py',
                  'runtime/mission/modular_connect.py', 'runtime/mission/question.py',
                  'runtime/mission/modular_capabilities.py', 'runtime/mission/modular_intent.py',
                  'runtime/mission/intent_planner.py',

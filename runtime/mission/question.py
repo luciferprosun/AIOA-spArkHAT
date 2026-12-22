@@ -75,9 +75,14 @@ def modular_read_question(state_root, *, spark_p1_site_sha256=None, owner_public
 
     if owner_search is not None:
         from runtime.mission.owner_public_search import OfflineSearch, OwnerSearchProfile
-        if type(owner_search) is not OfflineSearch or owner_public_read or spark_p1_site_sha256 is not None:
+        from runtime.mission.owner_search_live import LiveSearch
+        if (type(owner_search) not in (OfflineSearch, LiveSearch) or owner_public_read
+                or spark_p1_site_sha256 is not None):
             raise ExactCallError('OWNER_SEARCH_PROFILE_DENIED')
         owner_search.validate()
+        if type(owner_search) is LiveSearch and (owner_search.root != Path(state_root)
+                                                or owner_search.used.is_set()):
+            raise ExactCallError('OWNER_SEARCH_LIVE_DENIED')
     if type(owner_public_read) is not bool or owner_public_read and spark_p1_site_sha256 is not None:
         raise ExactCallError('OWNER_READ_PROFILE_DENIED')
     root = Path(state_root)
@@ -1219,14 +1224,25 @@ class QuestionMission:
 
             if profile is not None:
                 if path == READ:
+                    if getattr(profile, 'live_search', False):
+                        check_document()
+                        return 200, profile.status(session.identity_sha256)
                     return 200, profile.status()
+                if (path == '/api/mod/stop' and method == 'POST' and payload == {}
+                        and getattr(profile, 'live_search', False)):
+                    profile.ports.stop(profile)
                 if path == READ_APPROVAL and method == 'POST' and payload == {
                         'action': 'revoke', 'profile': profile.name}:
                     check_connection()
+                    if getattr(profile, 'live_search', False):
+                        profile.ports.stop(profile)
                     return 200, profile.revoke()
                 if path in (READ_APPROVAL, CHAT):
                     check_document()
                     profile.current()
+                if (path == READ_APPROVAL and method == 'POST' and getattr(profile, 'live_search', False)
+                        and type(payload) is dict and payload.get('action') == 'authorize-search'):
+                    return profile.ports.authorize(profile, session.identity_sha256, principal, payload)
                 if path == CHAT:
                     return self.runtime.run_owner_public_read(
                         self, token, session, payload, check_document)

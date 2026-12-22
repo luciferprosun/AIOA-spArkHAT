@@ -56,9 +56,9 @@ function answer(count, limit = 5) {
     common_term:count > 1 ? 'neutrin' : '', matching_ids:count > 1 ? sources.map(s => s.id) : []};
 }
 
-function ui(updates = {}) {
+function ui(updates = {}, mode = '') {
   const controls = {}, calls = [], messages = [];
-  let tick, response, finish;
+  let tick, response, finish, acknowledge;
   const panel = element('section'), composer = element('form'), prompt = element('textarea');
   const status = element('p'), receipt = element('pre'), stop = element('button'), send = element('button');
   const context = {document:{body:element('body')}, crypto:{randomUUID:()=>id},
@@ -69,6 +69,11 @@ function ui(updates = {}) {
   const post = async (action, data) => {
     calls.push([action, JSON.parse(JSON.stringify(data))]);
     if (action === 'chat') return new Promise(resolve=>{finish=resolve;});
+    if (data.action === 'authorize-search') {
+      const result = {state:'APPROVED', scope_digest:mode==='wrong' ? digest(0) : data.scope_digest};
+      if (mode === 'pause') return new Promise(resolve=>{acknowledge=()=>resolve(result);});
+      return result;
+    }
     if (action === 'stop') return {state:'STOP_REQUESTED'};
     return {state:data.action === 'revoke' ? 'REVOKED' : data.action === 'deny' ? 'DENIED' : 'APPROVED'};
   };
@@ -77,11 +82,11 @@ function ui(updates = {}) {
     node:element, button:label=>controls[label]=element('button',label), details:()=>element('details'), post,
     panel, heading:element('h1'), composer, prompt, send, stop, log:element('section'), status,
     activity:element('details'), receipt});
-  prompt.value = question;
+  if (updates.transport_scope !== 'LIVE') prompt.value = question;
   const select = composer.querySelector('.composer-actions').children[0];
   const reviewPanel = panel.children.at(-2);
   return {calls, controls, composer, messages, stop, send, reviewPanel, status, receipt, select,
-    finish:result=>finish(result),
+    finish:result=>finish(result), acknowledge:()=>acknowledge(),
     async poll(i, changes={}) { response={...decision(i,Number(select.value)), ...changes}; await tick(); },
     async approve(i) {
       await this.poll(i);
@@ -170,5 +175,114 @@ test('Only TEST, explicit smaller ceiling, no fabricated sources, STOP and revok
     await done;
     assert.equal(x.messages.length,0);
     assert.equal(x.send.disabled,revoke);
+  }
+});
+
+const liveQuestion = 'Compare the distance to the Andromeda Galaxy from two independent sources.';
+const liveModel = 'openai/gpt-4.1-mini';
+function subject() {
+  return {model:liveModel, offline:false, transport_scope:'LIVE', turn:id, prompt:liveQuestion,
+    max_sources:2, max_cost_usd:'0.0336896', max_https:9, upstream:'openai', redirects:0,
+    automatic_retry:false, authorization_sha256:digest(456), scope_digest:digest(457),
+    source:{head:'b'.repeat(40), tree:'c'.repeat(40), seal:digest(131), terms_sha256:'82190cc8ec3346e0dca562f2c70d3fadea88fcb3d5f1163c34bc4e728b0ff2a1'}};
+}
+function liveDecision(i) {
+  const view=subject();
+  return {...decision(i,2), route:'owner-public-search-live', transport:'PUBLIC_GET', max_https:9,
+    max_cost_usd:view.max_cost_usd, upstream:'openai', goal:liveQuestion, model:liveModel,
+    authorization_sha256:view.authorization_sha256, route_sha256:digest(754), source:view.source,
+    source_tree:view.source.tree, arguments:i ? {url:target(i)} : {query:'Andromeda Galaxy'}};
+}
+function liveAnswer() {
+  const res=answer(2,2), view=subject();
+  Object.assign(res, {offline:false, cost_usd:'0.0001152', transport_scope:'LIVE', https_requests:9,
+    qualification:'PENDING_INDEPENDENT_ACCEPTANCE', authorization_sha256:view.authorization_sha256,
+    route_sha256:digest(754), common_term:'light', values:[]});
+  res.sources.forEach((s,i)=>{
+    const text = (i ? '2.54' : '2.5') + ' million light-years';
+    res.lines[i]='“' + text + '”\n' + target(i+1);
+    res.values.push({value:text, ids:[s.id]});
+    Object.assign(s.receipt,{transport_mode:'PUBLIC_GET',render_mode:'NETWORKLESS_CHROMIUM',
+      source_sha:view.source.head,capsule_digest:view.source.seal,guard_truncated:false});
+  });
+  return res;
+}
+async function startLive(c) {
+  const done=c.composer.fire('submit');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(c.calls.length,2);
+  assert.deepEqual(c.calls[0],['read-approval',{action:'authorize-search',scope_digest:subject().scope_digest}]);
+  assert.deepEqual(c.calls[1],['chat',{profile,id,model:liveModel,prompt:liveQuestion,limit:2}]);
+  return {done};
+}
+async function reviewLive(c) {
+  for (let i=0;i<3;i++) {
+    await c.poll(i,liveDecision(i));
+    assert.equal(c.reviewPanel.hidden,false);
+    await c.controls['Zatwierdź jeden odczyt'].fire('click');
+    assert.deepEqual(c.calls[i+2],['read-approval',{action:'approve',review_digest:review(i+1)}]);
+  }
+}
+test('LIVE label and fixed owner scope, offline UI cannot grant public access',async()=>{
+  for (const change of [{model:'openrouter/auto'}, {max_sources:5}, {max_cost_usd:'1'}, {scope_digest:''},
+      {source:{...subject().source,terms_sha256:digest(123)}},
+      {state:'HELD'}, {max_https:10}, {automatic_retry:true}, {upstream:'other'}, {prompt:'new prompt'},
+      {offline:true}, {transport_scope:'TEST'}, {formal_live44:'PASS'}]) {
+    const c=ui({...subject(), ...change});
+    await c.composer.fire('submit');
+    assert.equal(c.calls.length,0);
+  }
+  const c=ui(subject());
+  assert.equal(c.select.disabled,true);
+  assert.match(c.send.textContent,/LIVE/);
+  await c.composer.fire('submit',false);
+  assert.equal(c.calls.length,0);
+  const {done}=await startLive(c);
+  for(const change of [{route:'offline-search'},{transport:'OFFLINE_FIXTURE'}, {source_tree:'f'.repeat(40)},
+      {max_cost_usd:'0'}, {authorization_sha256:digest(789)}, {max_https:11}]) {
+    await c.poll(0,{...liveDecision(0),...change});
+    assert.ok(c.reviewPanel.hidden);
+  }
+  await reviewLive(c);
+  c.finish(liveAnswer());
+  await done;
+  assert.equal(c.messages[0][1],liveQuestion);
+  assert.match(c.messages[1][0],/LIVE/);
+  assert.match(c.status.textContent,/0.0001152 USD/);
+  assert.equal(c.send.disabled,true);
+  await c.composer.fire('submit');
+  assert.equal(c.calls.length,5);
+});
+
+test('LIVE reject inconsistent transport, debit, route, release or cleanup',async()=>{
+  for (const mutate of [r=>r.sources[0].receipt.transport_mode='OFFLINE_FIXTURE',
+    r=>r.sources[0].receipt.render_mode='OFFLINE_NETWORKLESS_CHROMIUM',
+    r=>r.sources[1].receipt.profile_cleanup='SIMULATED', r=>r.sources[1].receipt.source_sha='b',
+    r=>r.common_term='other',r=>r.lines[0]='“new ' + r.lines[0].slice(1),
+    r=>r.qualification='PASS', r=>r.cost_usd='0.0336897',r=>r.route_sha256=digest(876),
+    r=>r.cost_usd='0.03368960000000000001',r=>r.https_requests=10,r=>r.offline=true,r=>r.values.pop()]) {
+    const c=ui(subject()), {done}=await startLive(c);
+    await reviewLive(c);
+    const res=liveAnswer();
+    mutate(res);
+    c.finish(res);
+    await done;
+    assert.equal(c.messages.length,0);
+    assert.equal(c.send.disabled,true);
+    assert.match(c.status.textContent,/wstrzymany/);
+  }
+});
+
+test('LIVE approval loss or STOP before acknowledgment never submits chat', async()=>{
+  for (const stop of [false,true]) {
+    const c=ui(subject(),stop ? 'pause':'wrong');
+    const done=c.composer.fire('submit');
+    if (stop) {
+      await c.stop.fire('click');
+      c.acknowledge();
+    }
+    await done;
+    assert.ok(!c.calls.some(([op])=>op==='chat'));
+    assert.equal(c.send.disabled,true);
   }
 });

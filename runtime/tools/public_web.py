@@ -233,6 +233,8 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
     if origin is not None and pinned is None:
         pinned = set()
     strict_response = pinned is not None or strict_index
+    live_search = offline_wire is None and (strict_index or (
+        owner_grant is not None and owner_grant.turn.owner_search is not None))
     dns_pins = set() if strict_index and pinned is None else pinned
     query_url = url if exact_query and pinned is not None else None
     for _ in range(3):
@@ -285,6 +287,9 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
                 cancel.track_socket(raw_socket)
                 check()
                 raw_socket.settimeout(max(.001, deadline - time.monotonic()))
+                if live_search:
+                    request_admission('GET', url)
+                    check()
                 raw_socket.connect(address)
                 if strict_response and raw_socket.getpeername() != address:
                     raise ExactCallError('WEB_PEER_DENIED')
@@ -297,6 +302,9 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
                 cancel.track_socket(transport)
                 check()
                 if not plaintext:
+                    if live_search:
+                        request_admission('GET', url)
+                        check()
                     transport.do_handshake()
                 target = parsed.path or '/'
                 if parsed.query or url == query_url and '?' in url:
@@ -349,6 +357,7 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
                         lengths = response.headers.get_all('Content-Length', [])
                         encodings = response.headers.get_all('Transfer-Encoding', [])
                         if (len(lengths) + len(encodings) > 1
+                                or live_search and not (lengths or encodings)
                                 or lengths and not re.fullmatch('[0-9]{1,10}', lengths[0])
                                 or encodings and not response.chunked):
                             raise ExactCallError('WEB_RESPONSE_FRAMING_DENIED')
@@ -792,7 +801,11 @@ def search_pages(query, cancel, deadline, *, protected, rank_only=False, expecte
     observed_url, _, body, truncated = _get(provider.endpoint(params), cancel, deadline,
                                            search=True, protected=private, **transport)
     try:
-        payload = json.loads(body)
+        if owner_search is not None and owner_search.live:
+            from providers.tool_calling import strict_json
+            payload = strict_json(body.decode('utf-8'))
+        else:
+            payload = json.loads(body)
         if truncated:
             raise ValueError
         if provider is WIBY:

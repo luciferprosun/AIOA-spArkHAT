@@ -64,6 +64,90 @@ def _routing_ceiling(prices):
     return ceiling
 
 
+class _SearchConnection(http.client.HTTPSConnection):
+    """The owner lane connects only to a validated numeric endpoint, once."""
+
+    def __init__(self, search, host, path, key, deadline, body=None):
+        from runtime.mission.owner_search_live import MODEL, ROUTE
+        from runtime.mission.modular_read import check
+
+        destinations = {'/api/v1/key': 'account', '/api/v1/models/user': 'catalog',
+                        '/api/v1/models/' + MODEL + '/endpoints': 'route'}
+        post = body is not None
+        check(host == 'openrouter.ai' and (not post and path in destinations or
+              post and path == '/api/v1/chat/completions' and type(body) is bytes), ROUTE)
+        check(search.key_hash == hashlib.sha256(key.encode()).digest(), ROUTE)
+        if post:
+            check(search.request_hash == hashlib.sha256(body).hexdigest(), ROUTE)
+        self.name = ('plan', 'select', 'synthesize')[len(search.m.budget.model) - 1] if post else destinations[path]
+        self.path, self.body, self.search, self.started, self.sent = path, body, search, False, False
+        self.until = min(deadline, search.m.native.session_expires)
+        self.token = search.m.cancel
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        tls.load_default_certs()
+        super().__init__(host, 443, timeout=max(.001, self.until - time.monotonic()), context=tls)
+
+    def fence(self):
+        self.token.check(self.until)
+        self.search.guard()
+        self.token.check(self.until)
+        return max(.001, self.until - time.monotonic())
+
+    def connect(self):
+        from runtime.tools import public_web
+        from runtime.mission.modular_read import check
+
+        check(not self.started and self.sock is None and not self.auto_open, 'CONNECT_NO_REPLAY')
+        self.started = True
+        self.search.model_fence()
+        self.search.begin(self.name)
+        self.fence()
+        family, kind, protocol, address = public_web._resolve(
+            self.host, lambda: self.token.check(self.until), pinned=self.search.origin_ips)
+        if self.search.origin_peer is None:
+            self.search.origin_peer = address
+        check(address == self.search.origin_peer, 'WEB_DNS_CHANGED')
+        self.fence()
+        self.sock = public_web.socket.socket(family, kind, protocol)
+        self.token.track_socket(self.sock)
+        self.sock.settimeout(self.fence())
+        self.sock.connect(address)
+        check(self.sock.getpeername() == address, 'WEB_PEER_DENIED')
+        self.fence()
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host, do_handshake_on_connect=False)
+        self.token.track_socket(self.sock)
+        self.sock.settimeout(self.fence())
+        self.sock.do_handshake()
+        check(self.sock.getpeername() == address, 'WEB_PEER_DENIED')
+        self.fence()
+
+    def request(self, method, url, body=None, headers=None, *, encode_chunked=False):
+        from runtime.mission.modular_read import check
+
+        m = self.search.m
+        expected = {'Accept': 'application/json', 'Accept-Encoding': 'identity'}
+        if self.body is not None:
+            expected['Content-Type'] = 'application/json'
+        auth = (headers or {}).get('Authorization', '')
+        check(self.host == 'openrouter.ai' and self.port == 443 and type(auth) is str
+              and auth.startswith('Bearer ') and hashlib.sha256(auth[7:].encode()).digest() == self.search.key_hash
+              and headers == dict(expected, Authorization=auth), 'OWNER_SEARCH_ROUTE_DENIED')
+        with m.profile.host.gate.hold(), m.profile.chat.lock:
+            self.search.model_fence()
+            check(self.started and not self.sent and self.sock is not None and not encode_chunked
+                  and method == ('GET' if self.body is None else 'POST') and url == self.path
+                  and body == self.body and self.search.events[-1] == self.name, 'CONNECT_NO_REPLAY')
+            self.sock.settimeout(self.fence())
+            self.sent = True
+            return super().request(method, url, body, headers)
+
+    def send(self, data):
+        # http.client may split a POST into headers and body. Both remain fenced.
+        self.sock.settimeout(self.fence())
+        return super().send(data)
+
+
 class ModularOpenRouter:
     def __init__(self):
         self._catalog = {}
@@ -197,7 +281,116 @@ class ModularOpenRouter:
         parameter = 'max_completion_tokens' if 'max_completion_tokens' in payload else 'max_tokens'
         payload[parameter] = available
 
-    def generate_cpl(self, request, cancel, deadline, *, model_id, prices, before_send, route_sha256=None):
+    def search_route(self, search):
+        """Use only the scoped catalogue and one exact, newly observed paid route."""
+        from runtime.mission.owner_search_live import CAP, MODEL, ROUTE, LiveTurn
+        from runtime.mission.modular_read import check
+
+        check(type(search) is LiveTurn and search.provider is self and not search.events, ROUTE)
+        search.model_fence()
+        with self._refresh:
+            check(not self._catalog and not self._coding_routes, ROUTE)
+            key = read_openrouter_api_key()
+            search.key_hash = hashlib.sha256(key.encode()).digest()
+            view = discover(lambda: key, scoped=True, guard=search.guard,
+                            required_remaining_usd=CAP, search=search)
+            check(view.get('reason') is None, ROUTE)
+
+            def affordable(record):
+                prices = record['pricing_usd']
+                check(record['price_class'] == 'PAID' and record['pricing_override_count'] == 0
+                      and Decimal(0) < Decimal(prices['prompt']) <= Decimal('0.0000004')
+                      and Decimal(0) < Decimal(prices['completion']) <= Decimal('0.0000016')
+                      and all(p == '0' or k in ('prompt', 'completion') or
+                              k == 'input_cache_read' and Decimal(p) <= Decimal(prices['prompt'])
+                              for k, p in prices.items()), ROUTE)
+
+            model, = [r for r in view['models'] if r['id'] == MODEL]
+            affordable(model)
+            routes = coding_routes(view, MODEL, resolve=lambda: key, guard=search.guard, search=search)
+            exact = [r for r in routes if r['upstream'] == 'openai']
+            check(len(exact) == 1, ROUTE)
+            route, = exact
+            affordable(route)
+            check('max_completion_tokens' in route['supported_parameters'], ROUTE)
+            self._catalog = {MODEL: model}
+            self._coding_routes = {route['route_sha256']: (search.m.native.session_expires, route)}
+            return route
+
+    def generate_search(self, request, search, stage, rows):
+        """Reserve the exact CPL invocation before any DNS, even if the outcome is lost."""
+        from runtime.mission.model_entrypoint import ModelEntrypoint
+        from runtime.mission.modular_read import check
+        from runtime.mission.owner_search_live import MODEL, QUESTION, RESERVES, ROUTE, check_rows, LiveTurn
+
+        check(type(search) is LiveTurn and search.provider is self and stage in (0, 1, 2), ROUTE)
+        m = search.m
+        receipt = None
+        route = self.coding_route(MODEL, m.claim['route_sha256'])
+        prices = route['pricing_usd']
+        check(len(m.budget.model) == stage and not request.invocation.grant.names
+              and request.invocation.turn_id_sha256 == hashlib.sha256(m.turn.turn.encode()).hexdigest()
+              and request.invocation.session_sha256 == hashlib.sha256(m.turn.session.encode()).hexdigest()
+              and request.max_input_tokens == 24576 and request.max_output_tokens == (192, 384, 2048)[stage]
+              and request.max_response_bytes == 32768 and request.timeout_seconds == 8
+              and request.invocation.role.value == ('INTENT_PLANNER', 'BROWSER_PROPOSER', 'SYNTHESIZER')[stage]
+              and request.invocation.phase.value == ('INITIAL', 'AFTER_TOOL', 'FINAL')[stage], ROUTE)
+
+        def reserve(body):
+            nonlocal receipt
+            search.model_fence()
+            check_rows(m, stage, rows)
+            data = json.loads(body)
+            check(receipt is None and set(data) == {'model', 'messages', 'max_completion_tokens', 'provider',
+                                                   'stream', 'n', 'plugins'}
+                  and data['model'] == MODEL and data['n'] == 1 and data['stream'] is False
+                  and data['max_completion_tokens'] == request.max_output_tokens
+                  and data['provider'] == dict(only=['openai'], order=['openai'], require_parameters=True,
+                                               allow_fallbacks=False, max_price=_routing_ceiling(prices))
+                  and data['plugins'] == [{'id': name, 'enabled': False} for name in
+                                          ('web', 'file-parser', 'response-healing')]
+                  and len(data['messages']) == 2 and data['messages'][0]['role'] == 'system'
+                  and data['messages'][1] == dict(role='user', content=json.dumps(dict(
+                      question=QUESTION, limit=2, untrusted_web_data=rows), ensure_ascii=False))
+                  and not re.search(rb'https?://', body, re.I), ROUTE)
+            search.request_hash = hashlib.sha256(body).hexdigest()
+            receipt = dict(ModelEntrypoint.wire(request, body), route_sha256=route['route_sha256'],
+                           authorization_sha256=search.binding)
+            check(not receipt['operations'] and receipt['transport_scope'] == 'LIVE', ROUTE)
+            m.budget.reserve_model(RESERVES[stage], receipt)
+
+        try:
+            result = self.generate_cpl(request, m.cancel, m.native.session_expires, model_id=MODEL,
+                                       prices=prices, route_sha256=route['route_sha256'],
+                                       before_send=reserve, search=search)
+            search.model_fence()
+            usage = result.usage
+            check(receipt is not None and result.transport_scope == 'LIVE' and result.reported_model == MODEL
+                  and result.request_id and result.finish_reason == 'stop' and type(usage) is dict
+                  and 0 < usage.get('prompt_tokens', 0) <= request.max_input_tokens
+                  and 0 < usage.get('completion_tokens', 0) <= request.max_output_tokens
+                  and usage.get('total_tokens') == usage['prompt_tokens'] + usage['completion_tokens']
+                  and result.cost_usd is not None and Decimal(result.cost_usd) >= 0, 'OWNER_SEARCH_MODEL_ACK_UNKNOWN')
+            quoted = (Decimal(prices['prompt']) * usage['prompt_tokens']
+                      + Decimal(prices['completion']) * usage['completion_tokens'])
+            if Decimal(result.cost_usd) > RESERVES[stage]:
+                # Retain even an unexpected reported overrun instead of losing it on rejection.
+                m.budget.settle_model(receipt, 'UNKNOWN', cost=result.cost_usd, usage=usage)
+            check(Decimal(result.cost_usd) <= quoted, 'MOD_AGENT_COST_UNEXPECTED')
+            m.agent._observe(result.request_id, result.cost_usd, usage)
+            check(m.agent._native_model_ack(stage), 'OWNER_SEARCH_MODEL_ACK_UNKNOWN')
+            m.budget.model[stage]['generation_sha256'] = m.agent.generations[stage]['generation_sha256']
+            m.budget.settle_model(receipt, 'OBSERVED', cost=result.cost_usd, usage=usage)
+            return result
+        except Exception as error:
+            reason = error.code if isinstance(error, ExactCallError) else 'OWNER_SEARCH_MODEL_UNKNOWN'
+            if (len(m.budget.model) > stage and m.budget.model[stage]['state'] == 'POST_INTENT'
+                    and reason != 'BROWSER_RECEIPT_WRITE_UNKNOWN'):
+                m.budget.settle_model(receipt, 'UNKNOWN', reason=reason)
+            raise
+
+    def generate_cpl(self, request, cancel, deadline, *, model_id, prices, before_send, route_sha256=None,
+                     search=None):
         """Guard the exact priced CPL wire request at its POST boundary."""
         from runtime.mission.model_entrypoint import ModelEntrypoint
 
@@ -218,8 +411,17 @@ class ModularOpenRouter:
         if len(body) > 32768 or key.encode() in body or contains_sensitive_material(body.decode()):
             raise ExactCallError('MOD_PROTECTED_VALUE')
         receipt = ModelEntrypoint.wire(request, body)
-        raw = _complete(body, key, request.max_response_bytes, cancel, deadline,
-                        before_send=lambda: before_send(body))
+        if search is not None:
+            before_send(body)  # Durable POST_INTENT before the search transport can resolve.
+            raw = _complete(body, key, request.max_response_bytes, cancel, deadline, search=search)
+            response = _object(raw, request.max_response_bytes)
+            usage = response.get('usage')
+            if (response.get('provider') not in ('OpenAI', 'openai') or type(usage) is not dict
+                    or usage.get('is_byok') is not False):
+                raise ExactCallError('OWNER_SEARCH_PROVIDER_UNKNOWN')
+        else:
+            raw = _complete(body, key, request.max_response_bytes, cancel, deadline,
+                            before_send=lambda: before_send(body))
         value = _decode_chat(raw, request, key)
         if value.finish_reason != 'stop' or value.cost_usd is None:
             raise ExactCallError('CPL_CODING_PROVIDER_RECEIPT_REQUIRED')
@@ -465,10 +667,11 @@ def _agent_prices(model):
 
 
 def _complete(body, key, limit, cancel, deadline, *, host=HOST, path='/api/v1/chat/completions',
-              before_send=None):
+              before_send=None, search=None):
     cancel.check(deadline)
-    connection = http.client.HTTPSConnection(host, timeout=max(.001, deadline - time.monotonic()),
-                                             context=ssl.create_default_context())
+    connection = (http.client.HTTPSConnection(host, timeout=max(.001, deadline - time.monotonic()),
+                                              context=ssl.create_default_context())
+                  if search is None else _SearchConnection(search, host, path, key, deadline, body))
     connection.response_class = _SettlementHTTPResponse
     connection.auto_open = 0
     watchdog = threading.Timer(max(.001, deadline - time.monotonic()), cancel.interrupt_transport)
@@ -508,6 +711,8 @@ def _complete(body, key, limit, cancel, deadline, *, host=HOST, path='/api/v1/ch
         raise ExactCallError(code) from None
     finally:
         watchdog.cancel()
+        if search is not None:
+            watchdog.join()
         cancel.detach()
         connection.close()
 

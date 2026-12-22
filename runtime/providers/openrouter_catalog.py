@@ -60,7 +60,7 @@ def _invalid_constant(_):
     raise ValueError('Non-finite JSON')
 
 
-def _read_json(path, key, deadline, guard):
+def _read_json(path, key, deadline, guard, *, search=None):
     limit = {
         KEY_PATH: MAX_KEY_BYTES, MODELS_PATH: MAX_CATALOG_BYTES, SCOPED_MODELS_PATH: MAX_CATALOG_BYTES,
         PINNED_ENDPOINTS_PATH: MAX_KEY_BYTES, PAID_QUESTION_ENDPOINTS_PATH: MAX_KEY_BYTES,
@@ -71,10 +71,15 @@ def _read_json(path, key, deadline, guard):
     if limit is None:
         raise ExactCallError('CATALOG_DESTINATION_DENIED')
     guard()
-    token = CancellationToken()
+    token = CancellationToken() if search is None else search.m.cancel
     token.check(deadline)
-    connection = http.client.HTTPSConnection(HOST, 443, timeout=deadline - time.monotonic(),
-                                             context=ssl.create_default_context())
+    if search is None:
+        connection = http.client.HTTPSConnection(HOST, 443, timeout=deadline - time.monotonic(),
+                                                 context=ssl.create_default_context())
+    else:
+        from .modular_openrouter import _SearchConnection
+        deadline = min(deadline, search.m.native.session_expires)
+        connection = _SearchConnection(search, HOST, path, key, deadline)
     connection.response_class = _SettlementHTTPResponse
     connection.auto_open = 0
     token.attach(connection)
@@ -97,6 +102,10 @@ def _read_json(path, key, deadline, guard):
                 raise ExactCallError('CATALOG_REDIRECT_DENIED')
             if response.status != 200:
                 raise ExactCallError(f'CATALOG_HTTP_{response.status}')
+            if search is not None and (len(response.headers.get_all('Content-Type', [])) != 1
+                                       or response.headers.get_all('Content-Disposition')
+                                       or response.headers.get_all('Content-Range')):
+                raise ExactCallError('CATALOG_RESPONSE_MEDIA_INVALID')
             if (response.headers.get_content_type() != 'application/json'
                     or response.headers.get_all('Content-Encoding', []) not in ([], ['identity'])):
                 raise ExactCallError('CATALOG_RESPONSE_MEDIA_INVALID')
@@ -134,6 +143,8 @@ def _read_json(path, key, deadline, guard):
         raise ExactCallError('CATALOG_JSON_INVALID') from None
     finally:
         watchdog.cancel()
+        if search is not None:
+            watchdog.join()
         token.detach()
         connection.close()
 
@@ -321,7 +332,8 @@ def _require_capacity(payload, minimum):
         raise ExactCallError('MOD_AGENT_BUDGET_UNAVAILABLE') from None
 
 
-def discover(resolve, *, guard=None, review_paid_question=False, scoped=False, required_remaining_usd=None):
+def discover(resolve, *, guard=None, review_paid_question=False, scoped=False, required_remaining_usd=None,
+             search=None):
     """Fetch once in order, and retain only the allowlisted metadata projection."""
     guard = guard if guard is not None else lambda: None
     path = SCOPED_MODELS_PATH if scoped else MODELS_PATH
@@ -332,12 +344,15 @@ def discover(resolve, *, guard=None, review_paid_question=False, scoped=False, r
         guard()
         key = resolve()
         credential = 'BOUND'
-        account = _read_json(KEY_PATH, key, deadline, guard)
+        options = {} if search is None else {'search': search}
+        account = _read_json(KEY_PATH, key, deadline, guard, **options)
         _validate_key_response(account)
+        if search is not None and account['data']['is_free_tier'] is not False:
+            raise ExactCallError('MOD_AGENT_BUDGET_UNAVAILABLE')
         if required_remaining_usd is not None:
             _require_capacity(account, required_remaining_usd)
         authentication = 'AUTHENTICATION_VERIFIED'
-        models, omitted = normalize_models(_read_json(path, key, deadline, guard), credential=key)
+        models, omitted = normalize_models(_read_json(path, key, deadline, guard, **options), credential=key)
         guard()
         if time.monotonic() >= deadline:
             raise ExactCallError('CATALOG_TIMEOUT')
@@ -363,7 +378,7 @@ def discover(resolve, *, guard=None, review_paid_question=False, scoped=False, r
         return catalog_view(source_path=path, reason=error.code, credential=credential, authentication=authentication)
 
 
-def coding_routes(view, model_id, *, resolve, guard=lambda: None):
+def coding_routes(view, model_id, *, resolve, guard=lambda: None, search=None):
     """Observe bounded, paid text routes for the managed Coding and CPL wire."""
     from runtime.memory_patch.contracts.serialization import canonical_sha256
 
@@ -379,7 +394,8 @@ def coding_routes(view, model_id, *, resolve, guard=lambda: None):
         return []
     path = f'{MODELS_PATH}/{model_id}/endpoints'
     key = resolve()
-    payload = _read_json(path, key, time.monotonic() + TIMEOUT_SECONDS, guard)
+    options = {} if search is None else {'search': search}
+    payload = _read_json(path, key, time.monotonic() + TIMEOUT_SECONDS, guard, **options)
     data = payload.get('data') if type(payload) is dict else None
     rows = data.get('endpoints') if type(data) is dict and data.get('id') == model_id else None
     if type(rows) is not list or len(rows) > 64 or any(type(row) is not dict for row in rows):

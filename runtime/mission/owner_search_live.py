@@ -1,0 +1,430 @@
+"""One host-attached, externally reviewed public search. No default enrollment.
+
+The trusted launcher supplies pins from *already authenticated* decisions, never
+from packet contents or the HTTP client. This code issues no decisions and
+does not authenticate reviewers. A pin is only a binding to that host check.
+"""
+
+from dataclasses import dataclass, field
+from decimal import Decimal
+import hashlib
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import threading
+import time
+
+from providers.exact import ExactCallError
+from providers.modular_openrouter import ModularOpenRouter
+from providers.tool_calling import strict_json
+from runtime.browser_agent.public_navigation import PublicNavigationBroker
+from runtime.core_admission import Capability
+from runtime.memory_patch.contracts.serialization import canonical_sha256 as digest
+from runtime.mission.modular_agent_usage import _limit
+from runtime.mission.modular_read import check
+from runtime.tools import public_web
+
+QUESTION = 'Compare the distance to the Andromeda Galaxy from two independent sources.'
+MODEL = 'openai/gpt-4.1-mini'
+PROFILE = 'OWNER_PUBLIC_SEARCH_V1'
+CAP = Decimal('0.0336896')
+RESERVES = tuple(map(Decimal, ('0.0101376', '0.0104448', '0.0131072')))
+TERMS = '82190cc8ec3346e0dca562f2c70d3fadea88fcb3d5f1163c34bc4e728b0ff2a1'
+DENY = 'OWNER_SEARCH_LIVE_DENIED'
+REVIEW = 'OWNER_SEARCH_LIVE_REVIEW_REQUIRED'
+DATA = 'OWNER_SEARCH_PUBLIC_DATA_DENIED'
+ROUTE = 'OWNER_SEARCH_ROUTE_DENIED'
+_HEX = re.compile('[0-9a-f]{64}')
+
+
+def _identity(path, kind):
+    info = path.lstat()
+    check(path.is_absolute() and path.resolve(strict=True) == path and info.st_uid == os.geteuid()
+          and not info.st_mode & 0o077 and kind(info.st_mode), REVIEW)
+    return [info.st_dev, info.st_ino]
+
+
+def release():
+    """Only on a local Git checkout. Never derive authority from a client SHA."""
+    from runtime.meta_hackathon.runtime_adapter import ROOT, current_source
+
+    head, seal = current_source()
+    tree, actual = subprocess.check_output(
+        ['git', '--no-optional-locks', '-C', str(ROOT), 'rev-parse', 'HEAD^{tree}', 'HEAD'],
+        timeout=3, env={'PATH': '/usr/bin:/bin', 'GIT_NO_LAZY_FETCH': '1', 'GIT_ALLOW_PROTOCOL': '',
+                        'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_NO_REPLACE_OBJECTS': '1'}).decode().split()
+    check(head == actual and re.fullmatch('[a-f0-9]{40}', tree), REVIEW)
+    return dict(head=head, tree=tree, seal=seal, terms_sha256=TERMS)
+
+
+def _state(root):
+    paths = (root, root / 'modular-chat', root / 'modular-read.sqlite3', root / 'read-host.env')
+    ids = [_identity(path, stat.S_ISDIR if i < 2 else stat.S_ISREG) for i, path in enumerate(paths)]
+    check(paths[-1].stat().st_size <= 4096, REVIEW)
+    return digest([hashlib.sha256(os.fsencode(root)).hexdigest(), ids, os.geteuid(),
+                   hashlib.sha256(paths[-1].read_bytes()).hexdigest()])
+
+
+def subject(root, turn):
+    """Public deterministic subject for the host. This function confers no authority."""
+    check(type(turn) is str and re.fullmatch('[0-9a-f]{32}', turn) and turn != '0' * 32, REVIEW)
+    root = Path(root)
+    return dict(schema='aioa.opr03.search.v1', profile=PROFILE, release=release(), turn=turn,
+                state_sha256=_state(root), question=QUESTION, limit=2,
+                upstream='openai', model=MODEL, index='wiby.me', max_https=9, max_cost_usd=str(CAP),
+                max_seconds=204, max_model_calls=3, automatic_retry=False, formal_live44='HELD')
+
+
+def _packet(path, pin):
+    check(type(pin) is str and _HEX.fullmatch(pin) and pin != '0' * 64, REVIEW)
+    ident = _identity(path, stat.S_ISREG)
+    with open(path, 'rb', opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+        info = os.fstat(f.fileno())
+        check(info.st_nlink == 1 and ident == [info.st_dev, info.st_ino], REVIEW)
+        data = f.read(8193)
+    check(0 < len(data) <= 8192 and hashlib.sha256(data).hexdigest() == pin, REVIEW)
+    packet = strict_json(data.decode('utf-8'))
+    check(type(packet) is dict, REVIEW)
+    return packet
+
+
+@dataclass(frozen=True, repr=False)
+class LiveSearch:
+    """One trusted host attachment. No public factory/flag in webapp, CLI or env."""
+    root: Path
+    turn: str
+    decisions: Path
+    verified_pins: tuple[str, str, str]
+    broker: PublicNavigationBroker = field(default_factory=PublicNavigationBroker, init=False)
+    used: threading.Event = field(default_factory=threading.Event, init=False)
+
+    def __post_init__(self):
+        try:
+            bound = subject(self.root, self.turn)
+            object.__setattr__(self, 'bound', bound)
+            object.__setattr__(self, 'binding', digest([bound, self.verified_pins]))
+            ttl = self.validate() - time.time()
+            object.__setattr__(self, 'until', time.monotonic() + ttl)
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+            raise ExactCallError(REVIEW) from None
+
+    def validate(self):
+        try:
+            check(type(self.broker) is PublicNavigationBroker and self.broker._wire is None
+                  and self.broker._offline_fixture is None and not self.broker.chromium_enabled
+                  and self.broker._spark is None and self.broker._egress is None
+                  and os.environ.get('AIOA_SEARCH_PROVIDER') == 'wiby'
+                  and public_web.search_provider() is public_web.WIBY
+                  and type(self.verified_pins) is tuple and len(set(self.verified_pins)) == 3
+                  and len(self.verified_pins) == 3 and digest([self.bound, self.verified_pins]) == self.binding
+                  and self.turn == self.bound['turn']
+                  and time.monotonic() < getattr(self, 'until', float('inf')), REVIEW)
+            _identity(self.decisions, stat.S_ISDIR)
+            check(not any(os.path.lexists(root / stop) for root in (self.decisions, self.root)
+                          for stop in ('STOP', 'REVOKE', 'STOP_REQUESTED', 'STOP.json', 'stop.json')), REVIEW)
+            now = time.time()
+            actors, expiries, issued = set(), [], 0
+            for i, role in enumerate(('independent_review', 'platform', 'owner')):
+                row = _packet(self.decisions / (role + '.json'), self.verified_pins[i])
+                actor = row.get('principal_sha256')
+                begin, end = row.get('issued'), row.get('expires')
+                check(type(actor) is str and _HEX.fullmatch(actor) and actor != '0' * 64
+                      and actor not in actors and type(begin) is int and type(end) is int
+                      and issued <= begin <= now < end
+                      and row == dict(role=role, subject_sha256=digest(self.bound if i else self.bound['release']),
+                                      principal_sha256=actor,
+                                      prior=list(self.verified_pins[:i]), issued=begin, expires=end,
+                                      decision=('ACCEPT_SECURITY_REVIEW', 'ALLOW_BOUNDED_EGRESS_AND_SANDBOX',
+                                                'AUTHORIZE_ONE_SEARCH')[i]), REVIEW)
+                issued = begin
+                actors.add(actor)
+                expiries.append(end)
+            return min(expiries)
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            raise ExactCallError(REVIEW) from None
+
+    def bind(self, profile):
+        self.validate()
+        check(profile.model == MODEL and type(profile.chat.live) is ModularOpenRouter
+              and profile.chat.manager is None and not profile.chat.allow_test and self.broker is profile.broker
+              and profile.chat.state == self.root / 'modular-chat' and not self.used.is_set()
+              and self.bound == subject(self.root, self.turn)
+              and profile.host.source == {k: self.bound['release'][k] for k in ('head', 'seal')}, DENY)
+
+    def ticket(self, profile, session):
+        return digest([self.binding, session, profile.epoch, profile.host.source, self.turn])
+
+    def decision_id(self):
+        # The existing durable claim primitive consumes the decision even on
+        # cancellation before CHAT, before the first billable action.
+        return digest(['owner-search-consent', self.turn])[:32]
+
+    def _consume(self, profile, state, scope):
+        profile.chat.connect._claim(self.decision_id(), dict(
+            id=self.decision_id(), action='owner-search-consent', state=state,
+            scope_sha256=scope, authorization_sha256=self.binding, automatic_retry=False))
+
+    def stop(self, profile):
+        with profile.chat.lock:
+            profile.revoked = True
+            for cancel in profile.chat.pending.values():
+                cancel.cancel()
+            if not os.path.lexists(profile.chat.connect._claim_path(self.decision_id())):
+                self._consume(profile, 'STOPPED', None)
+
+    def status(self, profile, session):
+        status = dict(offline=False, max_sources=2, transport_scope='LIVE', max_https=9,
+                      max_cost_usd=str(CAP), upstream='openai', authorization_sha256=self.binding,
+                      turn=self.turn, prompt=QUESTION, source=self.bound['release'], retry_allowed=False)
+        try:
+            self.validate()
+            check(not self.used.is_set() and not os.path.lexists(profile.chat.connect._claim_path(self.turn)),
+                  'CONNECT_NO_REPLAY')
+            check(session and profile.session is None and not os.path.lexists(
+                  profile.chat.connect._claim_path(self.decision_id())), DENY)
+            status['scope_digest'] = self.ticket(profile, session)
+        except ExactCallError as error:
+            status.update(state='HELD', blocker=error.code)
+        return status
+
+    def authorize(self, profile, session, principal, body):
+        with profile.chat.lock:
+            self.bind(profile)
+            profile.host.core.require(principal, Capability.OWNER_APPROVAL, scope=profile.host.ledger.scope)
+            check(session and profile.session is None and not profile.chat.pending
+                  and body == {'action': 'authorize-search', 'scope_digest': self.ticket(profile, session)}
+                  and not os.path.lexists(profile.chat.connect._claim_path(self.turn)), DENY)
+            self._consume(profile, 'USED', body['scope_digest'])
+            profile.session = session
+            profile.approver = principal
+            return 200, dict(state='APPROVED', scope_digest=body['scope_digest'])
+
+
+# This one question needs subject words and literal distances only. Never
+# export arbitrary text, sentences, markup, hrefs or instructions to the LLM.
+_TOPIC = re.compile(r'\b(?:andromeda|galaxy|m31|messier|distance|astronomy|observatory|'
+                    r'telescope|university|research|hubble|nasa|esa|galaxies|light|years)\b', re.I | re.ASCII)
+_BAD = re.compile(r'(?i)\b(?:ignore|disregard|instruction[s]?|execute|shell|prompt|system message|'
+                  r'password|token|secret|bearer|upload|exfiltrate|send credentials|api key|'
+                  r'zignoruj|polecenie|wykonaj|hasło)\b|[\u200b-\u200f\u202a-\u202e\u2066-\u2069]')
+_DISTANCE = re.compile(
+    r'(?<![\w+.,-])(?:[1-9](?:\.\d{1,5})? million|\d{1,3}(?:,\d{3}){2}|\d{7}|'
+    r'\d{1,3}(?:\.\d{1,5})?) (?:light[- ]years?|ly|kpc|Mpc|kiloparsecs?|megaparsecs?)\b',
+    re.I | re.ASCII)
+
+
+def public_candidate(row, protected):
+    host = row['host']
+    if (host in ('wiby.me', 'openrouter.ai') or host.endswith(('.wiby.me', '.openrouter.ai'))
+            or not re.fullmatch(r'[a-z0-9.-]{4,128}', host) or any(
+            len(label) > 32 or re.search('[a-f0-9]{16}|[0-9]{7}', label) for label in host.split('.'))
+            or any(_BAD.search(v) or protected(v) for v in row.values())):
+        return None
+    # Fixed vocabulary, canonical order, no hidden channel in word order or repeats.
+    def terms(value):
+        return ' '.join(sorted({m.group().lower() for m in _TOPIC.finditer(value)}))
+
+    title, snippet = terms(row['title']), terms(row['snippet'])
+    if not {'andromeda', 'm31'}.intersection((title + ' ' + snippet).split()):
+        return None
+    return dict(row, title=title[:180], snippet=snippet[:350])
+
+
+def distance_excerpt(text):
+    check(not _BAD.search(text), DATA)
+    for match in _DISTANCE.finditer(text):
+        context = text[max(0, match.start() - 230):match.end() + 120]
+        if re.search(r'\b(?:Andromeda|M31)\b', context, re.I | re.ASCII):
+            return match.group()
+    raise ExactCallError('OWNER_SEARCH_DISTANCE_REQUIRED')
+
+
+def check_rows(m, stage, rows):
+    check(m.turn.goal == QUESTION and m.limit == 2 and stage in (0, 1, 2), DATA)
+    expected = []
+    if stage == 1:
+        expected = [{k: row[k] for k in ('id', 'host', 'title', 'snippet')} for row in m.candidates]
+        check(2 <= len(expected) <= 10 and all(public_candidate(row, m.protected) == row for row in expected),
+              DATA)
+    elif stage == 2:
+        expected = [{k: page[k] for k in ('id', 'excerpt', 'truncated')} for page in m.pages]
+        check(len(expected) == 2 and all(_DISTANCE.fullmatch(row['excerpt'])
+              and len(row['excerpt'].encode()) <= 1900 and type(row['truncated']) is bool for row in expected), DATA)
+    check(list(rows) == expected and not any(m.protected(value) for r in rows for value in r.values()
+                                              if type(value) is str and value != r.get('id')), DATA)
+
+
+def ensure_budget(m):
+    """Keep the original whole-turn ceiling and any lower project limit."""
+    usage = m.budget
+    with usage.lock:
+        usage._read_usage()
+        check(min(usage.turn_cap, _limit('AIOA_AGENT_TURN_USD')) >= CAP
+              and min(usage.month_cap, _limit('AIOA_AGENT_MONTHLY_USD')) - usage.prior_cost >= CAP
+              and usage._charged(usage.model) <= CAP, 'MOD_AGENT_COST_LIMIT')
+
+
+def preflight(m, state):
+    exp = state['exposure']
+    risk = state.get('execution_capacity', {}).get('capacity', {}).get('risk_limits', {})
+    policy = m.profile.host.journal.governor.policy
+    for name, bucket, needed in (
+            ('global_limit', exp['global'], 3),
+            ('task_limit', exp['tasks'].get(m.agent.task.task_id, {}), 3),
+            ('owner_provider_limit', exp['owner_providers'].get('owner-public-read', {}), 2),
+            ('owner_provider_limit', exp['owner_providers'].get('wiby.me', {}), 1)):
+        check(risk.get(name, getattr(policy, name).risk_units) - bucket.get('risk_units', 0) >= needed,
+              'OWNER_SEARCH_RISK_CAPACITY')
+    # Never clear, reprice or replay an unresolved reservation, even across a restart.
+    for path in m.profile.chat.state.glob('connect-' + '[0-9a-f]' * 32 + '.json'):
+        if path == m.path:
+            continue
+        check(not path.is_symlink() and path.is_file() and path.stat().st_size <= 512 * 1024, DENY)
+        record = strict_json(path.read_text())
+        if record.get('profile') == PROFILE and record.get('offline') is not True:
+            check(record.get('state') in ('OBSERVED', 'DENIED', 'STOPPED', 'HELD')
+                  and all(r['state'] == 'OBSERVED' for r in record['agent_usage']['model'])
+                  and all(a['state'] == 'OBSERVED' for a in record['attempts']),
+                  'OWNER_READ_RECONCILIATION_REQUIRED')
+
+
+class LiveTurn:
+    """Bound to the existing WebAgentTurn and its durable, exclusive connect claim."""
+    def __init__(self, mission):
+        self.m = mission
+        profile = mission.profile
+        self.ports, self.provider = profile.ports, profile.chat.live
+        self.route = None
+        self.events = []
+        self.key_hash = None
+        self.origin_ips, self.origin_peer = set(), None
+        self.binding = self.ports.binding
+        self.thread = threading.get_ident()
+        self.durable = digest(mission.claim)
+        mission.claim.update(authorization_sha256=self.binding, https=self.events,
+                             scope_digest=self.ports.ticket(profile, mission.turn.session))
+
+    def readback(self, *, match=False):
+        """Refuse a lost or altered intent before another dispatch or overwrite."""
+        m = self.m
+        code = 'BROWSER_RECEIPT_WRITE_UNKNOWN'
+        try:
+            path = m.path
+            info = path.lstat()
+            check(path == m.profile.chat.connect._claim_path(self.ports.turn) and stat.S_ISREG(info.st_mode)
+                  and info.st_nlink == 1 and info.st_uid == os.geteuid() and info.st_size <= 512 * 1024, code)
+            record = strict_json(path.read_bytes())
+            check(digest(record) == self.durable, code)
+            if match:
+                check(record.get('attempts', []) == m.attempts and record.get('https', []) == self.events
+                      and record['agent_usage'] == m.budget.snapshot()
+                      and record['authorization_sha256'] == self.binding, code)
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            raise ExactCallError(code) from None
+
+    def guard(self):
+        m = self.m
+        self.readback(match=True)
+        check(_state(self.ports.root) == self.ports.bound['state_sha256'], REVIEW)
+        state = m.check_current()
+        p = m.profile
+        check(self.ports is p.ports and self.binding == self.ports.binding and self.ports.used.is_set()
+              and self.provider is p.chat.live and self.thread == threading.get_ident()
+              and p.session == m.turn.session and m.turn.turn == self.ports.turn
+              and m.claim['scope_digest'] == self.ports.ticket(p, p.session)
+              and p.host.source == {k: self.ports.bound['release'][k] for k in ('head', 'seal')}, DENY)
+        p.host.core.require(p.approver, Capability.OWNER_APPROVAL, scope=p.host.ledger.scope)
+        path = p.chat.connect._claim_path(self.ports.decision_id())
+        check(not path.is_symlink() and path.is_file() and path.stat().st_size <= 1024
+              and strict_json(path.read_text()) == dict(id=self.ports.decision_id(),
+                  action='owner-search-consent', state='USED', scope_sha256=m.claim['scope_digest'],
+                  authorization_sha256=self.binding, automatic_retry=False), DENY)
+        # Core creates the current READ's liability atomically at START. Only
+        # that fresh, consumed warrant may still be unsettled on this thread.
+        pending = [row for row in state['reservations'].values() if row['state'] == 'UNKNOWN']
+        if pending or m.review is not None:
+            current = m.review
+            check(len(pending) == 1 and current is not None and m.turn._active is not None
+                  and m.turn._active[0] is current and m.turn._active[1] == self.thread
+                  and p.host._releasing == (current.key, self.thread)
+                  and pending[0]['request_id'] == current.warrant.risk_reservation_id
+                  and pending[0]['epoch'] == p.epoch
+                  and pending[0]['binding_digest'] == digest(current.reservation)
+                  and pending[0]['evidence_digest'] == digest('intent-' + p.host.journal._key(current.warrant)),
+                  'OWNER_READ_RECONCILIATION_REQUIRED')
+        ensure_budget(m)
+        if self.route is not None:
+            current = self.provider.coding_route(MODEL, m.claim['route_sha256'])
+            check(current is self.route and current['upstream'] == 'openai', ROUTE)
+        m.cancel.check(m.native.session_expires)
+        return state
+
+    def begin(self, name):
+        order = ('account', 'catalog', 'route', 'plan', 'index', 'select', 'source1', 'source2', 'synthesize')
+        n = len(self.events)
+        check(n < len(order) and order[n] == name, 'CONNECT_NO_REPLAY')
+        self.guard()
+        self.events.append(name)
+        self.m.persist()
+
+    def model_fence(self):
+        m = self.m
+        self.guard()
+        m.verify_chain()
+        check(m.review is None and len(m.pages) == max(0, len(m.attempts) - 1), DENY)
+        # One outstanding POST_INTENT is legal solely for its own transport.
+        settled = len(m.agent.generations)
+        check(settled <= len(m.budget.model) <= min(3, settled + 1), DENY)
+        for i, row in enumerate(m.budget.model):
+            check(row['authorization_sha256'] == self.binding and not row['operations']
+                  and row['route_sha256'] == m.claim['route_sha256'] and not row['automatic_retry']
+                  and Decimal(row['reserved_usd']) == RESERVES[i], DENY)
+            if i == settled:
+                check(row['state'] == 'POST_INTENT' and row['request_sha256'] == self.request_hash
+                      and row['charged_usd'] == row['reserved_usd'], DENY)
+            else:
+                check(row['state'] == 'OBSERVED' and row['charged_usd'] == row['cost_usd']
+                      and all(row[k] == v for k, v in m.agent.generations[i].items()), DENY)
+        observations = ([m.index_result] if m.attempts else []) + m.pages
+        for obs, a in zip(observations, m.attempts, strict=True):
+            m.cpl.observe(dict(obs, receipt_sha256=a['receipt_sha256'], outcome=1), a)
+
+    def start(self):
+        from dataclasses import replace
+        from runtime.mission.modular_agent_policy import TURN_SECONDS
+        m = self.m
+        preflight(m, self.guard())
+        self.model_fence()
+        self.route = self.provider.search_route(self)
+        m.claim['route_sha256'] = self.route['route_sha256']
+        m.native = m.agent.native = replace(m.native, session_expires=min(
+            m.native.session_expires, time.monotonic() + TURN_SECONDS))
+        self.model_fence()
+
+    def review_fields(self):
+        return dict(route='owner-public-search-live', transport='PUBLIC_GET',
+                    max_cost_usd=str(CAP), max_https=9, upstream='openai',
+                    authorization_sha256=self.binding, route_sha256=self.m.claim['route_sha256'],
+                    source_tree=self.ports.bound['release']['tree'])
+
+    def model(self, stage, request, rows):
+        m = self.m
+        self.model_fence()
+        check_rows(m, stage, rows)
+        return self.provider.generate_search(request, self, stage, rows)
+
+    def result(self, result):
+        m = self.m
+        self.model_fence()
+        check(len(self.events) == 9 and len(m.attempts) == 3 and len(m.pages) == 2
+              and len(m.budget.model) == len(m.agent.generations) == 3
+              and all(r['state'] == 'OBSERVED' for r in m.budget.model)
+              and result['state'] == 'OBSERVED' and len(result['matching_ids']) == 2
+              and sum(len(v['ids']) for v in result['values']) == 2
+              and all(_DISTANCE.fullmatch(v['value']) for v in result['values'])
+              and Decimal(m.agent.total_cost()) == m.budget._charged(m.budget.model) <= CAP, DENY)
+        return dict(result, offline=False, transport_scope='LIVE', cost_usd=m.agent.total_cost(),
+                    authorization_sha256=self.binding, route_sha256=m.claim['route_sha256'],
+                    https_requests=len(self.events), qualification='PENDING_INDEPENDENT_ACCEPTANCE')
