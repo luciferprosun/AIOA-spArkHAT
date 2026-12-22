@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from d9_support import owner
+from d9_support import offline_dom, owner
 from providers import modular_openrouter
 from providers.exact import ExactCallError
 from runtime import webapp
@@ -266,6 +266,7 @@ def test_named_spark_uses_native_warrant_after_offline_fixture(combined, p1_fixt
     monkeypatch.setattr(broker, '_spark', q.modular.spark_p1)
     monkeypatch.setattr(broker, '_wire', combined.wire)
     monkeypatch.setattr(PublicNavigationBroker, 'spark_enabled', property(lambda instance: instance is broker))
+    dom = offline_dom(combined, monkeypatch, PAGE.rsplit('/', 1)[0] + '/details')
     combined.wire.responses = [combined.wire.ok(
         f'<title>{MARKER}</title>Visible fixture evidence <a href="/details">Details</a>'.encode())]
 
@@ -274,7 +275,7 @@ def test_named_spark_uses_native_warrant_after_offline_fixture(combined, p1_fixt
         assert MARKER.encode() in body and (mime, url, source, site) == ('text/html', PAGE, broker._source, SITE)
         assert combined.claim()['execution']['attempts'][-1]['state'] == 'DISPATCH_INTENT'
         return {'title': MARKER, 'text': 'Visible fixture evidence', 'full_text': 'Visible fixture evidence',
-                'truncated': False}
+                'truncated': False, 'dom': dom}
 
     monkeypatch.setattr(document, 'render', fixture_render)
     proposal = tool(name, {'url': PAGE, 'task': task(GOAL, [(GOAL, spark.READ, 'READ')])})

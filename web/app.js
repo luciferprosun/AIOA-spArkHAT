@@ -3072,9 +3072,9 @@ function mountReadReview({node, button, details, get, post, status}) {
     active = null;
     clear();
   }
-  function start(id) {
+  function start(id, owner = null) {
     stop();
-    if (/^[0-9a-f]{32}$/.test(id)) active = {id, used: new Set(), reading: false, writing: false};
+    if (/^[0-9a-f]{32}$/.test(id)) active = {id, owner, used: new Set(), reading: false, writing: false};
   }
   function entry(name, value) {
     const field = node('div');
@@ -3106,6 +3106,13 @@ function mountReadReview({node, button, details, get, post, status}) {
     const hash = data.review_digest;
     const expires = Date.parse(data.expires);
     if (data.state !== 'REVIEW_REQUIRED' || data.turn !== task.id || task.used.has(hash) || !pairScope(data)
+        || (task.owner ? (task.used.size || data.lane !== 'OWNER_PUBLIC_READ_V1' || data.tool !== 'owner_public_read'
+          || data.provider !== 'owner-public-read' || data.goal !== task.owner.url
+          || data.method !== 'GET' || data.redirects !== 0 || data.model_calls !== 0 || data.nominal_usd !== '0'
+          || data.route !== 'networkless-chromium' || data.model !== task.owner.model
+          || data.target !== task.owner.url || data.arguments?.url !== task.owner.url
+          || data.transport !== (task.owner.url.startsWith('http://') ? 'HTTP_PLAINTEXT' : 'HTTPS')
+          || data.formal_live44 !== false || data.spark_pair) : data.lane === 'OWNER_PUBLIC_READ_V1')
         || !/^sha256:[0-9a-f]{64}$/.test(hash) || !Number.isFinite(expires) || expires <= Date.now()
         || ![data.target, data.tool, data.provider, data.scope, data.task, data.model, data.route,
           data.nominal_usd, data.source?.head, data.source?.seal].every(s => typeof s === 'string' && s)
@@ -3149,6 +3156,11 @@ function mountReadReview({node, button, details, get, post, status}) {
       audit.append(entry('Referencja linku', link.reference), entry('Odcisk pierwszego widoku', link.snapshot),
         entry('Pokwitowanie pierwszego odczytu', link.receipt));
     }
+    if (task.owner) {
+      panel.append(node('strong', data.transport === 'HTTP_PLAINTEXT'
+        ? 'Uwaga! HTTP przesyła adres i treść bez szyfrowania. Wybierz HTTPS, jeśli jest dostępny.'
+        : 'HTTPS · jeden GET bez przekierowań. Chromium działa bez sieci.'));
+    }
     panel.append(node('strong', 'Jeden odczyt • decyzja Ownera'), entry('Cel odczytu', data.target),
       entry('Argumenty', data.arguments), entry('Narzędzie', data.tool), entry('Dostawca', data.provider),
       entry('Model i trasa', [data.model, data.route]), entry('Koszt odczytu (USD)', data.nominal_usd),
@@ -3160,6 +3172,7 @@ function mountReadReview({node, button, details, get, post, status}) {
       if (Date.now() >= expires) { clear(); return; }
       task.used.add(hash);
       task.writing = true;
+      if (task.owner && action === 'approve') task.owner.approval = hash;
       clear();
       try {
         const result = await post('read-approval', {action, review_digest: hash});
@@ -3337,6 +3350,105 @@ function mountPairReview({node, button, get, post, status, controls, isolated}) 
   return {panel, stop, begin, watch, busy: () => Boolean(task?.watching)};
 }
 
+function mountOwnerPublicRead({view, node, button, details, post, panel, heading, composer, prompt,
+                               send, stop, log, status, activity, receipt}) {
+  for (const child of document.body.children) child.hidden = true;
+  const review = mountReadReview({node, button, details, get: jsonFetch, post, status});
+  const revoke = button('Odwołaj profil');
+  const profile = view.profile;
+  let disabled = view.state !== 'REVIEW_REQUIRED' || view.formal_live44 !== 'HELD' || !view.model;
+  let stopping = false;
+  let active = null;
+  const note = node('p', 'Odczyt prywatny · 1 adres · bez wywołań modelu i przekierowań. '
+    + 'Treść strony jest niezaufana. Formalny LIVE44 pozostaje wstrzymany.');
+  composer.querySelector('label[for="prompt-input"]').textContent = 'Adres publicznego dokumentu';
+  composer.querySelector('.hint').textContent = 'Preferuj HTTPS. Pomiń parametry, dane logowania i tokeny.';
+  composer.querySelector('.composer-actions').append(stop, revoke);
+  prompt.value = '';
+  prompt.placeholder = 'https://…';
+  prompt.spellcheck = false;
+  prompt.maxLength = 1024;
+  prompt.autocomplete = 'off';
+  send.textContent = 'Sprawdź zakres odczytu';
+  stop.disabled = true;
+  send.disabled = revoke.disabled = disabled;
+  if (disabled) status.textContent = 'Profil jest wyłączony. ' + (view.blocker || view.state);
+  async function halt(event, permanent) {
+    if (!event.isTrusted || disabled || (!permanent && (!active || stopping))) return;
+    stopping = true;
+    if (active) active.stopped = true;
+    review.stop();
+    disabled = permanent;
+    stop.disabled = send.disabled = true;
+    if (permanent) revoke.disabled = true;
+    try {
+      const result = await post(permanent ? 'read-approval' : 'stop', permanent ? {action: 'revoke', profile} : {});
+      if (result.state !== (permanent ? 'REVOKED' : 'STOP_REQUESTED')) throw Error();
+      if (permanent || !disabled) {
+        status.textContent = permanent ? 'Profil odwołany w tej instancji.' : 'Core przyjął STOP. Wynik wstrzymany.';
+      }
+    } catch {
+      disabled = true;
+      status.textContent = 'Brak potwierdzenia. Wstrzymano kolejne odczyty.';
+    } finally {
+      stopping = false;
+      if (!active) send.disabled = prompt.readOnly = disabled;
+    }
+  }
+  stop.addEventListener('click', event => halt(event, false));
+  revoke.addEventListener('click', event => halt(event, true));
+  composer.addEventListener('submit', async event => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!event.isTrusted || active || disabled || send.disabled) return;
+    const url = prompt.value.trim();
+    const id = crypto.randomUUID().replaceAll('-', '');
+    const model = view.model;
+    active = {stopped: false, url, model, approval: null};
+    send.disabled = prompt.readOnly = true;
+    stop.disabled = false;
+    activity.hidden = true;
+    receipt.textContent = '';
+    status.textContent = 'Sprawdzam adres. Wywołanie wymaga Twojej decyzji.';
+    review.start(id, active);
+    const poll = setInterval(review.poll, 500);
+    try {
+      const result = await post('chat', {id, profile, url, model});
+      if (active.stopped) return;
+      const r = result.receipt, doc = result.observation;
+      if (result.profile !== profile || result.model_calls !== 0 || r?.profile !== profile
+          || !active.approval || r.review_sha256 !== active.approval || r.operation !== 'owner_public_read'
+          || r.transport !== (url.startsWith('http://') ? 'BROKER_HTTP_PLAINTEXT' : 'MEDIATED_HTTPS_DOCUMENT')
+          || r.request_id !== id || r.state !== 'OBSERVED' || r.formal_live44 !== 'HELD'
+          || r.automatic_retry !== false || r.worker_closed !== true || r.transport_closed !== true
+          || r.method !== 'GET' || r.redirects !== 0 || r.render_mode !== 'NETWORKLESS_CHROMIUM'
+          || r.transport_mode !== 'PUBLIC_GET' || r.profile_cleanup !== 'VERIFIED' || !r.chromium_launched
+          || !/^[a-f0-9]{64}$/.test(r.receipt_sha256) || doc?.final_url !== url
+          || doc.authority !== 'ADVISORY_ONLY' || doc.render_mode !== r.render_mode
+          || doc.content_is_untrusted !== true || doc.can_authorize_effects !== false
+          || typeof doc.truncated !== 'boolean' || !/^[a-f0-9]{64}$/.test(doc.document_sha256)
+          || doc.truncated !== r.truncated || doc.document_sha256 !== r.document_sha256
+          || typeof doc.text !== 'string' || typeof doc.title !== 'string') throw Error('OWNER_RECEIPT_DENIED');
+      addMessage('You', url);
+      addMessage('AIOA spArkHAT · niezaufany tekst strony', [doc.title, doc.text].filter(Boolean).join('\n\n'));
+      status.textContent = 'Chromium zamknięte. ' + (doc.truncated ? 'Wynik został skrócony.' : 'Odczytano fragment DOM.');
+      receipt.textContent = JSON.stringify({receipt: r, read: result.read}, null, 2);
+      activity.hidden = false;
+      prompt.value = '';
+    } catch (error) {
+      if (!active.stopped) status.textContent = 'Odczyt wstrzymany · ' + error.message + ' · bez ponowienia.';
+    } finally {
+      clearInterval(poll);
+      review.stop();
+      active = null;
+      stop.disabled = true;
+      send.disabled = prompt.readOnly = disabled || stopping;
+    }
+  }, true);
+  panel.append(heading, note, log, composer, status, review.panel, activity);
+  document.body.append(panel);
+}
+
 async function mountModularChat() {
   function node(tag, value = '') {
     const element = document.createElement(tag);
@@ -3380,6 +3492,11 @@ async function mountModularChat() {
     method: 'POST', body: JSON.stringify(data)
   });
   const view = await jsonFetch('/api/mod/status');
+  if (view.profile === 'OWNER_PUBLIC_READ_V1') {
+    mountOwnerPublicRead({view, node, button, details, post, panel, heading, composer, prompt,
+                          send, stop, log, status, activity, receipt});
+    return;
+  }
   if (view.private_lab) {
     const lab = view.private_lab;
     for (const child of document.body.children) child.hidden = true;
@@ -4450,7 +4567,7 @@ async function bootstrap() {
       state.sessionToken = savedModularSession;
       try {
         const view = await jsonFetch('/api/mod/status');
-        if (view.modes) {
+        if (view.modes || view.profile === 'OWNER_PUBLIC_READ_V1') {
           await mountModularChat();
           return;
         }

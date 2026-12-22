@@ -341,6 +341,26 @@ class AgentRuntime:
             cancel.check(session.expires)
             return turn.answer(result, cancel)
 
+    def run_owner_public_read(self, question, token, session, body, guard):
+        """One reviewed GET through this Core. No model or shell dispatch."""
+        from providers.exact import ExactCallError
+        from runtime.mission.owner_public_read import OwnerReadProfile
+
+        profile = question.owner_public_read
+
+        def current():
+            guard()
+            self._check_cpl_safeguards()
+            if (self._agent_closed or self._nonzero_closed or not self._inspection_only
+                    or self._memory_patch_admission is not question.core or question.runtime is not self
+                    or self.executor is not None or self._spark_turn is not None or self._read_agent is not None
+                    or type(profile) is not OwnerReadProfile or profile is not question.owner_public_read):
+                raise ExactCallError('OWNER_READ_PROFILE_DENIED')
+            profile.current()
+
+        current()
+        return profile.read(token, session, body, current)
+
     def run_spark_program(self, question, program, session, body, expires, protected, guard, dispatch):
         from providers.exact import ExactCallError
         from runtime.mission.spark_journey import CoreTurn

@@ -60,7 +60,7 @@ def _question_operator_token(root):
 
 
 @contextmanager
-def modular_read_question(state_root, *, spark_p1_site_sha256=None):
+def modular_read_question(state_root, *, spark_p1_site_sha256=None, owner_public_read=False):
     """Own the private local READ composition for webapp or an in-process runner."""
     from providers.openrouter_catalog import EXACT_MODEL_DENIED, MODEL_ID
     from runtime.browser_agent.public_navigation import PublicNavigationBroker
@@ -73,6 +73,8 @@ def modular_read_question(state_root, *, spark_p1_site_sha256=None):
     from runtime.red_hat.native_stop_gate import NativeStopCasGate, StopGateUnavailable, bind_transaction_runner
     from runtime.secret_redaction import contains_sensitive_material
 
+    if type(owner_public_read) is not bool or owner_public_read and spark_p1_site_sha256 is not None:
+        raise ExactCallError('OWNER_READ_PROFILE_DENIED')
     root = Path(state_root)
     _question_operator_token(root)
     risk_keys = ('TASK_RISK_UNITS', 'PROVIDER_RISK_UNITS', 'GLOBAL_RISK_UNITS')
@@ -131,6 +133,9 @@ def modular_read_question(state_root, *, spark_p1_site_sha256=None):
                 if governor.inspect(core.local_operator(Capability.READ))['kill']:
                     raise ExactCallError('READ_EPOCH_CHANGED')
                 question._read_epoch = governor.start_epoch(core.local_operator(Capability.MANAGE))
+            if owner_public_read:
+                from runtime.mission.owner_public_read import OwnerReadProfile
+                question.owner_public_read = OwnerReadProfile(question)
         except (MemoryPatchError, OSError, StopGateUnavailable):
             raise ExactCallError('READ_HOST_START_HELD') from None
         yield question
@@ -184,6 +189,7 @@ class QuestionMission:
 
         read_host = None
         self._read_epoch = None
+        self.owner_public_read = None
         if modular_read_only and modular_read_journal is None:
             raise ExactCallError('READ_PROFILE_DENIED')
         if modular_read_journal is not None:
@@ -1085,6 +1091,13 @@ class QuestionMission:
 
             if not (method == 'GET' and path in READS or method == 'POST' and path in WRITES):
                 raise ExactCallError('MOD_ROUTE_DENIED')
+            profile = self.owner_public_read
+            if profile is not None:
+                from runtime.mission.modular_chat import READ, PROGRESS
+                if path not in (CHAT, READ, READ_APPROVAL, PROGRESS, '/api/mod/stop'):
+                    raise ExactCallError('OWNER_READ_PROFILE_DENIED')
+            elif path == CHAT and type(payload) is dict and 'profile' in payload:
+                raise ExactCallError('OWNER_READ_PROFILE_DISABLED')
             p1 = self.modular.spark_p1 if self.modular.read_only else None
             p1_request = p1 is not None and path == SPARK_P1
             p1_stop = method == 'POST' and path == SPARK_P1 and payload == {'action': 'stop'}
@@ -1197,6 +1210,19 @@ class QuestionMission:
                 return 200, report.run(session.identity_sha256, payload['turn_id'], payload['review_digest'],
                                        execute_report)
 
+            if profile is not None:
+                if path == READ:
+                    return 200, profile.status()
+                if path == READ_APPROVAL and method == 'POST' and payload == {
+                        'action': 'revoke', 'profile': profile.name}:
+                    check_connection()
+                    return 200, profile.revoke()
+                if path in (READ_APPROVAL, CHAT):
+                    check_document()
+                    profile.current()
+                if path == CHAT:
+                    return self.runtime.run_owner_public_read(
+                        self, token, session, payload, check_document)
             if path == READ_APPROVAL:
                 check_connection()
                 return self.modular.read_host.request(session.identity_sha256, principal, method, payload)

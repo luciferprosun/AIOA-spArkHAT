@@ -231,18 +231,36 @@ _DOCUMENT_READBACK = r"""(()=>{
     const title=Array.from(document.title),text=Array.from(selected),guard=Array.from(full);
     return {url:location.href,binding:document.querySelector('meta[name="aioa-document-binding"]')?.content||"",
         title:title.slice(0,%d).join(""),text:text.slice(0,%d).join(""),
+        lengths:{title:title.length,text:text.length,full_text:guard.length},
         full_text:guard.slice(0,%d).join(""),truncated:title.length>%d||text.length>%d};
 })()""" % (TITLE_LIMIT,TEXT_LIMIT,TEXT_LIMIT,TITLE_LIMIT,TEXT_LIMIT)
 
 
+def _owner_limits():
+    """Lower inherited limits inside the disposable namespace only."""
+    import resource
+
+    for kind, ceiling in ((resource.RLIMIT_CORE, 0), (resource.RLIMIT_CPU, 7),
+                          (resource.RLIMIT_FSIZE, 32 << 20), (resource.RLIMIT_NOFILE, 512)):
+        soft, hard = resource.getrlimit(kind)
+        resource.setrlimit(kind, tuple(ceiling if v == resource.RLIM_INFINITY else min(v, ceiling)
+                                       for v in (soft, hard)))
+
+
 def render_document(content_type, binding, body_sha256):
     _require_containment()
+    owner_read = os.environ.get('AIOA_DOCUMENT_PROFILE') == 'OWNER_PUBLIC_READ_V1'
+    if owner_read:
+        _owner_limits()
     with Path('/document-response').open('rb') as response:
         body = response.read(DOCUMENT_LIMIT + 1)
     if hashlib.sha256(body).hexdigest() != body_sha256:
         raise ValueError('DOCUMENT_BODY_MISMATCH')
     DOCUMENT_FILE.write_text(passive_document(body, content_type, binding), encoding='utf-8')
-    with subprocess.Popen(_CHROME_PIPE, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+    command = _CHROME_PIPE
+    if owner_read:
+        command = (*command[:-1], '--renderer-process-limit=1', '--js-flags=--max-old-space-size=96', command[-1])
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
         try:
             cdp = DevTools(process)
             _attach(cdp)
@@ -263,6 +281,8 @@ def render_document(content_type, binding, body_sha256):
         finally:
             if process.poll() is None:
                 process.kill()
+    if not owner_read:
+        del page['lengths']
     return {**page, 'body_sha256': body_sha256, 'closed': True}
 
 

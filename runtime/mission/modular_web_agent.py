@@ -133,6 +133,14 @@ class WebAgentTurn:
         progress('TOOL_RESULT', 'web_fetch', readback.receipt['transport'])
         return readback
 
+    def run_owner_read(self, grant, protected, progress):
+        """Return a passive observation only. No planner, provider or tool continuation."""
+        scope, _ = self.bound_document
+        if scope is not grant.request:
+            raise ExactCallError('OWNER_READ_SCOPE_DENIED')
+        progress('RUNNING_TOOL', public_web.OWNER_READ)
+        return self._read_document(grant.cancel, grant.deadline, protected, progress)
+
     def run_public_read(self, cancel, protected_values, progress):
         scope, _ = self.bound_document
         deadline = time.monotonic() + 10

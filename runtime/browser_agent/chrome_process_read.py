@@ -71,6 +71,8 @@ def _collect_output(process, cancel, deadline, max_bytes):
         while True:
             require(not cancel.cancelled, 'BROWSER_STOPPED')
             require(time.monotonic() < deadline, 'BROWSER_TIMEOUT_UNKNOWN')
+            if type(cancel) is ChromiumLifecycle and cancel._owner_grant is not None:
+                cancel._owner_grant.check_resources()
             # Keep ownership of the leader until cleanup. Pipe EOF proves no
             # more output and gives no information about process termination.
             exited = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
@@ -91,7 +93,8 @@ def _collect_output(process, cancel, deadline, max_bytes):
 class ChromiumLifecycle:
     """One Core invocation, with STOP linearized against both launch gates."""
 
-    def __init__(self, parent_cancel=None):
+    def __init__(self, parent_cancel=None, *, owner_grant=None):
+        self._owner_grant = owner_grant
         self._lock = threading.Lock()
         self._stopped = threading.Event()
         self._parent_cancel = parent_cancel
@@ -107,6 +110,8 @@ class ChromiumLifecycle:
             self._stopped.set()
 
     def authorize_launch(self, deadline):
+        if self._owner_grant is not None:
+            self._owner_grant.check()
         with self._lock:
             require(not self.cancelled, 'BROWSER_STOPPED')
             require(time.monotonic() < deadline, 'BROWSER_TIMEOUT_UNKNOWN')
@@ -114,6 +119,14 @@ class ChromiumLifecycle:
             self.cleanup = 'UNKNOWN'
 
     def release(self, gate, deadline):
+        if self._owner_grant is not None:
+            with self._owner_grant.fence:
+                self._owner_grant.check()
+                self._release(gate, deadline)
+        else:
+            self._release(gate, deadline)
+
+    def _release(self, gate, deadline):
         with self._lock:
             require(not self.cancelled, 'BROWSER_STOPPED')
             require(time.monotonic() < deadline, 'BROWSER_TIMEOUT_UNKNOWN')
@@ -441,6 +454,17 @@ def agent_preview_blocker():
     return None
 
 
+def owner_document_blocker():
+    """Reject an incomplete Linux Python build before any owner DNS or GET."""
+    if (not callable(getattr(os, 'memfd_create', None)) or not callable(getattr(os, 'pidfd_open', None))
+            or not callable(getattr(signal, 'pidfd_send_signal', None))
+            or any(not hasattr(os, flag) for flag in ('MFD_ALLOW_SEALING', 'MFD_CLOEXEC'))
+            or any(not hasattr(fcntl, flag) for flag in ('F_ADD_SEALS', 'F_SEAL_WRITE', 'F_SEAL_GROW',
+                                                         'F_SEAL_SHRINK', 'F_SEAL_SEAL'))):
+        return 'CHROME_LOCAL_PRIMITIVES_UNAVAILABLE'
+    return None
+
+
 def _sealed_input(stack, name, data):
     fd = os.memfd_create(name, os.MFD_ALLOW_SEALING | os.MFD_CLOEXEC)
     handle = stack.enter_context(os.fdopen(fd, 'w+b'))
@@ -452,7 +476,8 @@ def _sealed_input(stack, name, data):
     return fd
 
 
-def render_broker_document(body, content_type, binding, source, *, cancel, deadline, fixture_runner=None):
+def render_broker_document(body, content_type, binding, source, *, cancel, deadline, fixture_runner=None,
+                           owner_grant=None):
     """Run the source-sealed worker and require a bound acknowledgement after cleanup."""
     from runtime.meta_hackathon.runtime_adapter import current_source, sealed_source_path
 
@@ -470,7 +495,13 @@ def render_broker_document(body, content_type, binding, source, *, cancel, deadl
     except (OSError, ValueError, subprocess.SubprocessError):
         raise BrowserReadError('CHROME_SOURCE_SEAL_DENIED') from None
     body_sha256 = hashlib.sha256(body).hexdigest()
-    lifecycle = ChromiumLifecycle(cancel)
+    lifecycle = ChromiumLifecycle(cancel, owner_grant=owner_grant)
+    profile = _PRIVATE_PROFILE
+    if owner_grant is not None:
+        # --size applies to the following tmpfs, including HOME and the new profile.
+        i = profile.index('--tmpfs')
+        profile = ['--setenv', 'AIOA_DOCUMENT_PROFILE', 'OWNER_PUBLIC_READ_V1',
+                   *profile[:i], '--size', str(128 << 20), *profile[i:]]
     runner = run_bounded if fixture_runner is None else fixture_runner
     with ExitStack() as stack:
         try:
@@ -479,7 +510,7 @@ def render_broker_document(body, content_type, binding, source, *, cancel, deadl
             argv = [
                 *_networkless_browser_argv(), '--setenv', 'AIOA_HOST_NETNS', os.readlink('/proc/self/ns/net'),
                 '--ro-bind-data', str(worker_fd), '/document_worker.py',
-                '--ro-bind-data', str(body_fd), '/document-response', *_PRIVATE_PROFILE,
+                '--ro-bind-data', str(body_fd), '/document-response', *profile,
                 '--', '/usr/bin/python3', '-I', '-S', '-B', '-c', _CHROME_ENTRY,
                 '/usr/bin/python3', '-I', '-S', '-B', '/document_worker.py',
                 '--document', content_type, binding, body_sha256,
@@ -502,14 +533,25 @@ def render_broker_document(body, content_type, binding, source, *, cancel, deadl
         result = json.loads(raw)
     except (ValueError, RecursionError):
         raise BrowserReadError('CHROME_DOCUMENT_READBACK_UNKNOWN') from None
-    require(type(result) is dict and set(result) == {
-                'url', 'binding', 'body_sha256', 'title', 'text', 'full_text', 'truncated', 'closed'}
+    fields = {'url', 'binding', 'body_sha256', 'title', 'text', 'full_text', 'truncated', 'closed'}
+    if owner_grant is not None:
+        fields.add('lengths')
+    require(type(result) is dict and set(result) == fields
             and result['url'] == agent_preview_worker.DOCUMENT_URL and result['binding'] == binding
             and result['body_sha256'] == body_sha256 and result['closed'] is True
             and type(result['title']) is str and len(result['title']) <= agent_preview_worker.TITLE_LIMIT
             and type(result['text']) is str and len(result['text']) <= agent_preview_worker.TEXT_LIMIT
             and type(result['full_text']) is str and len(result['full_text']) <= agent_preview_worker.TEXT_LIMIT
             and type(result['truncated']) is bool, 'CHROME_DOCUMENT_READBACK_UNKNOWN')
+    if owner_grant is not None:
+        lengths = result['lengths']
+        limits = {'title': agent_preview_worker.TITLE_LIMIT, 'text': agent_preview_worker.TEXT_LIMIT,
+                  'full_text': agent_preview_worker.TEXT_LIMIT}
+        require(type(lengths) is dict and set(lengths) == set(limits)
+                and all(type(lengths[k]) is int and 0 <= lengths[k] <= 4 * agent_preview_worker.DOCUMENT_LIMIT
+                        and len(result[k]) == min(lengths[k], cap) for k, cap in limits.items())
+                and result['truncated'] == any(lengths[k] > limits[k] for k in ('title', 'text')),
+                'CHROME_DOCUMENT_READBACK_UNKNOWN')
     return result
 
 

@@ -381,6 +381,85 @@ class PublicNavigationBroker:
             raise ExactCallError('BROWSER_READBACK_DENIED')
         return readback
 
+    def _owner_mode(self, grant):
+        from runtime.mission.owner_public_read import OwnerGrant
+
+        if (type(grant) is not OwnerGrant or grant.profile.broker is not self
+                or self._spark is not None or self._egress is not None
+                or self._chromium and not self.offline_chromium):
+            raise ExactCallError('OWNER_READ_PROFILE_DENIED')
+        if self.offline_chromium:
+            return 'OFFLINE_FIXTURE'
+        return 'OFFLINE_NETWORKLESS_CHROMIUM' if self._wire is not None else 'NETWORKLESS_CHROMIUM'
+
+    def _owner_receipt(self, grant, doc, content_type, lengths):
+        request = grant.request
+        mode = self._owner_mode(grant)
+        binding = grant.binding(content_type, doc.document_sha256, self._source, mode)
+        receipt = {
+            'profile': public_web.OWNER_PROFILE, 'operation': public_web.OWNER_READ,
+            'state': 'OBSERVED', 'request_id': request.request_id, 'request_sha256': request.digest,
+            'review_sha256': grant.review.warrant.approval_digest, 'binding_sha256': binding,
+            'source_sha': self._source[0], 'capsule_digest': self._source[1],
+            'transport': 'BROKER_HTTP_PLAINTEXT' if request.url.startswith('http://') else TRANSPORT,
+            'transport_mode': 'OFFLINE_FIXTURE' if self._wire is not None else 'PUBLIC_GET',
+            'transport_closed': True, 'method': 'GET', 'redirects': 0, 'automatic_retry': False,
+            'render_mode': mode, 'chromium_launched': mode != 'OFFLINE_FIXTURE', 'worker_closed': True,
+            'profile_cleanup': 'SIMULATED' if mode == 'OFFLINE_FIXTURE' else 'VERIFIED',
+            'formal_live44': 'HELD', 'content_type': content_type, 'document_sha256': doc.document_sha256,
+            'data_sha256': canonical_sha256(asdict(doc)), 'dom_codepoints': dict(lengths),
+            'truncated': doc.truncated, 'guard_truncated': lengths['full_text'] > _MAX_TEXT,
+        }
+        return {**receipt, 'receipt_sha256': canonical_sha256(receipt)}
+
+    def render_owner(self, grant, *, protected):
+        """One reviewed origin document. Never enables the generic renderer or Spark."""
+        mode = self._owner_mode(grant)
+        self._check_source()
+        request = grant.request
+        grant.begin()
+        url, kind, body = public_web.fetch_origin_document(
+            request.url, request.origin, grant.cancel, grant.deadline, protected=protected,
+            offline_wire=grant.profile.wire, owner_grant=grant)
+        grant.admit('GET', url)
+        digest = hashlib.sha256(body).hexdigest()
+        binding = grant.binding(kind, digest, self._source, mode)
+        try:
+            ack = render_broker_document(
+                body, kind, binding, self._source, cancel=grant.cancel, deadline=grant.deadline,
+                fixture_runner=grant.profile.fixture.run if grant.profile.fixture else None, owner_grant=grant)
+        except BrowserReadError as error:
+            grant.cancel.check(grant.deadline)
+            raise ExactCallError(error.code) from None
+        _clean(ack['full_text'], protected)
+        title, text = _clean(ack['title'], protected), _clean(ack['text'], protected)
+        if not text:
+            raise ExactCallError('WEB_NO_TEXT')
+        doc = DocumentObservation(url, title, text, ack['truncated'], digest)
+        receipt = self._owner_receipt(grant, doc, kind, ack['lengths'])
+        grant.check()
+        return ChromiumReadback(doc, kind, receipt)
+
+    def verify_owner(self, grant, result, *, protected):
+        self._check_source()
+        self._owner_mode(grant)
+        grant.check()
+        if (type(result) is not ChromiumReadback or result.dom is not None or result.transport_scope is not None
+                or type(result.document) is not DocumentObservation or type(result.receipt) is not dict
+                or result.content_type not in ('text/html', 'text/plain')):
+            raise ExactCallError('BROWSER_READBACK_DENIED')
+        doc = result.document
+        counts = result.receipt.get('dom_codepoints')
+        if (not _valid_document(doc) or doc.final_url != grant.request.url
+                or any(protected(v) for v in (doc.final_url, doc.title, doc.text))
+                or type(counts) is not dict or set(counts) != {'title', 'text', 'full_text'}
+                or any(type(n) is not int or n < 0 for n in counts.values())
+                or doc.truncated != (counts['title'] > _MAX_TITLE or counts['text'] > _MAX_TEXT)
+                or canonical_sha256(result.receipt) != canonical_sha256(
+                    self._owner_receipt(grant, doc, result.content_type, counts))):
+            raise ExactCallError('BROWSER_READBACK_DENIED')
+        return result
+
     def render(self, request, cancel, deadline, *, protected, require_spark=False, exact_fixture=False):
         qualification = self._spark
         fixture = self._offline_fixture

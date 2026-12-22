@@ -28,7 +28,7 @@ test('owner chooses an offered transport, follows one link and disconnects', asy
   const requests = [], messages = [];
   const ctx = {node, button: label => node('button', label), labeled: (_label, input) => input,
     Option: class { constructor(label, value) { this.value = value; } },
-    managedCodingModel: false, connectBusy: false, sending: false, stopping: false, autonomous: null,
+    managedCodingModel: false, readOnly: false, connectBusy: false, sending: false, stopping: false, autonomous: null,
     documentActions: null, activeDocumentRequest: null, proposal: null, connectionList: node('ul'),
     connectionStatus: node('p'), jsonFetch: async () => ({services: [service]}),
     controls() {}, showConnectEvidence() {}, explain: message => message,
@@ -43,6 +43,10 @@ test('owner chooses an offered transport, follows one link and disconnects', asy
     },
   };
   vm.runInNewContext(handlers, ctx);
+  ctx.readOnly = true;
+  await ctx.loadConnections();
+  assert.equal(ctx.connectionList.children.length, 0);
+  ctx.readOnly = false;
   await ctx.loadConnections();
   const form = ctx.connectionList.children[0].children.find(child => child.tag === 'form');
   const [site, url, transport] = form.children;

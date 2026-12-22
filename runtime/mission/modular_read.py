@@ -272,8 +272,15 @@ class ReadTurn:
         check(frame.session_id == hashlib.sha256(self.session.encode()).hexdigest()
               and frame.turn_id == self.turn and (frame.original_input or frame.goal) == self.goal)
         commander = tool == 'mcp_public_license'
-        check(commander or tool in ('web_search', 'web_fetch', 'zenodo_search', SPARK_READ), 'READ_TARGET_HELD')
-        if commander:
+        owner_read = tool == public_web.OWNER_READ
+        check(commander or owner_read or tool in ('web_search', 'web_fetch', 'zenodo_search', SPARK_READ),
+              'READ_TARGET_HELD')
+        if owner_read:
+            check(not self.managed and self.spark_path is None and not self.ordinal
+                  and set(args) == {'url'} and args['url'] == self.goal, 'READ_TARGET_HELD')
+            target, provider = args['url'], 'owner-public-read'
+            parsed = public_web.owner_page_url(target)
+        elif commander:
             check(args == {})
             target, provider = 'LICENSE', 'mcp-public-file'
         elif tool == SPARK_READ:
@@ -291,6 +298,8 @@ class ReadTurn:
             target = provider = backend.host
         brave = tool == 'web_search' and backend is public_web.BRAVE
         adapter = 'modular_commander' if commander else 'modular_web_agent'
+        if owner_read:
+            adapter = 'PublicNavigationBroker.render_owner'
         revision = digest([host.source, adapter, tool, target])
         scope = host.ledger.scope
         owner = digest(scope)
@@ -313,6 +322,10 @@ class ReadTurn:
                     base=self.base.digest() if self.base else None, expires=expiry.isoformat(),
                     month=budget.month if brave else None, brave_requests=int(brave), brave_limit=budget.brave_cap if brave else None,
                     nominal_usd='0.005' if brave else '0', risk_units=1)
+        if owner_read:
+            view.update(lane=public_web.OWNER_PROFILE, route='networkless-chromium',
+                        method='GET', redirects=0, model_calls=0, formal_live44=False,
+                        transport='HTTPS' if parsed.scheme == 'https' else 'HTTP_PLAINTEXT')
         if pair_preview is not None:
             check(not self.managed and tool == SPARK_READ and pair_preview['target'] == target
                   and pair_preview['read'] == outcome, 'SPARK_PREVIEW_LOST')
@@ -327,8 +340,8 @@ class ReadTurn:
                        principal_session_id=reader.actor_session_id, assignment=reader.assignment_revision,
                        brave_month=view['month'], brave_limit=view['brave_limit'],
                        review=digest(view), arguments=digest(args), nonce=nonce, task=frame.task_id)
-        if self.managed:
-            payload['model_route'] = endpoint
+        if self.managed or owner_read:
+            payload['model_route'] = view['route']
         operation = dict(operation_class='READ', target_fingerprint=fingerprint,
                          expected_target_revision=revision, payload=payload)
         ddr = DecisionDependencyRoot((EvidenceRef('owner-read','task','sha256:'+digest(view),'v1'),

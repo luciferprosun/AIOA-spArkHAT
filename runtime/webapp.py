@@ -1010,6 +1010,11 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
                         and not self.runtime_service.mobile_only and question.modular_native_host is None
                         and self.server.server_address[0] == '127.0.0.1'
                         and self.headers.get_all('Host') == [host])
+        if getattr(question, 'owner_public_read', None) is not None and (
+                not browser_mode or self.headers.get_all('Sec-Fetch-Site', []) not in ([], ['same-origin'], ['none'])
+                or self.headers.get_all('Origin', []) not in ([], [origin])):
+            self._write_json(403, {'error': 'OWNER_READ_LOCAL_ONLY'})
+            return
         browser_token = None
         if browser_mode:
             cookie_name = f'aioa-operator-{port}'
@@ -1905,6 +1910,8 @@ def _parser() -> argparse.ArgumentParser:
                         help='Enable scoped public HTTPS reads in the private Modular LIVE profile')
     parser.add_argument('--modular-read-host', action='store_true',
                         help='Use the private owner-admitted Modular LIVE READ host')
+    parser.add_argument('--owner-public-read', action='store_true',
+                        help='Restrict the private READ host to individually reviewed broker-fed documents')
     parser.add_argument('--spark-p1-site-sha256', metavar='SHA256',
                         help='Expose the owner-reviewed Spark P1 trial in the isolated 40920 preview')
     parser.add_argument('--modular-host-github-app', action='store_true',
@@ -2056,7 +2063,8 @@ def _modular_question(args):
     if (getattr(args, 'private_lab_report', None) is not None or continuous) and args.modular_read_host:
         raise ExactCallError('LAB_COMPOSITION_DENIED')
     if args.modular_read_host:
-        with modular_read_question(root, spark_p1_site_sha256=args.spark_p1_site_sha256) as question:
+        with modular_read_question(root, spark_p1_site_sha256=args.spark_p1_site_sha256,
+                                   owner_public_read=getattr(args, 'owner_public_read', False)) as question:
             yield question
         return
     question = QuestionMission(root, modular=args.modular_question,
@@ -2087,6 +2095,8 @@ def main() -> None:
         raise SystemExit('LAB_COMPOSITION_DENIED')
     if args.private_lab_provider is not None and (args.modular_question != 'FREE' or not args.private_lab_provider):
         raise SystemExit('LAB_COMPOSITION_DENIED')
+    if args.owner_public_read and (not args.modular_read_host or args.spark_p1_site_sha256 is not None):
+        raise SystemExit('OWNER_READ_PROFILE_DENIED')
     if args.modular_web_agent and args.modular_question != 'LIVE':
         raise SystemExit('MOD_AGENT_LIVE_REQUIRED')
     if args.modular_read_host and (args.modular_question != 'LIVE' or not args.modular_web_agent):
@@ -2107,7 +2117,7 @@ def main() -> None:
         if args.private_lab_continuous:
             flags.add('--private-lab-continuous')
         if args.modular_read_host:
-            flags.update({'--modular-read-host', '--spark-p1-site-sha256'})
+            flags.update({'--modular-read-host', '--spark-p1-site-sha256', '--owner-public-read'})
             if args.spark_p1_site_sha256 is not None and not {'--host', '--port'} <= supplied:
                 raise SystemExit('P1_QUALIFICATION_PROFILE_REQUIRED')
         else:

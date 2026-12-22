@@ -11,6 +11,27 @@ from runtime.red_hat.native_stop_gate import NativeStopCasGate, bind_transaction
 from test_spark_browser_pdf import MODEL, request
 
 
+def offline_dom(hub, monkeypatch, *visible):
+    """Supply the Spark readback shape for the synthetic D9 wire only."""
+    from hashlib import sha256
+    import os
+    from runtime.browser_agent.sparkhat_browser.p1_bridge import EgressBinding
+    from test_spark_public_navigation import WireFixture
+
+    broker = hub.question.modular.connect.browser_broker
+    assert type(broker._wire) is WireFixture and broker._wire is hub.wire
+    owner = hub.question._sessions[hub.tokens[0]].identity_sha256
+
+    def marker(name):
+        return sha256(('D9_OFFLINE_FIXTURE:' + name).encode()).hexdigest()
+
+    monkeypatch.setattr(broker, '_egress', EgressBinding(
+        os.getpid(), owner, broker._source, broker._spark.private_site_sha256,
+        marker('plan'), marker('composition'), marker('scope'), marker('result')))
+    return {'target_sha256': marker('target'), 'process_sha256': marker('process'),
+            'visible_sha256': sorted(sha256(url.encode()).hexdigest() for url in visible)}
+
+
 def journal(root, resources):
     scope = OwnerScope('local', 'operator', 'question', 'assistant')
     purposes = {Capability.READ, Capability.PROPOSE, Capability.OWNER_APPROVAL,

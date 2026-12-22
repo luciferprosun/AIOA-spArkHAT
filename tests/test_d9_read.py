@@ -24,7 +24,7 @@ from runtime.mission.modular_read import PATH, ReadTurn
 from runtime.mission.modular_web_agent import WebAgentTurn
 from runtime.mission.question import QuestionMission
 from runtime.red_hat.native_stop_gate import NativeStopCasGate
-from d9_support import commander_turn
+from d9_support import commander_turn, offline_dom
 from test_live40_native_auto import hub, bound, tool, PAGE
 from test_spark_browser_pdf import MODEL, SECRET, request
 
@@ -386,12 +386,14 @@ def test_spark_read_requires_own_review_and_exact_url(spark_read_hub, monkeypatc
     assert not hub.wire.resolved and not hub.wire.requests
 
 
-def test_spark_document_uses_core_review_and_same_task_observation(spark_read_hub, monkeypatch):
+@pytest.mark.parametrize('proof', [True, False])
+def test_spark_document_uses_core_review_and_same_task_observation(spark_read_hub, monkeypatch, proof):
     from runtime.browser_agent.sparkhat_browser import document
     from runtime.mission import spark_tool_contract as spark
     from test_live40_native_auto import task
 
     hub = spark_read_hub
+    dom = offline_dom(hub, monkeypatch) if proof else None
     calls = []
 
     def fixture_render(body, mime, url, binding, source, site, *, cancel, deadline):
@@ -399,7 +401,8 @@ def test_spark_document_uses_core_review_and_same_task_observation(spark_read_hu
         assert mime == 'text/html' and url == PAGE and len(hub.reviews) == 1
         assert hub.claim()['execution']['attempts'][-1]['state'] == 'DISPATCH_INTENT'
         calls.append(url)
-        return {'title': 'Fixture page', 'text': 'Visible evidence', 'full_text': 'Visible evidence', 'truncated': False}
+        return {'title': 'Fixture page', 'text': 'Visible evidence', 'full_text': 'Visible evidence',
+                'truncated': False, 'dom': dom}
 
     monkeypatch.setattr(document, 'render', fixture_render)
     goal = f'Read {PAGE} and report the evidence'
@@ -407,8 +410,12 @@ def test_spark_document_uses_core_review_and_same_task_observation(spark_read_hu
     proposal = tool(name, {'url': PAGE, 'task': task(goal, [(goal, spark.READ, 'READ')])})
     hub.responses = [proposal, hub.facts((1, 'main', 'excerpt', 'Visible evidence'))]
     code, response = hub.ask(goal)
-    assert code == 200 and 'Visible evidence' in response['reply']
     assert calls == [PAGE] and len(hub.wire.requests) == 1
+    if not proof:
+        assert code == 200 and 'SPARK_READBACK_UNVERIFIED' in response['reply']
+        assert len(hub.posts) == 1 and not hub.claim().get('page_reads')
+        return
+    assert code == 200 and 'Visible evidence' in response['reply']
     (review, view, _), = hub.reviews
     attempt, = response['execution']['attempts']
     assert view['tool'] == attempt['tool'] == spark.READ

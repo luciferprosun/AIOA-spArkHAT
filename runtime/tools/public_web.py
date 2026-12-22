@@ -66,7 +66,31 @@ def page_url(url, *, search=False, exact_query=False):
         raise ExactCallError('WEB_URL_DENIED') from None
 
 
-def _resolve(host, check, *, pinned=None, lookup_host=None):
+OWNER_PROFILE = 'OWNER_PUBLIC_READ_V1'
+OWNER_READ = 'owner_public_read'
+_OWNER_ACTION = re.compile(
+    r'(?:^|[./_-])(?:login|log-in|signin|sign-in|logout|signout|oauth2?|auth|authorize|callback|'
+    r'account|session|reset|confirm|activate|unsubscribe|delete|remove|checkout|submit|post|edit|'
+    r'upload|download|password|token|secret|api[-_]?key|admin)(?:$|[./_-])', re.I)
+
+
+def owner_page_url(url):
+    """Exact owner input only. Apply the HTTPS broker's authority checks to either scheme."""
+    if type(url) is not str or len(url) > 1024 or not url.startswith(('https://', 'http://')):
+        raise ExactCallError('WEB_URL_DENIED')
+    # Validation only. Never change the wire scheme or synthesize a retry.
+    parsed = page_url('https://' + url.split('://', 1)[1])
+    path = parsed.path
+    if (len(parsed.hostname) > 253 or not parsed.hostname.rsplit('.', 1)[-1].isalpha()
+            or not re.fullmatch(r'[A-Za-z0-9._~/-]*', path)
+            or '//' in path or any(part in ('.', '..') for part in path.split('/'))
+            or _OWNER_ACTION.search(parsed.hostname + path)
+            or re.search(r'[a-fA-F0-9]{32,}|[A-Za-z0-9_-]{48,}', parsed.hostname + path)):
+        raise ExactCallError('WEB_URL_DENIED')
+    return parsed._replace(scheme=url.split(':', 1)[0])
+
+
+def _resolve(host, check, *, pinned=None, lookup_host=None, port=443):
     # getaddrinfo has no portable cancellation interface. Keep stragglers bounded
     # and discard their answers when the calling turn stops or times out.
     check()
@@ -77,7 +101,7 @@ def _resolve(host, check, *, pinned=None, lookup_host=None):
     def lookup():
         try:
             lookup_address = socket.getaddrinfo if lookup_host is None else lookup_host
-            answers.put(lookup_address(host + '.', 443, type=socket.SOCK_STREAM))
+            answers.put(lookup_address(host + '.', port, type=socket.SOCK_STREAM))
         except OSError:
             answers.put(())
         finally:
@@ -112,13 +136,13 @@ def _resolve(host, check, *, pinned=None, lookup_host=None):
         pinned.update(current)
     # IPv4-only connections avoid platform-dependent IPv6 translation and tunnels.
     for family, kind, protocol, _, address in rows:
-        if family == socket.AF_INET and _public_ipv4_endpoint(address):
+        if family == socket.AF_INET and kind == socket.SOCK_STREAM and _public_ipv4_endpoint(address, port):
             return family, kind, protocol, address
     raise ExactCallError('WEB_IPV4_UNAVAILABLE')
 
 
-def _public_ipv4_endpoint(address):
-    if len(address) != 2 or address[1] != 443:
+def _public_ipv4_endpoint(address, port=443):
+    if port not in (80, 443) or len(address) != 2 or address[1] != port:
         return False
     try:
         ip = ipaddress.IPv4Address(address[0])
@@ -184,7 +208,20 @@ class _DownloadHTTPResponse(_SettlementHTTPResponse):
 
 def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, origin=None,
          offline_wire=None, origin_pins=None, file_response=None, allowed_urls=None, exact_query=False,
-         request_admission=None, send_fence=None):
+         request_admission=None, send_fence=None, owner_grant=None):
+    if owner_grant is not None:
+        from runtime.mission.owner_public_read import OwnerGrant
+
+        if (type(owner_grant) is not OwnerGrant or search or exact_query or file_response is not None
+                or request_admission is not None or send_fence is not None or origin_pins is not None
+                or cancel is not owner_grant.cancel or deadline != owner_grant.deadline
+                or offline_wire is not owner_grant.profile.wire
+                or (origin, url) != (owner_grant.request.origin, owner_grant.request.url)):
+            raise ExactCallError('OWNER_READ_SCOPE_DENIED')
+        owner_grant.claim_transport()
+        request_admission = owner_grant.admit
+        send_fence = owner_grant.fence
+
     def check():
         cancel.check(deadline)
 
@@ -198,21 +235,35 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
             raise ExactCallError('WEB_REDIRECT_DENIED')
         if request_admission is not None:
             request_admission('GET', url)
-        parsed = (origin_page_url(url, origin, exact_query=url == query_url)
-                  if pinned is not None else page_url(url, search=search))
+        if owner_grant is not None:
+            parsed = owner_page_url(url)
+        else:
+            parsed = (origin_page_url(url, origin, exact_query=url == query_url)
+                      if pinned is not None else page_url(url, search=search))
         if protected(unquote(url)):
             raise ExactCallError('WEB_PROTECTED_VALUE')
         lookup = {} if offline_wire is None else {'lookup_host': offline_wire.resolve}
+        plaintext = owner_grant is not None and parsed.scheme == 'http'
+        if plaintext:
+            lookup['port'] = 80
         endpoint = (_resolve(parsed.hostname, check, pinned=pinned, **lookup) if pinned is not None
                     else _resolve(parsed.hostname, check))
         family, kind, protocol, address = endpoint
-        if offline_wire is None:
-            context = ssl.create_default_context()
-            context.minimum_version = ssl.TLSVersion.TLSv1_2
-        else:
-            context = offline_wire
         open_socket = socket.socket if offline_wire is None else offline_wire.socket
-        connection = http.client.HTTPSConnection(parsed.hostname, context=context)
+        if plaintext:
+            connection = http.client.HTTPConnection(parsed.hostname)
+        else:
+            if offline_wire is None:
+                if owner_grant is None:
+                    context = ssl.create_default_context()
+                else:
+                    # No proxy, client certificate or SSLKEYLOGFILE from the owner's environment.
+                    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                    context.load_default_certs()
+                context.minimum_version = ssl.TLSVersion.TLSv1_2
+            else:
+                context = offline_wire
+            connection = http.client.HTTPSConnection(parsed.hostname, context=context)
         connection.response_class = _SettlementHTTPResponse if file_response is None else _DownloadHTTPResponse
         connection.auto_open = 0
         watchdog = threading.Timer(max(.001, deadline - time.monotonic()), cancel.interrupt_transport)
@@ -229,13 +280,16 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
                 raw_socket.connect(address)
                 if pinned is not None and raw_socket.getpeername() != address:
                     raise ExactCallError('WEB_PEER_DENIED')
-                # Preserve the validated hostname for certificate verification/SNI.
-                transport = context.wrap_socket(raw_socket, server_hostname=parsed.hostname,
-                                                             do_handshake_on_connect=False)
+                transport = raw_socket
+                if not plaintext:
+                    # Preserve the validated hostname for certificate verification/SNI.
+                    transport = context.wrap_socket(raw_socket, server_hostname=parsed.hostname,
+                                                    do_handshake_on_connect=False)
                 connection.sock = transport
                 cancel.track_socket(transport)
                 check()
-                transport.do_handshake()
+                if not plaintext:
+                    transport.do_handshake()
                 target = parsed.path or '/'
                 if parsed.query or url == query_url and '?' in url:
                     target += '?' + parsed.query
@@ -269,6 +323,11 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
                         raise ExactCallError(f'WEB_HTTP_{response.status}')
                     if file_response is not None:
                         return file_response(url, response, transport)
+                    if owner_grant is not None and (
+                            response.headers.get_all('Content-Disposition') or response.headers.get_all('Content-Range')
+                            or response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
+                            not in ('text/html', 'text/plain')):
+                        raise ExactCallError('WEB_CONTENT_UNSUPPORTED')
                     if pinned is not None:
                         if (len(response.headers.get_all('Content-Type', [])) != 1
                                 or any(len(response.headers.get_all(header, [])) > 1 for header in
@@ -547,16 +606,22 @@ class DocumentLinkStep:
 
 
 def fetch_origin_document(url, origin, cancel, deadline, *, protected, offline_wire=None, exact_query=False,
-                          request_admission=None):
+                          request_admission=None, owner_grant=None):
     """Read one bounded, anonymous document. This port cannot fetch subresources."""
-    origin_page_url(url, origin, exact_query=exact_query)
     step = _DOCUMENT_STEP.get()
+    if owner_grant is None:
+        origin_page_url(url, origin, exact_query=exact_query)
+    else:
+        parsed = owner_page_url(url)
+        if origin != f'{parsed.scheme}://{parsed.hostname}' or step is not None:
+            raise ExactCallError('OWNER_READ_SCOPE_DENIED')
     if step is not None:
         if step.used or (url, origin) != (step.url, step.origin):
             raise ExactCallError('BROWSER_NAVIGATION_SCOPE_DENIED')
         step.used = True
     final_url, content_type, body, _ = _get(url, cancel, deadline, protected=protected,
                                            origin=origin, offline_wire=offline_wire,
+                                           **({'owner_grant': owner_grant} if owner_grant is not None else {}),
                                            origin_pins=step.pins if step is not None else None,
                                            **({'exact_query': True} if exact_query else {}),
                                            **({'send_fence': step.send_fence} if step and step.send_fence else {}),
