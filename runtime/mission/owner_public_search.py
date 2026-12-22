@@ -275,6 +275,9 @@ class OwnerSearchProfile(OwnerReadProfile):
                 except Exception:
                     mission.hold('OWNER_SEARCH_HELD')
                     raise ExactCallError('OWNER_SEARCH_HELD') from None
+                finally:
+                    if mission.live:
+                        mission.live.require_credential = None
         finally:
             if self.live_search:
                 self.ports.finished.set()

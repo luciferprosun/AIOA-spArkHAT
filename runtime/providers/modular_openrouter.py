@@ -1,5 +1,6 @@
 """One conversational OpenRouter generation for the private MOD LIVE profile."""
 import hashlib
+import hmac
 import http.client
 import json
 import re
@@ -76,7 +77,8 @@ class _SearchConnection(http.client.HTTPSConnection):
         post = body is not None
         check(host == 'openrouter.ai' and (not post and path in destinations or
               post and path == '/api/v1/chat/completions' and type(body) is bytes), ROUTE)
-        check(search.key_hash == hashlib.sha256(key.encode()).digest(), ROUTE)
+        check(callable(search.require_credential), ROUTE)
+        search.require_credential(key)
         if post:
             check(search.request_hash == hashlib.sha256(body).hexdigest(), ROUTE)
         self.name = ('plan', 'select', 'synthesize')[len(search.m.budget.model) - 1] if post else destinations[path]
@@ -101,6 +103,7 @@ class _SearchConnection(http.client.HTTPSConnection):
         check(not self.started and self.sock is None and not self.auto_open, 'CONNECT_NO_REPLAY')
         self.started = True
         self.search.model_fence()
+        self.search.require_credential(read_openrouter_api_key())
         self.search.begin(self.name)
         self.fence()
         family, kind, protocol, address = public_web._resolve(
@@ -112,6 +115,8 @@ class _SearchConnection(http.client.HTTPSConnection):
         self.sock = public_web.socket.socket(family, kind, protocol)
         self.token.track_socket(self.sock)
         self.sock.settimeout(self.fence())
+        self.search.require_credential(read_openrouter_api_key())
+        self.token.check(self.until)
         self.sock.connect(address)
         check(self.sock.getpeername() == address, 'WEB_PEER_DENIED')
         self.fence()
@@ -129,24 +134,28 @@ class _SearchConnection(http.client.HTTPSConnection):
         expected = {'Accept': 'application/json', 'Accept-Encoding': 'identity'}
         if self.body is not None:
             expected['Content-Type'] = 'application/json'
-        auth = (headers or {}).get('Authorization', '')
+        check(type(headers) is dict, 'OWNER_SEARCH_ROUTE_DENIED')
+        auth = headers.get('Authorization')
         check(self.host == 'openrouter.ai' and self.port == 443 and type(auth) is str
-              and auth.startswith('Bearer ') and hashlib.sha256(auth[7:].encode()).digest() == self.search.key_hash
-              and headers == dict(expected, Authorization=auth), 'OWNER_SEARCH_ROUTE_DENIED')
+              and auth.startswith('Bearer ') and headers == dict(expected, Authorization=auth),
+              'OWNER_SEARCH_ROUTE_DENIED')
         with m.profile.host.gate.hold(), m.profile.chat.lock:
             self.search.model_fence()
             check(self.started and not self.sent and self.sock is not None and not encode_chunked
                   and method == ('GET' if self.body is None else 'POST') and url == self.path
                   and body == self.body and self.search.events[-1] == self.name, 'CONNECT_NO_REPLAY')
             self.sock.settimeout(self.fence())
+            self.search.require_credential(auth[7:])
             self.sent = True
-            return super().request(method, url, body, headers)
+            return super().request(method, url, body, dict(expected, Authorization=auth))
 
     def send(self, data):
         # http.client may split a POST into headers and body. Both remain fenced.
         if self.body is None:
             self.search.metadata_step(self.name, 'DNS_INTENT', 'SEND_INTENT')
         self.sock.settimeout(self.fence())
+        self.search.require_credential(read_openrouter_api_key())
+        self.token.check(self.until)
         return super().send(data)
 
 
@@ -291,9 +300,16 @@ class ModularOpenRouter:
         check(type(search) is LiveTurn and search.provider is self and not search.events, ROUTE)
         search.model_fence()
         with self._refresh:
-            check(not self._catalog and not self._coding_routes, ROUTE)
+            check(not self._catalog and not self._coding_routes and search.require_credential is None, ROUTE)
             key = read_openrouter_api_key()
-            search.key_hash = hashlib.sha256(key.encode()).digest()
+            check(type(key) is str and key and key.isascii() and key.isprintable(), ROUTE)
+
+            # Bind every GET and POST to the first validated key, even if both
+            # credential stores rotate together. The turn drops the verifier in finally.
+            def require_credential(candidate):
+                check(type(candidate) is str and candidate.isascii() and hmac.compare_digest(key, candidate), ROUTE)
+
+            search.require_credential = require_credential
             view = discover(lambda: key, scoped=True, guard=search.guard,
                             required_remaining_usd=CAP, search=search)
             check(view.get('reason') is None, ROUTE)
@@ -417,6 +433,7 @@ class ModularOpenRouter:
             raise ExactCallError('MOD_PROTECTED_VALUE')
         receipt = ModelEntrypoint.wire(request, body)
         if search is not None:
+            search.require_credential(key)
             before_send(body)  # Durable POST_INTENT before the search transport can resolve.
             raw = _complete(body, key, request.max_response_bytes, cancel, deadline, search=search)
             response = _object(raw, request.max_response_bytes)

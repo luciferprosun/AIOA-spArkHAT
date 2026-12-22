@@ -41,7 +41,7 @@ class Wire(OwnerWire):
     def __init__(self):
         super().__init__()
         self.answers = [(PUBLIC_IP,)] * 9
-        self.calls, self.posted = [], []
+        self.calls, self.posted, self.sends = [], [], []
         self.after = lambda n: None
         self.stage = lambda n, value: None
         self.on_connect = lambda n: None
@@ -75,8 +75,12 @@ class Wire(OwnerWire):
             self.after(n)
             return io.BytesIO(self.transform(n, frame))
 
+        def sendall(chunk):
+            self.sends.append(len(self.endpoints))
+            data.extend(chunk)
+
         peer.connect = connect
-        peer.sendall = data.extend
+        peer.sendall = sendall
         peer.makefile = respond
         peer.do_handshake = lambda: self.on_tls(len(self.endpoints))
         return peer
@@ -237,11 +241,102 @@ def run(h, decision=lambda i: 'approve', *, consent=True):
             job.join(3)
 
 
-def test_one_turn_cost_warrants_and_isolation_on_in_memory_transports(hub):
+@pytest.fixture
+def credential_turns(monkeypatch):
+    turns = []
+    route = provider.ModularOpenRouter.search_route
+
+    def capture(self, search):
+        turns.append(search)
+        return route(self, search)
+
+    monkeypatch.setattr(provider.ModularOpenRouter, 'search_route', capture)
+    return turns
+
+
+def assert_credential_released(turns):
+    assert len(turns) == 1 and turns[0].require_credential is None
+    assert 'key_hash' not in vars(turns[0]) and LABEL not in repr(vars(turns[0]))
+
+
+@pytest.mark.parametrize('point, stop', [
+    ('catalog', 2), ('generation', 4), ('connection', 1), ('connection', 4),
+    ('dns', 1), ('tls', 1), ('tls', 4), ('tls', 6), ('tls', 9),
+    ('header', 1), ('header', 4), ('malformed', 4),
+    ('send', 1), ('send', 4), ('body', 4)])
+def test_search_credential_change_stops_before_transmission(hub, monkeypatch, credential_turns, point, stop):
+    h = hub
+    other = LABEL[:-1] + 'X'
+
+    def rotate(n):
+        if n == stop:
+            monkeypatch.setattr(provider, 'read_openrouter_api_key', lambda: other)
+
+    if point in ('catalog', 'generation'):
+        h.wire.after = lambda n: rotate(n + 1)
+    elif point == 'connection':
+        init = provider._SearchConnection.__init__
+
+        def swap(self, search, host, path, key, deadline, body=None):
+            if len(h.wire.calls) + 1 == stop:
+                key = other
+            return init(self, search, host, path, key, deadline, body)
+
+        monkeypatch.setattr(provider._SearchConnection, '__init__', swap)
+    elif point == 'dns':
+        resolve = socket.getaddrinfo
+
+        def changed(*args, **kwargs):
+            result = resolve(*args, **kwargs)
+            rotate(len(h.wire.resolved))
+            return result
+
+        monkeypatch.setattr(socket, 'getaddrinfo', changed)
+    elif point == 'tls':
+        h.wire.on_tls = rotate
+    elif point in ('send', 'body'):
+        send = provider._SearchConnection.send
+
+        def between_chunks(self, data):
+            if len(h.wire.endpoints) == stop and h.wire.sends.count(stop) == int(point == 'body'):
+                rotate(stop)
+            return send(self, data)
+
+        monkeypatch.setattr(provider._SearchConnection, 'send', between_chunks)
+    else:
+        request = provider._SearchConnection.request
+
+        def replace(self, method, url, body=None, headers=None, **kwargs):
+            if len(h.wire.calls) + 1 == stop:
+                headers = dict(headers, Authorization='Bearer ' + (other if point == 'header' else 'ż'))
+            return request(self, method, url, body, headers, **kwargs)
+
+        monkeypatch.setattr(provider._SearchConnection, 'request', replace)
+
+    code, error = run(h)
+    rejected(h, code, error, sent=stop-1)
+    connected = point in ('tls', 'header', 'malformed', 'send', 'body')
+    assert len(h.wire.resolved) == stop - 1 + (connected or point == 'dns')
+    assert len(h.wire.endpoints) == stop - 1 + connected
+    assert h.wire.sends.count(stop) == int(point == 'body')  # Header only, never the body.
+    assert_credential_released(credential_turns)
+    claim = evidence(h, h.body)
+    assert claim['reason'] == live.ROUTE and not claim['automatic_retry']
+    assert all(value not in json.dumps([claim, error]) for value in (LABEL, other, SECRET))
+    if point == 'generation':
+        assert not claim['agent_usage']['model']
+    elif stop in (4, 6, 9):
+        row = claim['agent_usage']['model'][-1]
+        assert claim['state'] == 'UNKNOWN_HELD' and row['state'] == 'UNKNOWN'
+        assert row['charged_usd'] == row['reserved_usd'] and not row['automatic_retry']
+
+
+def test_one_turn_cost_warrants_and_isolation_on_in_memory_transports(hub, credential_turns):
     h = hub
     code, result = run(h)
     assert code == 200, (result, h.wire.calls, evidence(h, h.body).get('reason'))
     assert result['formal_live44'] == 'HELD' and result['qualification'] == 'PENDING_INDEPENDENT_ACCEPTANCE'
+    assert_credential_released(credential_turns)
     assert result['offline'] is False and result['state'] == 'OBSERVED'
     assert len(result['sources']) == 2 and result['https_requests'] == 9
     assert [s['url'] for s in result['sources']] == URLS

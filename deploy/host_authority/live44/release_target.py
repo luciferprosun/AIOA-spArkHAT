@@ -11,8 +11,9 @@ from runtime.host_authority_platform.supervisor import _root_bytes
 from runtime.host_authority_platform.wire import require,digest,canonical_bytes
 
 # Pin the immediate Git parent. Never substitute the cumulative review base.
-PARENT="95c6c6e82677ba06b04b9578235a7aae831dec8b"
-SUPERSEDED=("753e07ec32738f8fa352f28a508a96006b1795fb",
+PARENT="f5e1d4abb38fcfb53204d4e056b7363621ccc941"
+SUPERSEDED=("95c6c6e82677ba06b04b9578235a7aae831dec8b",
+            "753e07ec32738f8fa352f28a508a96006b1795fb",
             "56f430e89c3dbb22ae8b5267eded28ea2797780b",
             "6197b0a92b894b97f7b774944f960eddddeb9df3",
             "07282443db15755e24b29d6b8cf59b0ed4dc82ee",
@@ -25,9 +26,10 @@ SUPERSEDED=("753e07ec32738f8fa352f28a508a96006b1795fb",
             "ea86c892e61d81c20adeb38d2fa9d977fb8d461d", "a705628a9832978a95fddfe4090ab2b467cba4bb",
             "f25e76f9a5bc933adbfd582a2e83a230fea4f4f3", "9c92f6e3d540da4929119860f27248e8f668f6eb",
             "37930fc1377ddfec1b3144cbdcd9db0f042b9702", "a8ea57afbceaeb0fd9fddc67dddaf910c956faba")
-OLD_TREE="4af1d5837c67d544f727478f3f7bf1b7a5fb7cb6"
+OLD_TREE="a051bf2ea43713d232e99cb9917ee43216a95bff"
 # Intermediate owner candidates and the previous release cannot qualify as this image.
-STAGE_III_TREES=("496e4cb72e6ae33c09c412475c677bb196290a83",
+STAGE_III_TREES=("4af1d5837c67d544f727478f3f7bf1b7a5fb7cb6",
+                 "496e4cb72e6ae33c09c412475c677bb196290a83",
                  "b22b78e1a502f6daa2196809f4e3042bf15ddc36",
                  "6ff8a4360b6e24e9e704808411113aa4ceed92b2",
                  "85c3698afc96e94494f5b8ddbc895f0729e61bf9",

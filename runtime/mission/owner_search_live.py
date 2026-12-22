@@ -435,7 +435,7 @@ class LiveTurn:
         self.ports, self.provider = profile.ports, profile.chat.live
         self.route = None
         self.events, self.metadata = [], []
-        self.key_hash = None
+        self.require_credential = None
         self._passage = None
         self.origin_ips, self.origin_peer = set(), None
         self.binding = self.ports.binding
