@@ -144,6 +144,167 @@ class QuestionIntake:
                     question.stop_read_requests()
 
 
+def _operator_dialog(title, text, poll):
+    """Native operator only. No shell, browser input, inherited credentials or redirected approvals."""
+    binary = '/usr/bin/zenity'
+    info = os.lstat(binary)
+    check(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022, REVIEW)
+    display = os.environ.get('DISPLAY', '')
+    check(re.fullmatch(r':[0-9]+(?:\.[0-9]+)?', display), REVIEW)
+    env = {'DISPLAY': display, 'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'GDK_BACKEND': 'x11'}
+    if 'XAUTHORITY' in os.environ:
+        env['XAUTHORITY'] = os.environ['XAUTHORITY']
+    args = [binary, '--title=AIOA READ · ' + title, '--width=780', '--cancel-label=STOP']
+    if text is None:
+        args += ['--forms', '--separator=|', '--ok-label=Przekaż potwierdzenie',
+                 '--text=Tylko po niezależnym sprawdzeniu osoby, umocowania i ważności.\n'
+                 'Wpisz wartości ze sprawdzonego kanału wystawcy. Nie wyliczaj ich z pakietu.',
+                 '--add-entry=principal_sha256', '--add-entry=SHA-256 dokumentu']
+    else:
+        args += ['--text-info', '--height=530', '--ok-label=Dalej']
+    # Keep accepting STOP during human review. Only this process owns the dialog.
+    with subprocess.Popen(args, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as dialog:
+        try:
+            data = None if text is None else text.encode('utf-8')
+            while True:
+                try:
+                    output, _ = dialog.communicate(data, timeout=0.15)
+                    check(dialog.returncode == 0, REVIEW)
+                    return output
+                except subprocess.TimeoutExpired:
+                    data = None
+                    poll()
+        finally:
+            if dialog.poll() is None:
+                dialog.terminate()
+                try:
+                    dialog.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    dialog.kill()
+
+
+def _confirmed_decision(directory, role, decision, bound, prior, actors, poll):
+    """Authenticate out of band first. Never bootstrap trust from a document or its sidecar."""
+    from runtime.memory_patch.contracts.serialization import canonical_json_bytes
+
+    scope = digest(bound)
+    _operator_dialog(role, f'{role} · {decision}\nPrzedmiot SHA-256 {scope}\n\n'
+                     + canonical_json_bytes(bound).decode() + '\n\nprior = '
+                     + canonical_json_bytes(prior).decode()
+                     + '\n\nWymagany jest odrębny, uwierzytelniony kanał wystawcy i dokładny plik '
+                     + role + '.json. Bez upoważnienia wybierz STOP.', poll)
+    poll()
+    answer = _operator_dialog(role, None, poll)
+    poll()
+    match = re.fullmatch(rb'([0-9a-f]{64})\|([0-9a-f]{64})\n?', answer)
+    check(match, REVIEW)
+    actor, pin = (value.decode('ascii') for value in match.groups())
+    check(actor != '0' * 64 and actor not in actors and pin not in prior, REVIEW)
+    row = _packet(directory / (role + '.json'), pin)
+    check(row.get('decision') == decision and type(row.get('issued')) is int
+          and type(row.get('expires')) is int and 0 <= row['issued'] <= time.time() < row['expires']
+          and row.get('principal_sha256') == actor and row.get('role') == role
+          and row.get('subject_sha256') == scope and row.get('prior') == prior, REVIEW)
+    actors.add(actor)
+    prior.append(pin)
+
+
+def _decision_directory(directory):
+    try:
+        identity = _identity(directory, stat.S_ISDIR)
+        check(not any(os.path.lexists(directory / name) for name in
+                      ('STOP', 'REVOKE', 'STOP_REQUESTED', 'STOP.json', 'stop.json')), REVIEW)
+        return identity
+    except OSError:
+        raise ExactCallError(REVIEW) from None
+
+
+def serve_reviewed_search(root, *, release_sha256):
+    """Host entry for one admitted private desktop. No CLI, HTTP or environment grant.
+
+    The independent review covers the release. Platform and owner decisions
+    cover the proposal of this very browser session. Only LiveSearch and Core
+    can admit the turn and the three individual reads.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from runtime.meta_hackathon import runtime_adapter
+    from runtime.mission.question import _SESSION_SECONDS
+
+    check(type(release_sha256) is str and _HEX.fullmatch(release_sha256), REVIEW)
+    version = release(natural=True)
+    check(digest(version) == release_sha256, REVIEW)
+    directory = root / 'decisions'
+    identity = _decision_directory(directory)
+    intake = QuestionIntake(root)
+    with intake.web_host(port=0) as (server, profile):
+        host, port = server.server_address
+        check(host == '127.0.0.1' and 1024 <= port <= 65535 and port not in (40917, 40920)
+              and profile.intake is intake, REVIEW)
+        blocker = profile.blocker()
+        check(not blocker, blocker)
+        server.timeout = 0.25
+        deadline = time.monotonic() + _SESSION_SECONDS
+        pins, actors = [], set()
+
+        def current():
+            check(identity == _decision_directory(directory) and not profile.revoked
+                  and not profile.question._closed and not profile.question.runtime.safeguards.kill_switch, REVIEW)
+            intake.validate()
+            request = profile.proposal
+            if request is None:
+                check(time.monotonic() < deadline, REVIEW)
+            else:
+                request.current()
+                check(any(s.identity_sha256 == request.session
+                          for s in tuple(profile.question._sessions.values())), REVIEW)
+
+        def poll():
+            current()
+            if pins:
+                server.handle_request()
+
+        try:
+            current()
+            profile._check_intake()
+            _require_finalized(profile)
+            _confirmed_decision(directory, 'independent_review', 'ACCEPT_SECURITY_REVIEW',
+                                version, pins, actors, poll)
+            current()
+            _operator_dialog('Pytanie', f'Otwórz http://{host}:{port}/ w swojej lokalnej sesji.\n'
+                             'Zaloguj się, wyślij jedno publiczne pytanie i zachowaj otwartą kartę.\n'
+                             'Po przekazaniu decyzji wybierz „Sprawdź decyzje”.', poll)
+            while profile.proposal is None:
+                poll()
+            bound = profile.proposed_subject()
+            check(bound['release'] == version, REVIEW)
+            for role, decision in (('platform', 'ALLOW_BOUNDED_EGRESS_AND_SANDBOX'),
+                                   ('owner', 'AUTHORIZE_ONE_SEARCH')):
+                current()
+                check(profile.proposed_subject() == bound, REVIEW)
+                _confirmed_decision(directory, role, decision, bound, pins, actors, poll)
+
+            current()
+            # The polkit challenge can block. Keep serving STOP on the original
+            # host while it waits. The helper has no access to the profile.
+            with ThreadPoolExecutor(max_workers=1) as verifier:
+                pending = verifier.submit(runtime_adapter._desktop_operator_uid)
+                while not pending.done():
+                    poll()
+                uid, auth = pending.result()
+            check(uid == os.getuid() == os.geteuid() and auth.get('uid') == uid, REVIEW)
+            current()
+            profile.attach_review(subject_sha256=digest(bound), decisions=directory, verified_pins=tuple(pins))
+            while not profile.ports.finished.is_set():
+                profile.ports.validate()
+                poll()
+        except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError):
+            raise ExactCallError(REVIEW) from None
+        finally:
+            if profile.live_search and not profile.ports.finished.is_set():
+                profile.ports.interrupt(profile)
+
+
 @dataclass(frozen=True, repr=False)
 class LiveSearch:
     """One trusted host attachment. No public factory/flag in webapp, CLI or env."""

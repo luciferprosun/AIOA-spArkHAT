@@ -231,10 +231,11 @@ class NativeBoundaryTests(unittest.TestCase):
                               ci_sha256=fixtures._write(layout.ci, dict(fixture.ci, parent=parent, result=result)))
             target.check_ci(layout, release)
 
-        reviewed = "f5e1d4abb38fcfb53204d4e056b7363621ccc941"
+        reviewed = "cfa0f9025c0e703ef68e829ebbfa283f6f05a4cd"
         self.assertEqual(target.PARENT, reviewed)
         verify(reviewed)
-        for stale in ("95c6c6e82677ba06b04b9578235a7aae831dec8b",
+        for stale in ("f5e1d4abb38fcfb53204d4e056b7363621ccc941",
+                      "95c6c6e82677ba06b04b9578235a7aae831dec8b",
                       "753e07ec32738f8fa352f28a508a96006b1795fb",
                       "56f430e89c3dbb22ae8b5267eded28ea2797780b",
                       "6197b0a92b894b97f7b774944f960eddddeb9df3",
@@ -261,7 +262,8 @@ class NativeBoundaryTests(unittest.TestCase):
         release=flow.h._Release("1"*40,"2"*40,*map(sup.digest,("pub","ci","manifest")))
         self.assertEqual(target.subject(release,comp,img,subject)["scope"],"RELEASE_BINDING_ONLY")
         from dataclasses import replace
-        self.assertEqual(target.OLD_TREE, "a051bf2ea43713d232e99cb9917ee43216a95bff")
+        self.assertEqual(target.OLD_TREE, "dea40c5788813d1261db4edaed22d1ff2ce2fde0")
+        self.assertIn("a051bf2ea43713d232e99cb9917ee43216a95bff", target.STAGE_III_TREES)
         self.assertIn("4af1d5837c67d544f727478f3f7bf1b7a5fb7cb6", target.STAGE_III_TREES)
         self.assertIn("4e8bbfe893eb97bfc6fca17eda0faf276963f628", target.STAGE_III_TREES)
         self.assertIn("2e5533aeedbe753a43f8d437d7889ef4c3a7943f", target.STAGE_III_TREES)

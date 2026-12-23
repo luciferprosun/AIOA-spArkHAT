@@ -71,8 +71,7 @@ class QuestionWire(Wire):
         return self.ok(json.dumps(answer).encode(), JSON)
 
 
-@contextmanager
-def local(tmp_path, monkeypatch):
+def offline_inputs(tmp_path, monkeypatch):
     tmp_path.chmod(0o700)
     for name, value in (('operator.env', f'AIOA_QUESTION_TOKEN={SECRET}\n'),
                         ('read-host.env', f'MODEL_ID={live.MODEL}\nTASK_RISK_UNITS=3\n'
@@ -101,6 +100,13 @@ def local(tmp_path, monkeypatch):
     monkeypatch.setattr(socket, 'getaddrinfo', wire.resolve)
     monkeypatch.setattr(socket, 'socket', wire.socket)
     monkeypatch.setattr(ssl, 'SSLContext', lambda protocol: wire)
+
+    return wire, process, credential_checks
+
+
+@contextmanager
+def local(tmp_path, monkeypatch):
+    wire, process, credential_checks = offline_inputs(tmp_path, monkeypatch)
 
     @contextmanager
     def transport(host, port, service):
@@ -174,7 +180,7 @@ def local_proposal(h, prompt=ASK):
     return target
 
 
-def attach(h, target, mutate=None):
+def review_inputs(target):
     # Test seam only, in memory. No credentials, identity documents, keys or files minted.
     pins = tuple(digest(['local-test-only', i]) for i in range(3))
     roles = ('independent_review', 'platform', 'owner')
@@ -183,6 +189,11 @@ def attach(h, target, mutate=None):
                     prior=list(pins[:i]), issued=now - 2, principal_sha256=digest(['local-test', i]), expires=now + 180,
                     decision=('ACCEPT_SECURITY_REVIEW', 'ALLOW_BOUNDED_EGRESS_AND_SANDBOX',
                               'AUTHORIZE_ONE_SEARCH')[i]) for i, r in enumerate(roles)}
+    return pins, rows
+
+
+def attach(h, target, mutate=None):
+    pins, rows = review_inputs(target)
     if mutate:
         mutate(rows)
     h.monkey.setattr(live, '_packet', lambda path, pin: rows[path.stem])
