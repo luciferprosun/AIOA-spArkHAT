@@ -3425,9 +3425,10 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
     // Same composer throughout. Submitting a question only drafts the exact scope.
     // The browser cannot supply review packets or start a search on refresh.
     let pending = null, busy = false, stopped = false, held = false, transitioned = false;
-    const note = node('p', 'Zapytaj o publiczny temat. Najpierw Core sprawdzi pytanie lokalnie. '
+    const note = node('p', 'Zadaj własne pytanie na publiczny temat. Najpierw Core sprawdzi je lokalnie. '
       + 'Dwa źródła HTTPS przez Wiby, Chromium bez sieci. Do 3 generacji GPT-4.1 mini przez OpenRouter, '
-      + 'łącznie do 9 żądań HTTPS i 0,0336896 USD. Wyszukiwanie wymaga oddzielnej zgody.');
+      + 'łącznie do 9 żądań HTTPS i 0,0336896 USD. Wyszukiwanie wymaga oddzielnej zgody. '
+      + 'Prywatny odbiór z pomocą AI nie zastępuje niezależnej decyzji o bezpieczeństwie.');
     const binding = details('Pytanie i zakres do autoryzacji');
     const exact = node('pre');
     binding.append(exact);
@@ -3664,6 +3665,7 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
     }
     if (natural) {
       if (result.schema !== schema || result.subject_sha256 !== view.subject_sha256
+          || new Set(result.sources.map(s => s.receipt.document_sha256)).size !== 2
           || !Array.isArray(result.synthesis) || result.synthesis.length !== 2 || matches.length !== 2
           || (used.size !== 0 && (used.size !== 2 || !term))) reject();
       for (const [i, fact] of result.synthesis.entries()) {
@@ -3778,7 +3780,11 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
         cancelOnly = live;
         return;
       }
-      if (search) return displaySearch(result, id);
+      if (search) {
+        displaySearch(result, id);
+        if (natural && live) mountPrivateOwnerObservation({view, result, node, button, details, panel});
+        return;
+      }
       const r = result.receipt, doc = result.observation;
       if (result.profile !== profile || result.model_calls !== 0 || r?.profile !== profile
           || !active.approval || r.review_sha256 !== active.approval || r.operation !== 'owner_public_read'
@@ -3832,6 +3838,82 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
   }
   panel.append(heading, note, log, composer, status, review.panel, activity);
   document.body.append(panel);
+}
+
+// An unsigned observation of a completed turn. This view has no transport,
+// storage, approval or retry callback and cannot act for an issuer.
+function mountPrivateOwnerObservation({view, result, node, button, details, panel}) {
+  const box = details('Prywatny odbiór odpowiedzi');
+  box.open = true;
+  const explanation = node('p', 'Sprawdź, czy oba cytaty odpowiadają na Twoje pytanie. '
+    + 'Oceń niezależność źródeł, wpływ skrócenia tekstu i koszt. Sol może pomóc w ocenie technicznej jako AI. '
+    + 'Twoja ocena zostaje tylko w tej karcie do jej zamknięcia lub odświeżenia.');
+  const personal = node('input');
+  personal.type = 'checkbox';
+  personal.checked = false;
+  personal.autocomplete = 'off';
+  const label = node('label');
+  label.append(personal, ' To moje własne pytanie zadane bez gotowego scenariusza.');
+  const yes = button('Odpowiedź spełnia moje oczekiwania');
+  const no = button('Mam zastrzeżenia');
+  yes.disabled = true;
+  const feedback = node('p', 'Ocena jest dobrowolna. Nie uruchamia kolejnego wyszukiwania.');
+  feedback.setAttribute('role', 'status');
+  const record = details('Zapis do lokalnego porównania z dziennikiem');
+  const output = node('pre');
+  output.className = 'cpl-data';
+  output.tabIndex = 0;
+  record.append(output);
+  record.hidden = true;
+  let closed = false;
+  personal.addEventListener('change', event => {
+    if (event.isTrusted && !closed) yes.disabled = !personal.checked;
+  });
+  // V1 uses UTF-8 compact JSON, sorted ASCII field names and no floating point fields.
+  async function digest(value) {
+    const data = JSON.stringify(value, (_, item) => {
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
+        return Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]));
+      }
+      return item;
+    });
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(data));
+    return Array.from(new Uint8Array(bytes), x => x.toString(16).padStart(2, '0')).join('');
+  }
+  async function observe(event, satisfied) {
+    if (!event.isTrusted || closed || (satisfied && (yes.disabled || !personal.checked))) return;
+    closed = true;
+    personal.disabled = yes.disabled = no.disabled = true;
+    try {
+      const {head, tree, seal, terms_sha256} = view.source;
+      const request = {profile: view.profile, id: view.turn, model: view.model, prompt: view.prompt, limit: 2};
+      const observation = {
+        policy: 'PRIVATE_OWNER_TECHNICAL_ACCEPTANCE', version: 1, authority: 'NONE',
+        assistance: 'AI_ASSISTED / NOT_ORGANIZATIONALLY_INDEPENDENT',
+        observation: satisfied ? 'SATISFIED' : 'CONCERNS', own_question: personal.checked,
+        profile: view.profile, turn: view.turn, release: {head, tree, seal, terms_sha256},
+        subject_sha256: view.subject_sha256, scope_digest: view.scope_digest,
+        authorization_sha256: view.authorization_sha256, route_sha256: result.route_sha256,
+        request_sha256: await digest(request), answer_sha256: await digest(result),
+        reviews: result.reviews, receipts: [result.index_receipt, ...result.sources.map(s => s.receipt_sha256)],
+        document_proofs: [await digest(result.sources[0].receipt), await digest(result.sources[1].receipt)],
+        cost_usd: result.cost_usd, qualification: result.qualification, formal_live44: result.formal_live44,
+      };
+      output.textContent = JSON.stringify(observation, null, 2);
+      record.hidden = false;
+      feedback.textContent = (satisfied ? 'Odpowiedź zgodna z oczekiwaniami.' : 'Masz zastrzeżenia do odpowiedzi.')
+        + ' Wpis jest niepodpisany. Porównaj go z dziennikiem i opinią techniczną dla tej wersji. LIVE44 wstrzymany.';
+    } catch {
+      feedback.textContent = 'Nie udało się utworzyć wpisu. Odbiór wstrzymany. Bez ponawiania wyszukiwania.';
+    }
+  }
+  yes.addEventListener('click', event => observe(event, true));
+  no.addEventListener('click', event => observe(event, false));
+  const actions = node('div');
+  actions.className = 'owner-actions';
+  actions.append(yes, no);
+  box.append(explanation, label, actions, feedback, record);
+  panel.append(box);
 }
 
 async function mountModularChat() {
