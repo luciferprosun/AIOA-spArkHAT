@@ -456,7 +456,7 @@ def _exchange_paid_direct(manager, execution, call, provider, cancel, deadline):
             or not hmac.compare_digest(hashlib.sha256(key.encode('ascii')).hexdigest(), execution.credential_sha256)):
         raise ExactCallError('DIRECT_CHAT_CREDENTIAL_CHANGED')
     if (call.method == 'POST' and call.url == COMPLETIONS_URL and type(call.body) is bytes):
-        ModelEntrypoint.wire(execution.call.exact, call.body)
+        ModelEntrypoint.wire(execution.call.exact, call.body, direct_execution=execution)
         path = parsed.path
     elif (call.method == 'GET' and call.url == GENERATION_URL + '?' + parsed.query and call.body is None
           and re.fullmatch(r'id=gen-[0-9A-Za-z-]{1,112}', parsed.query)):

@@ -176,6 +176,7 @@ async function sendModularTurn({managedCodingModel, nosana = false}) {
   const mount = source.slice(source.indexOf('async function mountModularChat()'),
     source.indexOf('async function bootstrap()'));
   await vm.runInNewContext(mount + '\nmountModularChat()', {
+    location: {pathname: managedCodingModel ? '/coding' : '/console'},
     document: {body: makeNode(), createElement: makeNode, querySelector: () => send},
     elements: {composer, promptInput: prompt, chatLog: log},
     Option: class extends Element {

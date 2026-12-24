@@ -79,6 +79,27 @@ def file_diff(path, before, after):
                    for line in delta)
 
 
+def replacement_preview(data, replacement, protected):
+    """Project a verified complete blob into a review-only diff without I/O."""
+    before, after = replacement
+    source = data['text']
+    if (data.get('truncated') or data.get('redacted') or source.count(before) != 1
+            or before == after or not before.isprintable() or after and not after.isprintable()
+            or data.get('blob_sha') != git_object('blob', source.encode())
+            or data.get('sha256') != hashlib.sha256(source.encode()).hexdigest()):
+        return ({'state': 'HELD', 'reason': 'MOD_PATCH_EXACT_PREIMAGE_REQUIRED'},
+                'Patch preparation requires a complete source file and one exact match.')
+    diff = file_diff(data['path'], source, source.replace(before, after, 1))
+    require(len(diff.encode()) <= 8192 and not protected(diff), 'MOD_GITHUB_PR_FILES_DENIED')
+    proposal = {
+        'state': 'PROPOSED', 'authority': 'NONE', 'repository': data['repository'],
+        'branch': data['branch'], 'path': data['path'], 'head_sha': data['head_sha'],
+        'tree_sha': data['tree_sha'], 'blob_sha': data['blob_sha'],
+        'diff_sha256': hashlib.sha256(diff.encode()).hexdigest(),
+    }
+    return proposal, 'Patch prepared for review.\n\n' + diff
+
+
 def publication_preview(files, candidate, title, body, protected):
     """Prepare a synthetic add-file proposal for review without creating a Core warrant."""
     from runtime.mission.github_qualification import OWNER_AUTHORITY_MISSING

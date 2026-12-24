@@ -30,7 +30,6 @@ def runtime_inventory(chat, *, managed=False, model='', model_tools=None, route=
     from runtime.browser_agent.sparkhat_browser.egress import SYSTEM_EGRESS_UNVERIFIED
     from runtime.mission.github_qualification import OWNER_AUTHORITY_MISSING
     from runtime.mission.modular_connect import Service
-    from runtime.mission.modular_github import OPERATIONS
 
     from runtime.tools.public_web import search_provider
 
@@ -39,7 +38,7 @@ def runtime_inventory(chat, *, managed=False, model='', model_tools=None, route=
     web = chat.web_agent and not managed
     broker = web and chat.connect._available(Service.BROWSER_DOCUMENT)
     workspace = web and not (chat.read_only and chat.spark_p1 is not None)
-    github = workspace and chat.connect._available(Service.GITHUB)
+    github_preview = workspace and chat.connect._available(Service.GITHUB)
     pdf = workspace and shutil.which('pdftotext') is not None
     spark_ready = broker and chat._spark_ready()
     renderer = pdf and find_spec('cairo') and find_spec('gi')
@@ -71,7 +70,10 @@ def runtime_inventory(chat, *, managed=False, model='', model_tools=None, route=
             degraded=web and backend is not None and model_tools is None),
         row('public_download', workspace, 'MOD_SKILL_HELD', ('web_download',), 'DownloadWireBudget', 'bounded_https',
             DownloadWireBudget.OWNER_SESSION_LIMITS),
-        row('github_read', github, 'MOD_GITHUB_SCOPE_DENIED', OPERATIONS, 'CommanderTurn', 'allowlisted_public_get'),
+        # The public Commander path has no registered GitHub READ target.
+        # An enrolled GitHub App has a separate, owner-scoped connection.
+        row('github_read', False, 'READ_HOST_REQUIRED' if github_preview else 'MOD_GITHUB_SCOPE_DENIED',
+            (), 'CommanderTurn', 'allowlisted_public_get'),
         row('session_files', workspace, 'MOD_DOCUMENT_SCOPE_DENIED', ('file_read',), 'AgentDocuments', 'session_workspace'),
         row('pdf_excerpt', bool(renderer), 'MOD_PDF_RENDERER_UNAVAILABLE' if pdf else 'MOD_PDF_PARSER_UNAVAILABLE',
             ('pdf_extract', 'pdf_export'), 'AgentDocuments', 'session_workspace', degraded=pdf),
@@ -105,7 +107,7 @@ def capability_answer(inventory, *, polish=False):
                    'Odczyt publicznych stron HTTPS jest wstrzymany w tym profilu.')
         zenodo = 'Mogę wyszukiwać rekordy w Zenodo.' if states['zenodo_search'] == 'READY' else ''
         github = ('Mogę odczytywać publiczne dane z dopuszczonych repozytoriów GitHub.'
-                  if states['github_read'] == 'READY' else 'Publiczny odczyt GitHub jest wstrzymany w tym profilu.')
+                  if states['github_read'] == 'READY' else 'Odczyty publiczne z GitHub są wstrzymane w tym profilu.')
         return ' '.join(filter(None, ('Jestem agentem AIOA spArkHAT.', opening, zenodo, github,
                       f'Mogę wyszukiwać strony przez {provider}.' if states['web_search'] == 'READY'
                       else 'Wyszukiwarka WWW jest niedostępna.',

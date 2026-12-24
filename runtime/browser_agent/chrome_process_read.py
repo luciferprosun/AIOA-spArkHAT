@@ -173,35 +173,107 @@ def _launcher_info(stream, deadline, cancel):
         require(len(raw) <= 2048, 'CHROME_NAMESPACE_IDENTITY_UNKNOWN')
     if not raw:
         return None
+
+    def unique(pairs):
+        values = dict(pairs)
+        if len(values) != len(pairs):
+            raise ValueError('duplicate launcher metadata')
+        return values
+
     try:
-        info = json.loads(raw)
-    except ValueError:
+        info = json.loads(raw, object_pairs_hook=unique)
+    except (ValueError, RecursionError):
         raise BrowserReadError('CHROME_NAMESPACE_IDENTITY_UNKNOWN') from None
     require(type(info) is dict, 'CHROME_NAMESPACE_IDENTITY_UNKNOWN')
     return info
 
 
-def _namespace_identity(process, info, pidfd):
+_IDENTITY_ERROR = 'CHROME_NAMESPACE_IDENTITY_UNKNOWN'
+
+
+def _proc_ids(raw, key):
+    """Read one complete numeric procfs field, never a partial or duplicate row."""
+    prefix = key + b':'
+    rows = [line[len(prefix):] for line in raw.splitlines() if line.startswith(prefix)]
+    require(len(rows) == 1 and re.fullmatch(rb'[ \t]+[0-9]+(?:[ \t]+[0-9]+)*[ \t]*', rows[0]),
+            _IDENTITY_ERROR)
+    return rows[0].split()
+
+
+def _namespace_identity(process, info, pidfd, *, new_session=False):
+    """Pin bwrap's PID 1 on a specific side of its setsid(), never either group."""
     child = info.get('child-pid')
-    status = Path(f'/proc/{child}/status').read_text()
-    pinned = Path(f'/proc/self/fdinfo/{pidfd}').read_text()
-    parents = re.findall(r'^PPid:\s*([0-9]+)$', status, re.M)
-    pids = re.search(r'^NSpid:[\t ]+([0-9\t ]+)$', status, re.M)
-    namespace_pids = pids[1].split() if pids is not None else []
-    pin_pids = re.findall(r'^Pid:\s*([0-9]+)$', pinned, re.M)
-    proc = Path(f'/proc/{child}/ns')
-    own = Path('/proc/self/ns')
-    require(parents == [str(process.pid)] and len(namespace_pids) >= 2
-            and namespace_pids[0] == str(child) and namespace_pids[-1] == '1'
-            and pin_pids == [str(child)]
-            and os.getpgid(process.pid) == process.pid and os.getpgid(child) == process.pid
-            and not select.select([pidfd], [], [], 0)[0], 'CHROME_NAMESPACE_IDENTITY_UNKNOWN')
-    for kind in ('pid', 'net'):
-        identity = info.get(kind + '-namespace')
-        require(type(identity) is int and identity > 0
-                and os.readlink(proc / kind) == f'{kind}:[{identity}]'
-                and os.readlink(own / kind) != f'{kind}:[{identity}]',
-                'CHROME_NAMESPACE_IDENTITY_UNKNOWN')
+    require(type(child) is int and child > 1 and child != process.pid, _IDENTITY_ERROR)
+    proc = Path('/proc') / str(child)
+    expected_group = child if new_session else process.pid
+    try:
+        # A pidfd stays bound even if a numeric PID is subsequently recycled.
+        # Check liveness on *both* sides of the procfs reads.
+        require(not select.select([pidfd], [], [], 0)[0]
+                and os.readlink(f'/proc/self/fd/{pidfd}') == 'anon_inode:[pidfd]', _IDENTITY_ERROR)
+        status = (proc / 'status').read_bytes()
+        pinned = Path(f'/proc/self/fdinfo/{pidfd}').read_bytes()
+
+        pid = str(child).encode('ascii')
+        group = [str(expected_group).encode('ascii'), b'1' if new_session else b'0']
+        require(_proc_ids(status, b'PPid') == [str(process.pid).encode('ascii')]
+                and _proc_ids(status, b'Pid') == _proc_ids(pinned, b'Pid') == [pid]
+                and _proc_ids(status, b'NSpid') == _proc_ids(pinned, b'NSpid') == [pid, b'1']
+                and _proc_ids(status, b'NSpgid') == _proc_ids(status, b'NSsid') == group
+                and os.path.samefile(proc / 'exe', '/usr/bin/bwrap')
+                and os.path.samefile(f'/proc/{process.pid}/exe', '/usr/bin/bwrap')
+                and os.getpgid(process.pid) == os.getsid(process.pid) == process.pid
+                and os.getpgid(child) == os.getsid(child) == expected_group, _IDENTITY_ERROR)
+        # H2 independently pins the mount at its signed barrier. The document
+        # launcher also requires the reported mount after setsid.
+        for kind in (('pid', 'net', 'mnt') if new_session else ('pid', 'net')):
+            identity = info.get(kind + '-namespace')
+            require(type(identity) is int and identity > 0
+                    and os.readlink(proc / 'ns' / kind) == f'{kind}:[{identity}]'
+                    and os.stat(f'/proc/self/ns/{kind}').st_ino != identity, _IDENTITY_ERROR)
+        require(not select.select([pidfd], [], [], 0)[0], _IDENTITY_ERROR)
+    except (OSError, ValueError):
+        raise BrowserReadError(_IDENTITY_ERROR) from None
+
+
+def _start_session(process, metadata, initfd, hold, cancel, deadline):
+    """Allow only bwrap setup. The entry script still blocks on a separate pipe."""
+    child = metadata['child-pid']
+    require(not cancel.cancelled, 'BROWSER_STOPPED')
+    require(time.monotonic() < deadline, 'BROWSER_TIMEOUT_UNKNOWN')
+    require(hold.write(b'A') == 1, _IDENTITY_ERROR)
+    hold.close()
+    # --info-fd precedes --new-session. A fixed delay or accepting either PGID
+    # would make admission depend on which process the scheduler ran first.
+    while True:
+        require(not cancel.cancelled, 'BROWSER_STOPPED')
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, 'BROWSER_TIMEOUT_UNKNOWN')
+        try:
+            sid = os.getsid(child)
+            if sid == child:
+                break
+            require(sid == process.pid and not select.select(
+                [initfd], [], [], min(.005, remaining))[0], _IDENTITY_ERROR)
+        except OSError:
+            raise BrowserReadError(_IDENTITY_ERROR) from None
+    _namespace_identity(process, metadata, initfd, new_session=True)
+
+
+def _group_empty(pgid, deadline):
+    # pidfd readability can precede the kernel removing the last group member.
+    # This is observation only. Never signal a numeric group after wait().
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(.005, remaining))
 
 
 def _cleanup_chromium(process, initfd, proof):
@@ -210,7 +282,10 @@ def _cleanup_chromium(process, initfd, proof):
     deadline = time.monotonic() + 1
     if initfd is not None:
         try:
-            if not select.select([initfd], [], [], 0)[0]:
+            # Once the command exited, allow the namespace reaper to finish
+            # normally. STOP and unfinished commands retain immediate cleanup.
+            grace = .1 if proof.get('output_complete') else 0
+            if not select.select([initfd], [], [], grace)[0]:
                 try:
                     signal.pidfd_send_signal(initfd, signal.SIGKILL)
                     proof['init_signal'] = 'SIGKILL_DELIVERED'
@@ -233,40 +308,44 @@ def _cleanup_chromium(process, initfd, proof):
         proof['launcher_exit'] = process.wait(timeout=max(0, deadline - time.monotonic()))
     except (OSError, subprocess.TimeoutExpired):
         return False
-    try:
-        os.killpg(process.pid, 0)
-    except ProcessLookupError:
-        proof['group_empty'] = True
-    except OSError:
-        proof['group_empty'] = False
-    else:
-        proof['group_empty'] = False
-    return bool(proof.get('namespace_exited') and proof['group_empty'])
+    proof['group_empty'] = _group_empty(process.pid, deadline)
+    if 'init_pid' in proof:
+        proof['init_group_empty'] = _group_empty(proof['init_pid'], deadline)
+    return bool(proof.get('namespace_exited') and proof['group_empty']
+                and proof.get('init_group_empty', True))
 
 
 def _run_isolated_chromium(argv, cancel, deadline, max_bytes, pass_fds, *, converse=None, fence=None, terminal=False):
     with ExitStack() as stack:
         info, info_write = _pipe(stack)
+        hold_read, hold = _pipe(stack)
         gate_read, gate = _pipe(stack)
-        argv = [argv[0], '--info-fd', str(info_write.fileno()), *argv[1:]]
+        argv = [argv[0], '--info-fd', str(info_write.fileno()),
+                '--block-fd', str(hold_read.fileno()), *argv[1:]]
         cancel.authorize_launch(deadline)
-        process = _launch_process(argv, gate_read, (*pass_fds, info_write.fileno()))
+        process = _launch_process(argv, gate_read, (*pass_fds, info_write.fileno(), hold_read.fileno()))
         proof = cancel.proof
         proof.update(launcher_pid=process.pid, command_released=False)
         initfd = None
         try:
             info_write.close()
+            hold_read.close()
             gate_read.close()
             metadata = _launcher_info(info, deadline, cancel)
             if metadata is not None:
                 child = metadata.get('child-pid')
                 require(type(child) is int and child > 1, 'CHROME_NAMESPACE_IDENTITY_UNKNOWN')
-                candidate = os.pidfd_open(child)
+                try:
+                    candidate = os.pidfd_open(child)
+                except (OSError, OverflowError):
+                    raise BrowserReadError(_IDENTITY_ERROR) from None
                 stack.callback(os.close, candidate)
                 _namespace_identity(process, metadata, candidate)
                 initfd = candidate
                 proof.update(init_pid=child, pid_namespace=metadata['pid-namespace'],
                              net_namespace=metadata['net-namespace'])
+                _start_session(process, metadata, initfd, hold, cancel, deadline)
+                proof['session_verified'] = True
                 if converse is None:
                     cancel.release(gate, deadline)
                 else:
@@ -276,6 +355,7 @@ def _run_isolated_chromium(argv, cancel, deadline, max_bytes, pass_fds, *, conve
                     _lab_conversation(process, gate, cancel._parent_cancel, deadline, converse, fence,
                                       terminal=terminal)
             raw, stderr = _collect_output(process, cancel, deadline, max_bytes)
+            proof['output_complete'] = True
         finally:
             try:
                 if _cleanup_chromium(process, initfd, proof):

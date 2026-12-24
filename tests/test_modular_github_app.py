@@ -205,6 +205,16 @@ def test_public_repository_uses_enrolled_transport_and_pins_visibility(runtime):
     result = approve(question, owner, prepare(question, owner, prompt(PATH))['connect_proposal'])
     assert result['data']['visibility'] == 'public'
     assert result['data']['text'] == SOURCE.decode()
+    calls = list(upstream.calls)
+    change = ('VALUE = 42', 'VALUE = 43')
+    diff, text = modular_github.replacement_preview(result['data'], change, lambda _: False)
+    assert diff['state'] == 'PROPOSED' and diff['authority'] == 'NONE'
+    assert '-VALUE = 42\n+VALUE = 43' in text
+    assert all(diff[key] == result['receipt']['provenance'][key]
+               for key in ('head_sha', 'tree_sha', 'blob_sha'))
+    with pytest.raises(ExactCallError, match='MOD_GITHUB_PR_FILES_DENIED'):
+        modular_github.replacement_preview(result['data'], change, lambda text: '43' in text)
+    assert upstream.calls == calls
     proposal = prepare(question, owner, prompt(PATH))['connect_proposal']
     upstream.responses[ROOT][1].update(private=True, visibility='private')
     with pytest.raises(ExactCallError, match='GITHUB_INSTALLATION_BINDING'):
@@ -338,16 +348,20 @@ def test_source_echoing_active_bearer_is_withheld(runtime, tmp_path):
     assert TOKEN.encode() not in receipt_path(tmp_path, proposal['id']).read_bytes()
 
 
-@pytest.mark.parametrize('action', ['stop', 'disconnect'])
+@pytest.mark.parametrize('action', ['stop', 'disconnect', 'stop_public_get'])
 def test_stop_and_disconnect_fence_in_flight_authentication(runtime, tmp_path, action):
     question, upstream, owner, other = runtime
+    public_get = action == 'stop_public_get'
+    if public_get:
+        upstream.responses[ROOT][1].update(private=False, visibility='public')
+    pause_at = ROOT if public_get else INSTALLATION + '/access_tokens'
     enroll(question, owner)
     proposal = prepare(question, owner, prompt(PATH))['connect_proposal']
     entered, finish = Event(), Event()
     errors = []
 
     def pause(path, status, body):
-        if path == INSTALLATION + '/access_tokens':
+        if path == pause_at:
             entered.set()
             assert finish.wait(5)
         return status, body
@@ -363,7 +377,7 @@ def test_stop_and_disconnect_fence_in_flight_authentication(runtime, tmp_path, a
     worker.start()
     try:
         assert entered.wait(5)
-        if action == 'stop':
+        if action in ('stop', 'stop_public_get'):
             question.request(other, 'POST', '/api/mod/stop', {})
             assert connection(question, owner)['enrollment']
             question.request(owner, 'POST', '/api/mod/stop', {})
@@ -375,7 +389,9 @@ def test_stop_and_disconnect_fence_in_flight_authentication(runtime, tmp_path, a
     assert not worker.is_alive() and errors == ['CANCELLED']
     record = json.loads(receipt_path(tmp_path, proposal['id']).read_bytes())
     assert record['receipt']['state'] == 'STOPPED'
-    assert upstream.calls[-1] == ('POST', INSTALLATION + '/access_tokens')
+    assert upstream.calls[-1] == ('GET' if public_get else 'POST', pause_at)
+    if public_get:
+        assert upstream.calls.count(('GET', ROOT)) == 1
     assert connection(question, owner)['readback'] is None
     with pytest.raises(ExactCallError, match='CONNECT_NO_REPLAY'):
         approve(question, owner, proposal)

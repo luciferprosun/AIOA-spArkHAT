@@ -98,7 +98,7 @@ PLATFORM_DECLARATIONS = (
     ),
     dict(
         adapter_id=NATIVE_ADAPTER, family="NATIVE", scope="DESCRIPTIVE", production="DISABLED",
-        implementation_sha256="b3dc7db00588572a048a9ec716368c4b016cb170d70665622e952b5cd16da451",
+        implementation_sha256="3c5e8a2b7eec5c4feb2b47661b28b29ad6f5d4bcaa13423d1bfc9646258f501b",
         version=2,
         source_files=("runtime/red_hat/native_qualification.py", "runtime/red_hat/authenticated_boundary.py",
                       "runtime/red_hat/sequenced_boundary.py", "runtime/mission/git_publish.py",

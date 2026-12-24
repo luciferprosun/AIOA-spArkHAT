@@ -1273,8 +1273,11 @@ class ModularChat:
                            'AgentDocuments.verified_download' if pdf_followup else
                            'CommanderTurn.PublicGitHubWorkspace' if github_auto else
                            type(agent_turn).__name__ if agent_turn is not None else 'ExactRequest')
+                commander_held = (commander is not None and
+                                  (commander.read_turn is None or set(commander.specs) != {'mcp_public_license'}))
                 snapshot = CapabilitySnapshot(
-                    intent.skill.value, adapter, 1, 'READY', None,
+                    intent.skill.value, adapter, 1, 'HELD' if commander_held else 'READY',
+                    'READ_HOST_REQUIRED' if commander_held else None,
                     ('pdf_extract',) if pdf_followup else ('web_search', 'web_fetch') if zenodo_read or planned_search else
                     ('web_search',) if zenodo_query else
                     agent_turn.operation_names() if agent_mode else (),
@@ -1768,7 +1771,8 @@ class ModularChat:
                         reply = 'Odczyt niepotwierdzony / Read unverified · ' + agent_turn.execution['reason']
                     else:
                         reply = 'The requested external operation has not been verified. See Activity and receipts.'
-                if (deterministic or plan_read or planned_search and intent.skill == Skill.WEB
+                if (commander and agent_state in ('HELD', 'UNKNOWN')
+                        or deterministic or plan_read or planned_search and intent.skill == Skill.WEB
                         or agent_turn and agent_turn.execution and agent_turn.execution.get('adapter') == 'public_web.search_pages'):
                     outcome = agent_state
                 if bound_pdf:

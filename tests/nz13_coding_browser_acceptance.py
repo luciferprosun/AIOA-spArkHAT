@@ -237,7 +237,7 @@ def worker():
         fds = [parent_read, parent_write]
         command = ['/bin/bash', '-c', 'exec 3<&' + str(browser_read) + ' 4>&' + str(browser_write) + '; exec "$@"',
                    'aioa-offline-coding-probe', '/opt/google/chrome/chrome', '--headless=new',
-                   '--no-sandbox', '--disable-dev-shm-usage', '--remote-debugging-pipe',
+                   '--disable-dev-shm-usage', '--remote-debugging-pipe',
                    '--disable-background-networking', '--disable-component-update', '--no-proxy-server',
                    '--user-data-dir=/tmp/coding-chrome', 'about:blank']
         process = __import__('subprocess').Popen(command, pass_fds=(browser_read, browser_write),
@@ -332,8 +332,14 @@ def worker():
         case.doCleanups()
 
 
-def main(output, sha, dependencies, dependency_sha256):
+def main(output, sha, dependencies, dependency_sha256, *, crypto_site=None):
+    from mobile_device_console_browser import CRYPTO_SITE, qualified_crypto_site, require_prerequisites
+
     extra = dependency_mounts(dependencies, dependency_sha256)
+    # Share the mobile fixture's pinned wheel policy. Never mount a host venv.
+    site = qualified_crypto_site(Path(dependencies).parent / 'qualified' if crypto_site is None else crypto_site)
+    require_prerequisites(site)
+    extra += ['--ro-bind', str(site), CRYPTO_SITE]
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     command = sandbox_command(output, 1280, 900, sha)
     command = command[:command.index('--')] + extra
@@ -355,5 +361,6 @@ if __name__ == '__main__':
         parser.add_argument('source_sha')
         parser.add_argument('dependencies', type=Path)
         parser.add_argument('dependencies_sha256')
+        parser.add_argument('--crypto-site', type=Path, help='Private qualified test wheels (default: qualified beside the manifest)')
         args = parser.parse_args()
-        main(args.output, args.source_sha, args.dependencies, args.dependencies_sha256)
+        main(args.output, args.source_sha, args.dependencies, args.dependencies_sha256, crypto_site=args.crypto_site)

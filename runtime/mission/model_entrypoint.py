@@ -268,7 +268,7 @@ class ModelEntrypoint:
             ids.add(call_id)
 
     @staticmethod
-    def wire(request, body, *, observations=()):
+    def wire(request, body, *, observations=(), direct_execution=None):
         """Validate bytes immediately before the existing transport takes ownership."""
         context = ModelEntrypoint._check(request)
         payload = _wire_object(body)
@@ -299,7 +299,22 @@ class ModelEntrypoint:
         schema = ModelEntrypoint._response_format(request)
         if payload.get('response_format') != schema:
             _deny('MODEL_RESPONSE_CONTRACT_MISMATCH')
-        receipt = ModelEntrypoint._receipt(context, request.messages[0].content, body)
+        # A protected handoff already carries a source pin bound to the exact
+        # offer. Resolving a checkout with git here would launch an unapproved
+        # child in the credential path and could report an unrelated HEAD.
+        source = None
+        if direct_execution is not None:
+            from runtime.host_authority_platform.direct import _DirectExecution
+            from runtime.host_authority_platform.review import Offer
+
+            execution = direct_execution
+            if (type(execution) is not _DirectExecution or type(execution.offer) is not Offer
+                    or execution.offer.sha256 != execution.admission.offer_sha256
+                    or execution.call.exact is not request or execution.call.post.body != body
+                    or execution.call.authorization_sha256 != execution.admission.authorization_sha256):
+                _deny('DIRECT_CHAT_HANDOFF_BINDING_CHANGED')
+            source = execution.offer.plan.source_head
+        receipt = ModelEntrypoint._receipt(context, request.messages[0].content, body, source=source)
         if schema is not None and context.role is InvocationRole.INTENT_PLANNER:
             if routing is None:
                 _deny('MODEL_ROUTE_BINDING_MISMATCH')
@@ -355,10 +370,10 @@ class ModelEntrypoint:
         request.invocation.sink(event)
 
     @staticmethod
-    def _receipt(context, instruction, body):
+    def _receipt(context, instruction, body, *, source=None):
         return {
             'invocation_id': context.invocation_id,
-            'release_identity': release_identity(),
+            'release_identity': release_identity() if source is None else source,
             'turn_id_sha256': context.turn_id_sha256,
             'session_sha256': context.session_sha256,
             'identity_version': IDENTITY.version,

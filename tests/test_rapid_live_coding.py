@@ -195,13 +195,25 @@ class RapidLiveCodingTests(unittest.TestCase):
         return f"{MISSIONS_PATH}/{plan['run_id']}{suffix}"
 
     def finish(self, plan):
-        expires = time.monotonic() + 15
+        # Five generations per turn with real credential checks and independent
+        # settlements make this an integration test. Give each enrolled turn its
+        # own watchdog. Only the first settled turn can start the second window.
+        per_turn = 15
+        started = time.monotonic()
+        expires = started + per_turn
+        second_window = False
         while time.monotonic() < expires:
             _, view = self.question.request(self.session, 'GET', self.path(plan))
             if view['status'] in {'COMPLETED', 'STOPPED', 'FAILED', 'BLOCKED', 'HELD'}:
                 return view
+            if not second_window and len(view['turns']) == 1 and plan['plan']['turn_limit'] == 2:
+                first, = view['turns']
+                self.assertEqual(len(first['request_ids']), 5)
+                self.assertEqual(first['provider_settlement']['actual_cost_usd'], '0')
+                second_window = True
+                expires = min(started + 2 * per_turn, time.monotonic() + per_turn)
             time.sleep(.025)
-        self.fail('Mission did not reach a terminal state.')
+        self.fail(f'Mission stalled during turn {2 if second_window else 1}.')
 
     def test_invalid_or_expired_host_enrollment_precedes_provider_file_read(self):
         now = datetime.now(timezone.utc)

@@ -800,14 +800,16 @@ def search_pages(query, cancel, deadline, *, protected, rank_only=False, expecte
         raise ExactCallError('SEARCH_PROVIDER_CHANGED')
     if provider is None:
         raise ExactCallError('SEARCH_PROVIDER_UNAVAILABLE')
-    key = _brave_key() if provider is BRAVE else ''
+    # Even a keyless index must not receive an ambient provider credential.
+    # Do not open the Brave credential store on a Wiby request.
+    key = _brave_key() if provider is BRAVE else os.environ.get('BRAVE_SEARCH_API_KEY', '')
     private = protected
     if key:
         def private(value):
-            return key in value or protected(value)
+            return key in value or key in unquote(value) or protected(value)
     if (type(query) is not str or not query.strip() or not query.isprintable()
-            or len(query.encode()) > 200 or len(query.split()) > 75 or (key and key in unquote(query))
-            or protected(query) or protected(unquote(query))):
+            or len(query.encode()) > 200 or len(query.split()) > 75
+            or private(query) or protected(unquote(query))):
         raise ExactCallError('WEB_PROTECTED_VALUE')
     params = {'q': query}
     if provider is BRAVE:
@@ -844,7 +846,8 @@ def search_pages(query, cancel, deadline, *, protected, rank_only=False, expecte
             except ExactCallError:
                 continue
             title, snippet = _visible(title), _visible(description or '')
-            if (not title or url in seen or any((key and key in value) or protected(value, detect_common=False)
+            if (not title or url in seen or any((key and (key in value or key in unquote(value)))
+                                               or protected(value, detect_common=False)
                                                for value in (unquote(url), title, snippet))):
                 continue
             seen.add(url)

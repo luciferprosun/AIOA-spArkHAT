@@ -94,7 +94,7 @@ class SparkhatBrowserIntegrationTests(unittest.TestCase):
         page.click("#login-btn")
 
     def _login_flow(self, browser, server):
-        """Launch, hand over, owner logs in, agent resumes. Returns
+        """Launch, hand over and detect login. Resume remains pending. Returns
         the LoginResult. Caller owns stop()."""
         browser.launch()
         start_owner_login(browser, f"{server.base_url}/login")
@@ -110,21 +110,28 @@ class SparkhatBrowserIntegrationTests(unittest.TestCase):
         return result
 
     def test_owner_login_handover_and_agent_action(self):
-        with SyntheticLoginServer() as server, tempfile.TemporaryDirectory() as tmp:
+        with SyntheticLoginServer(persistent=True) as server, tempfile.TemporaryDirectory() as tmp:
             browser = self._browser(tmp, server)
             try:
                 self._login_flow(browser, server)
                 self.assertTrue(browser.current_url().endswith("/app"))
-                self.assertIn("Welcome to the synthetic app", browser.inspect()["body_text"])
-                # Agent work after login: click a control on the post-login page.
-                browser.click("#do-thing")
-                browser.page.wait_for_function(
-                    "document.getElementById('result').textContent === 'clicked: ok'",
-                    timeout=5000,
-                )
-                self.assertEqual("clicked: ok", browser.page.locator("#result").inner_text())
+                with self.assertRaisesRegex(BlockedUrl, "OWNER_BROWSER_HANDOVER_ACTIVE"):
+                    browser.inspect()
+                self.assertIsNone(read_owner_consent(Path(tmp) / "profile"))
             finally:
                 browser.stop()
+
+            session = self._session(tmp, server)
+            try:
+                self.assertFalse(session.agent_ready())
+                self.assertEqual(SESSION_COOKIE, self._resume(session, server))
+                self.assertTrue(session.agent_ready())
+                self.assertIn("Welcome to the synthetic app", session.inspect()["body_text"])
+                session.click("#do-thing")
+                self.assertIn("clicked: ok", session.inspect()["body_text"])
+            finally:
+                session.stop()
+            self.assertIsNone(read_owner_consent(session.profile_dir))
             # STOP released the lock and left no Chromium on this profile.
             self.assertFalse((Path(tmp) / "profile" / "lock.json").exists())
             from runtime.browser_agent.sparkhat_browser.profile import ProfileManager

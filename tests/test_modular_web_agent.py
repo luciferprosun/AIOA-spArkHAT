@@ -195,16 +195,11 @@ def test_github_replacement_uses_exact_readback_and_proposes_only(tmp_path, monk
     from runtime.mission import modular_github
     from runtime.mission.modular_intent import INTEGRATION_BRANCH
 
-    calls = []
+    from time import monotonic
+    from providers.exact import CancellationToken
+    from test_modular_github import _source_transport
 
-    def read(workspace, operation, protected):
-        calls.append(operation)
-        assert workspace.branch == INTEGRATION_BRANCH
-        return {'repository': workspace.repository, 'branch': workspace.branch, 'path': 'LICENSE',
-                'head_sha': 'a' * 40, 'tree_sha': 'b' * 40, 'blob_sha': 'c' * 40,
-                'text': 'Original heading\nSecond line\n', 'url': 'https://github.com/' + workspace.repository}
-
-    monkeypatch.setattr(modular_github.PublicGitHubWorkspace, 'read', read)
+    monkeypatch.setattr(modular_github.github_remote, '_https_once', lambda *a: pytest.fail('unbound egress'))
     chat = ModularChat(tmp_path, manager=None, live=object(), web_agent=True)
     try:
         _, response = chat.request('owner', '/api/mod/chat', {
@@ -214,9 +209,27 @@ def test_github_replacement_uses_exact_readback_and_proposes_only(tmp_path, monk
         })
     finally:
         chat.close()
-    assert calls == ['github_source']
-    assert response['state'] == 'PATCH_PROPOSED'
+    assert response['state'] == response['task_execution_state'] == 'HELD'
+    assert response['execution']['reason'] == 'READ_HOST_REQUIRED'
+    assert 'proposal' not in response['execution'] and not response['tool_receipts']
     assert response['generation_state'] == 'NOT_REQUESTED'
-    assert '-Original heading\n+Proposed heading' in response['reply']
-    assert response['execution']['proposal']['authority'] == 'NONE'
-    assert response['execution']['proposal']['blob_sha'] == 'c' * 40
+
+    # Separately verify exact patch production on a scoped in-memory read.
+    repo, branch, path = response['execution']['scope']
+    assert (repo, branch, path) == ('luciferprosun/AIOA-spArkHAT', INTEGRATION_BRANCH, 'LICENSE')
+    wire, calls, _, blob = _source_transport(b'Original heading\nSecond line\n',
+                                               branch=branch, repo_name=repo, path=path)
+    workspace = modular_github.PublicGitHubWorkspace(
+        (repo, branch, path), CancellationToken(), monotonic() + 5,
+        scoped_transport=wire, scoped_visibility='public')
+    data = workspace.read('github_source', lambda _: False)
+    assert len(calls) == 6 and data['blob_sha'] == blob
+    change = ('Original heading', 'Proposed heading')
+    proposal, reply = modular_github.replacement_preview(data, change, lambda _: False)
+    assert proposal['state'] == 'PROPOSED' and proposal['authority'] == 'NONE'
+    assert '-Original heading\n+Proposed heading' in reply
+    assert proposal['blob_sha'] == blob and proposal['path'] == path
+    for drift in ({'blob_sha': '0' * 40}, {'text': 'Original heading'}, {'truncated': True}, {'redacted': True}):
+        held, _ = modular_github.replacement_preview({**data, **drift}, change, lambda _: False)
+        assert held == {'state': 'HELD', 'reason': 'MOD_PATCH_EXACT_PREIMAGE_REQUIRED'}
+    assert len(calls) == 6

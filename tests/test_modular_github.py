@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 import time
+from urllib.parse import quote
 
 import pytest
 
@@ -11,7 +12,6 @@ from runtime.mission.modular_commander import CommanderTurn
 
 
 REPO = next(iter(github.REPOSITORIES))
-REPO_ID = github.REPOSITORIES[REPO]
 SCOPE = {'repository': REPO, 'branch': 'main', 'path': 'src/sample.py'}
 
 
@@ -28,17 +28,16 @@ def test_owner_scope_rejects_unregistered_targets(bad_scope):
         CommanderTurn(['github_source'], 'inspect', 'a' * 32, github={**SCOPE, **bad_scope})
 
 
-def test_file_read_binds_public_repository_tree_and_blob(monkeypatch):
-    raw = b'VALUE = 60\n'
-    blob = hashlib.sha1(b'blob 11\0' + raw).hexdigest()
+def _source_transport(raw, *, branch='main', repo_name=REPO, path='src/sample.py'):
+    blob = hashlib.sha1(f'blob {len(raw)}\0'.encode() + raw, usedforsecurity=False).hexdigest()
     head, tree, subtree = 'a' * 40, 'b' * 40, 'c' * 40
-    root = '/repos/' + REPO
+    root = '/repos/' + repo_name
     commit_url = f'https://api.github.com{root}/git/commits/{head}'
-    repo = {'id': REPO_ID, 'full_name': REPO, 'visibility': 'public',
-            'private': False, 'html_url': 'https://github.com/' + REPO}
+    repo = {'id': github.REPOSITORIES[repo_name], 'full_name': repo_name, 'visibility': 'public',
+            'private': False, 'html_url': 'https://github.com/' + repo_name}
     responses = {
         root: repo,
-        root + '/branches/main': {'name': 'main', 'protected': False, 'commit': {'sha': head}},
+        root + '/branches/' + quote(branch, safe=''): {'name': branch, 'protected': False, 'commit': {'sha': head}},
         root + '/git/commits/' + head: {'sha': head, 'url': commit_url, 'message': 'Sample',
                                        'tree': {'sha': tree}, 'parents': []},
         root + '/git/trees/' + tree: {'sha': tree, 'truncated': False, 'tree': [
@@ -50,6 +49,9 @@ def test_file_read_binds_public_repository_tree_and_blob(monkeypatch):
         root + '/git/blobs/' + blob: {'size': len(raw), 'sha': blob, 'encoding': 'base64',
                                      'content': base64.b64encode(raw).decode()},
     }
+    if '/' not in path:
+        responses[root + '/git/trees/' + tree]['tree'] = [
+            {'path': path, 'sha': blob, 'mode': '100644', 'type': 'blob'}]
     paths = []
 
     def transport(method, path, payload, bearer, cancel, timeout):
@@ -57,7 +59,13 @@ def test_file_read_binds_public_repository_tree_and_blob(monkeypatch):
         paths.append(path)
         return 200, json.dumps(responses[path]).encode()
 
-    monkeypatch.setattr(github.github_remote, '_https_once', transport)
+    return transport, paths, repo, blob
+
+
+def test_file_read_binds_public_repository_tree_and_blob(monkeypatch):
+    raw = b'VALUE = 60\n'
+    transport, paths, repo, blob = _source_transport(raw)
+    monkeypatch.setattr(github.github_remote, '_https_once', lambda *a: pytest.fail('unbound egress'))
     cancel = CancellationToken()
     deadline = time.monotonic() + 5
 
@@ -66,40 +74,60 @@ def test_file_read_binds_public_repository_tree_and_blob(monkeypatch):
 
     with pytest.raises(ExactCallError, match='MOD_AGENT_ARGUMENTS_DENIED'):
         turn().dispatch('github_source', {'path': 'src/other.py'}, lambda _: False, cancel, deadline)
-    assert not paths
     bound = turn()
-    result = bound.dispatch('github_source', {}, lambda _: False, cancel, deadline)
-    result_data = result['observation']['metadata']['data']
-    assert result['receipt']['transport'] == 'LIVE_GITHUB_PUBLIC_GET'
-    assert result_data['text'] == raw.decode() and result_data['sha256'] == hashlib.sha256(raw).hexdigest()
-    assert result_data['file_url'].endswith('/' + head + '/src/sample.py')
+    with pytest.raises(ExactCallError, match='READ_HOST_REQUIRED'):
+        bound.dispatch('github_source', {}, lambda _: False, cancel, deadline)
+    assert not paths and not bound.results and not bound.receipts
     with pytest.raises(ExactCallError, match='MOD_COMMANDER_SCOPE_DENIED'):
         bound.dispatch('github_source', {}, lambda _: False, cancel, deadline)
+
+    # Exercise the adapter independently with a fixed, in-memory transport.
+    def read(protected):
+        workspace = github.PublicGitHubWorkspace(
+            turn().github, cancel, deadline, scoped_transport=transport, scoped_visibility='public')
+        return workspace.read('github_source', protected)
+
+    data = read(lambda _: False)
+    assert data['text'] == raw.decode() and data['sha256'] == hashlib.sha256(raw).hexdigest()
+    assert data['file_url'].endswith('/' + 'a' * 40 + '/src/sample.py')
+    assert (data['head_sha'], data['tree_sha'], data['blob_sha']) == ('a' * 40, 'b' * 40, blob)
+    assert len(paths) == 7 and paths[-1] == '/repos/' + REPO + '/git/blobs/' + blob
     with pytest.raises(ExactCallError, match='MOD_GITHUB_PROTECTED_OR_OVERSIZED'):
-        turn().dispatch('github_source', {}, lambda text: 'VALUE' in text, cancel, deadline)
+        read(lambda text: 'VALUE' in text)
     paths.clear()
     repo.update(private=True, visibility='private')
     with pytest.raises(ExactCallError, match='MOD_GITHUB_PUBLIC_REPOSITORY_REQUIRED'):
-        turn().dispatch('github_source', {}, lambda _: False, cancel, deadline)
-    assert paths == [root]
+        read(lambda _: False)
+    assert paths == ['/repos/' + REPO]
 
 
 def test_stop_prevents_observation_and_replay(monkeypatch):
     cancel = CancellationToken()
+    calls = []
 
-    def transport(*args):
+    def transport(method, path, payload, bearer, token, timeout):
+        assert token is cancel and payload is bearer is None
+        calls.append((method, path))
         cancel.cancel()
         return 200, b'{}'
 
-    monkeypatch.setattr(github.github_remote, '_https_once', transport)
+    monkeypatch.setattr(github.github_remote, '_https_once', lambda *a: pytest.fail('unbound egress'))
     turn = CommanderTurn(['github_repository'], 'inspect', 'a' * 32, github=SCOPE)
     deadline = time.monotonic() + 5
-    with pytest.raises(ExactCallError, match='CANCELLED'):
+    with pytest.raises(ExactCallError, match='READ_HOST_REQUIRED'):
         turn.dispatch('github_repository', {}, lambda _: False, cancel, deadline)
-    assert turn.results == []
-    assert turn.receipts[0]['state'] == 'UNAVAILABLE'
     with pytest.raises(ExactCallError, match='MOD_COMMANDER_SCOPE_DENIED'):
         turn.dispatch('github_repository', {}, lambda _: False, CancellationToken(), deadline)
+    assert not turn.results and not turn.receipts and not calls
+    workspace = github.PublicGitHubWorkspace(
+        github.selection(SCOPE, {'github_repository'}), cancel, deadline,
+        scoped_transport=transport, scoped_visibility='public')
+    with pytest.raises(ExactCallError, match='CANCELLED'):
+        workspace.read('github_repository', lambda _: False)
+    assert calls == [('GET', '/repos/' + REPO)] and workspace.requests == 1
+    with pytest.raises(ExactCallError, match='CANCELLED'):
+        workspace.read('github_repository', lambda _: False)
+    assert workspace.requests == 1
 
 
 def test_publication_preview_is_inert_and_newline_diff_is_exact():

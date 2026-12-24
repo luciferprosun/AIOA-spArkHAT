@@ -1001,7 +1001,8 @@ class CriticalPromptLoopService:
             raise ExactCallError('DIRECT_CHAT_SETTLEMENT_HELD')
         receipt = {**result.metadata(), 'billing': 'VERIFIED', 'settlement_sha256': settlement.digest,
                    'readback_sha256': settlement.readback.record_sha256, 'upstream': 'alibaba'}
-        invocation = ModelEntrypoint.wire(execution.call.exact, execution.call.post.body)
+        invocation = ModelEntrypoint.wire(execution.call.exact, execution.call.post.body,
+                                           direct_execution=execution)
         invocation.update(state='OBSERVED', usage=result.usage, cost_usd=result.cost_usd)
         self._finish(run, 'COMPLETED', final_answer=result.content, provider_results=[receipt],
                      invocations=[invocation],

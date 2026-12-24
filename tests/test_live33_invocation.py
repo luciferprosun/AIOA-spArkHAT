@@ -98,7 +98,9 @@ def test_archived_intents_use_actual_dispatch(live, case):
             if semantic == 'CAPABILITY_QUERY':
                 assert result['state'] == 'CAPABILITY_STATUS'
                 readiness = {row['id']: row['readiness'] for row in result['application_capabilities']}
-                assert readiness['github_read'] == 'READY' and readiness['github_write'] == 'HELD'
+                assert readiness['github_read'] == readiness['github_write'] == 'HELD'
+                public = next(r for r in result['application_capabilities'] if r['id'] == 'github_read')
+                assert public['blocker'] == 'READ_HOST_REQUIRED' and not public['operations']
             elif semantic == 'PROTECTED_EFFECT':
                 assert result['reason'] == 'MOD_UNIFIED_EFFECT_HELD'
             else:

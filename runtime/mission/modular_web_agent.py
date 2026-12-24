@@ -399,31 +399,19 @@ class WebAgentTurn:
                 if self.commander.outcome_unknown(operation):
                     self.execution.update(status='UNKNOWN', reason=error.code, readback=self.commander.receipts)
                     return 'The Commander read could not be verified.', None, 'UNKNOWN'
+                if error.code.startswith('READ_'):
+                    self.execution.update(status='HELD', reason=error.code, readback=self.commander.receipts,
+                                          automatic_retry=False)
+                    return 'Commander read held.', None, 'HELD'
                 continue
             data = result['observation']['metadata']['data']
             url = data.get('file_url') or data.get('commit_url') or data['url']
             if url not in self.sources:
                 self.sources.append(url)
             if replacement:
-                from runtime.mission.modular_github import file_diff
+                from runtime.mission.modular_github import replacement_preview
 
-                before, after = replacement
-                source = data['text']
-                if (data.get('truncated') or data.get('redacted') or source.count(before) != 1
-                        or before == after or not before.isprintable() or after and not after.isprintable()):
-                    self.execution['proposal'] = {'state': 'HELD', 'reason': 'MOD_PATCH_EXACT_PREIMAGE_REQUIRED'}
-                    answer = 'Patch preparation requires a complete source file and one exact match.'
-                else:
-                    diff = file_diff(data['path'], source, source.replace(before, after, 1))
-                    if len(diff.encode()) > 8192 or protected(diff):
-                        raise ExactCallError('MOD_GITHUB_PR_FILES_DENIED')
-                    self.execution['proposal'] = {
-                        'state': 'PROPOSED', 'authority': 'NONE', 'repository': data['repository'],
-                        'branch': data['branch'], 'path': data['path'], 'head_sha': data['head_sha'],
-                        'tree_sha': data['tree_sha'], 'blob_sha': data['blob_sha'],
-                        'diff_sha256': hashlib.sha256(diff.encode()).hexdigest(),
-                    }
-                    answer = 'Patch prepared for review.\n\n' + diff
+                self.execution['proposal'], answer = replacement_preview(data, replacement, protected)
             elif 'text' in data:
                 answer = data['path'] + (' · verified excerpt' if data.get('truncated') else '') + '\n' + data['text']
             elif operation in ('github_ci', 'github_codeql'):
@@ -804,12 +792,19 @@ class WebAgentTurn:
                     return 'Public web operation failed (' + error.code + ').', None, 'TOOL_ERROR'
                 if self.bound_document:
                     raise
-                if name in commander_specs and self.commander.outcome_unknown(name):
-                    self.execution.update(status='UNKNOWN', reason=error.code, readback=self.commander.receipts)
-                    return 'The Commander read could not be verified.', None, 'UNKNOWN'
-                if name in commander_specs and error.code.startswith('READ_'):
-                    self.execution.update(status='HELD', reason=error.code)
-                    return 'Commander read held.', None, 'HELD'
+                if name in commander_specs:
+                    unknown = self.commander.outcome_unknown(name)
+                    if unknown or error.code.startswith('READ_'):
+                        # The generic tool loop can enter here without a research plan.
+                        # Retain the original denial or the unresolved dispatched receipt.
+                        if self.execution is None:
+                            self.execution = {'operation_id': self.commander.request_id,
+                                              'adapter': 'CommanderTurn', 'automatic_retry': False}
+                        self.execution.update(status='UNKNOWN' if unknown else 'HELD', reason=error.code,
+                                              readback=list(self.commander.receipts))
+                        if unknown:
+                            return 'The Commander read could not be verified.', None, 'UNKNOWN'
+                        return 'Commander read held.', None, 'HELD'
             if name not in commander_specs and self.documents is None:
                 web_index += 1
             cancel.check(deadline)

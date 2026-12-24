@@ -489,8 +489,7 @@ class NativeOwnedFixture:
         self.server_thread.start()
         self.host.tls_verified = False
         original_context = ssl.create_default_context
-        self.client_context = original_context(cafile=str(self.certificate))
-        self.client_context.minimum_version = self.client_context.maximum_version = ssl.TLSVersion.TLSv1_3
+        self._fixture_ca = str(self.certificate)
         # A private CA trust root is supplied only to this owned test call.
         # Hostname verification, TLS1.3 and original signed challenge stay active.
         with patch.object(ssl, 'create_default_context',
@@ -562,17 +561,24 @@ class NativeOwnedFixture:
             values.append(('X-AIOA-Intent', intent))
         return values
 
-    def http(self, method, path, raw=b'', *, headers=None, context=None):
+    def http(self, method, path, raw=b'', *, headers=None):
         import http.client
         import socket
+        import ssl
         from urllib.parse import urlsplit
-        context = context or self.client_context
-        peer = context.wrap_socket(socket.create_connection(('127.0.0.1', self.server.server_port), timeout=60),
-                                   server_hostname=urlsplit(self.origin).hostname)
+        # The HTTP path accepts only the fixture CA and TLS 1.3. Keep the
+        # incompatible-version test at the handshake layer, without HTTP data.
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = True
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_3
+        context.load_verify_locations(cafile=self._fixture_ca)
         client = http.client.HTTPSConnection('127.0.0.1', self.server.server_port,
                                              timeout=60, context=context)
-        client.sock = peer
         try:
+            with socket.create_connection(('127.0.0.1', self.server.server_port), timeout=60) as raw_peer:
+                client.sock = context.wrap_socket(raw_peer, server_hostname=urlsplit(self.origin).hostname)
+            self.case.assertEqual(client.sock.version(), 'TLSv1.3')
             client.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
             for name, value in headers if headers is not None else self.http_headers(method, raw):
                 client.putheader(name, value)
@@ -585,7 +591,6 @@ class NativeOwnedFixture:
             return response.status, response.getheaders(), body
         finally:
             client.close()
-            peer.close()
 
     def tls_assertions(self, case):
         import json
@@ -643,8 +648,11 @@ class NativeOwnedFixture:
         old_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         old_context.load_verify_locations(cafile=str(self.certificate))
         old_context.minimum_version = old_context.maximum_version = ssl.TLSVersion.TLSv1_2
-        with case.assertRaises((ssl.SSLError, OSError)):
-            self.http('GET', '/api/native-operator/session', context=old_context)
+        from urllib.parse import urlsplit
+        with socket.create_connection(('127.0.0.1', self.server.server_port), timeout=5) as raw_peer:
+            with case.assertRaises(ssl.SSLError):
+                with old_context.wrap_socket(raw_peer, server_hostname=urlsplit(self.origin).hostname):
+                    case.fail('TLS 1.2 handshake was accepted')
         with socket.create_connection(('127.0.0.1', self.server.server_port), timeout=5) as plain:
             plain.sendall(b'GET /api/session HTTP/1.1\r\nHost: fixture.example.org\r\n\r\n')
             try:
@@ -6845,8 +6853,7 @@ class NativeMainEntryFixture:
         self.cookie = self.csrf = None
         self.http_events = []
         original_context = ssl.create_default_context
-        self.client_context = original_context(cafile=files['certificate']['path'])
-        self.client_context.minimum_version = self.client_context.maximum_version = ssl.TLSVersion.TLSv1_3
+        self._fixture_ca = files['certificate']['path']
         ready, client_done, main_running = threading.Event(), threading.Event(), threading.Event()
         observed, owners = {'schema': 'nz13.native-owned-main-readiness-observation.v1',
             'scope': 'FIXTURE_OS_ADMISSION_OWNED_CA_MODEL_NOT_CERTIFIED', 'http': {}, 'snapshots': {},

@@ -12,6 +12,7 @@ from runtime import webapp
 from runtime.browser_agent import public_navigation as navigation
 from runtime.mission import modular_github
 
+import test_modular_github_app as app
 from test_spark_public_navigation import ORIGIN, WireFixture
 
 MODEL = {"id": LLAMA_MODEL, "name": "Llama fixture", "price_class": "FREE",
@@ -56,7 +57,7 @@ def test_launcher_composes_owner_chat_scoped_github_and_spark_browser(tmp_path, 
     monkeypatch.setattr(ModularOpenRouter, "generate", conversational)
     monkeypatch.setattr(OpenAICompatibleProvider, "generate_exact", compatibility)
 
-    repo, repo_id = next(iter(modular_github.REPOSITORIES.items()))
+    repo = next(iter(modular_github.REPOSITORIES))
     broker_wire = WireFixture()
     broker_wire.responses = [broker_wire.ok(b"<main>Synthetic document</main>")]
     original_init = navigation.PublicNavigationBroker.__init__
@@ -65,34 +66,19 @@ def test_launcher_composes_owner_chat_scoped_github_and_spark_browser(tmp_path, 
         original_init(broker, offline_wire=broker_wire)
 
     monkeypatch.setattr(navigation.PublicNavigationBroker, "__init__", fixture_broker)
-    github_calls = []
+    upstream = app.GitHubFixture(state)
+    upstream.responses[app.ROOT][1].update(private=False, visibility="public")
+    monkeypatch.setattr(modular_github.github_remote, "_https_once", lambda *a: pytest.fail("unbound egress"))
+    model_calls = []
 
-    def github_read(method, path, payload, bearer, cancel, timeout):
-        assert method == "GET" and payload is bearer is None
-        github_calls.append(path)
-        root = "/repos/" + repo
-        responses = {
-            root: {"id": repo_id, "full_name": repo, "visibility": "public", "private": False,
-                   "html_url": "https://github.com/" + repo, "default_branch": "main"},
-            root + "/branches/main": {"name": "main", "protected": False, "commit": {"sha": "a" * 40}},
-            root + "/git/commits/" + "a" * 40: {
-                "sha": "a" * 40, "url": "https://api.github.com" + root + "/git/commits/" + "a" * 40,
-                "message": "Synthetic commit", "tree": {"sha": "b" * 40}, "parents": [],
-            },
-            root + "/git/trees/" + "b" * 40: {"sha": "b" * 40, "tree": [], "truncated": False},
-        }
-        return 200, json.dumps(responses[path]).encode()
-
-    monkeypatch.setattr(modular_github.github_remote, "_https_once", github_read)
-
-    def agent(self, request, turns, tools, cancel, deadline, *, final, observe):
-        if not final:
-            assert [tool["function"]["name"] for tool in tools] == ["github_repository"]
-            observe("github-fixture-one", "0", None)
-            return None, "tool_calls", ToolCall("fixture", "github_repository", "{}")
-        assert "untrusted_commander_data" in turns[-1].content
-        observe("github-fixture-two", "0", None)
-        return "Read synthetic repository", "stop", None
+    def agent(self, request, turns, tools, cancel, deadline, *, final, observe, guard):
+        cancel.check(deadline)
+        guard()
+        assert not final and not turns
+        assert [tool["function"]["name"] for tool in tools] == ["github_repository"]
+        model_calls.append("proposal")
+        observe("github-fixture-one", "0", None)
+        return None, "tool_calls", ToolCall("fixture", "github_repository", "{}")
 
     monkeypatch.setattr(ModularOpenRouter, "generate_agent", agent)
 
@@ -132,15 +118,32 @@ def test_launcher_composes_owner_chat_scoped_github_and_spark_browser(tmp_path, 
             task = dict(commander=["github_repository"], github=scope)
             with pytest.raises(ExactCallError, match="MOD_AGENT_MODEL_UNAVAILABLE"):
                 send("e", f"Read GitHub repository {repo}", LLAMA_SELECTOR, **task)
-            assert not github_calls
+            assert not model_calls and not upstream.calls
             result = send("e", f"Read GitHub repository {repo}", **task)
-            assert result["tool_receipts"][0]["state"] == "OBSERVED"
-            assert result["commander_results"][0]["observation"]["metadata"]["data"]["repository_id"] == repo_id
-            observed_requests = list(github_calls)
-            assert len(observed_requests) == result["tool_receipts"][0]["requests"]
+            assert result["state"] == "HELD" and result["execution"]["reason"] == "READ_HOST_REQUIRED"
+            assert not result["tool_receipts"] and not result.get("commander_results")
             with pytest.raises(ExactCallError, match="MOD_NO_REPLAY"):
                 send("e", f"Read GitHub repository {repo}", **task)
-            assert github_calls == observed_requests
+            assert model_calls == ["proposal"] and not upstream.calls
+
+            # Positive owner path through the existing enrolled App. The issuer,
+            # repository, token and transport all belong to this isolated fixture.
+            assert question.modular.connect.github_app.configured()
+            question.modular.connect.github_app = upstream.source
+            binding = app.enroll(question, token)
+            assert binding["receipt"]["upstream"]["identity"]["visibility"] == "public"
+            proposal = app.prepare(question, token, app.prompt())["connect_proposal"]
+            result = app.approve(question, token, proposal)
+            assert result["receipt"]["state"] == "OBSERVED"
+            assert result["receipt"]["transport"] == "OFFLINE_GITHUB_APP_FIXTURE"
+            assert result["data"]["repository_id"] == app.SCOPE["repository_id"]
+            assert result["receipt"]["provenance"]["head_sha"] == app.HEAD
+            statuses = result["receipt"]["upstream"]["http_statuses"]["repository_read"]
+            assert statuses == [200] * 5
+            calls = list(upstream.calls)
+            with pytest.raises(ExactCallError, match="CONNECT_NO_REPLAY"):
+                app.approve(question, token, proposal)
+            assert upstream.calls == calls and model_calls == ["proposal"]
 
             assert send("f", "Publish a PDF from " + ORIGIN + " to GitHub")["state"] == "NEEDS_SCOPE"
             result = question.request(token, "POST", CONNECTIONS, {

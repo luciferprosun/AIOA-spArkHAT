@@ -143,6 +143,59 @@ class ChromeProcessTests(unittest.TestCase):
         self.assertEqual(outcome, ['BROWSER_STOPPED'])
         self.assertEqual(cancel.cleanup, 'NOT_LAUNCHED')
 
+    def test_launcher_rejects_duplicate_fields_before_pidfd_open(self):
+        for data in (b'{"child-pid": 7, "child-pid": 8}', b'{"net-namespace": 5, "net-namespace": 5}'):
+            with self.subTest(data=data):
+                fd, out = os.pipe()
+                with os.fdopen(fd, 'rb') as stream, os.fdopen(out, 'wb') as writer:
+                    writer.write(data)
+                    writer.close()
+                    with self.assertRaisesRegex(self.api.BrowserReadError, 'CHROME_NAMESPACE_IDENTITY_UNKNOWN'):
+                        self.api._launcher_info(stream, time.monotonic() + 2, self.api.ChromiumLifecycle())
+
+    def test_procfs_identity_rejects_missing_duplicate_or_malformed_rows(self):
+        field = self.api._proc_ids
+        self.assertEqual(field(b'Pid:\t89\nNSpid:\t89\t1\n', b'NSpid'), [b'89', b'1'])
+        for raw in (b'PPid:\t2\n', b'Pid:\t89\nPid:\t89\n', b'Pid:\n', b'Pid:extra 89\n',
+                    b'Pid: 89oops\n', b'Pid: -1\n'):
+            with self.subTest(raw=raw), self.assertRaisesRegex(
+                    self.api.BrowserReadError, 'CHROME_NAMESPACE_IDENTITY_UNKNOWN'):
+                field(raw, b'Pid')
+
+    def test_session_setup_refuses_stop_timeout_and_unrelated_sid(self):
+        for reason in ('BROWSER_STOPPED', 'BROWSER_TIMEOUT_UNKNOWN', 'CHROME_NAMESPACE_IDENTITY_UNKNOWN'):
+            hold = Mock()
+            hold.write.return_value = 1
+            lifecycle = self.api.ChromiumLifecycle()
+            if reason == 'BROWSER_STOPPED':
+                lifecycle.cancel()
+            deadline = time.monotonic() + (-1 if reason == 'BROWSER_TIMEOUT_UNKNOWN' else 1)
+            with self.subTest(reason=reason), patch.object(os, 'getsid', return_value=300), self.assertRaisesRegex(
+                    self.api.BrowserReadError, reason):
+                self.api._start_session(Mock(pid=200), {'child-pid': 201}, 71, hold, lifecycle, deadline)
+            self.assertEqual(hold.write.call_count, int(reason == 'CHROME_NAMESPACE_IDENTITY_UNKNOWN'))
+            self.assertNotIn('command_released', lifecycle.proof)
+
+    def test_late_group_reaping_only_probes_and_checks_both_sessions(self):
+        process = Mock(pid=200)
+        process.wait.return_value = 0
+        proof = {'init_pid': 201, 'output_complete': True}
+        probes = []
+
+        def observe(pid, sig):
+            self.assertEqual(sig, 0)
+            probes.append(pid)
+            if pid == 200 or probes.count(201) == 2:
+                raise ProcessLookupError
+
+        with (patch.object(self.api.select, 'select', return_value=([71], [], [])),
+              patch.object(self.api.signal, 'pidfd_send_signal') as terminate,
+              patch.object(self.api.os, 'killpg', side_effect=observe)):
+            self.assertTrue(self.api._cleanup_chromium(process, 71, proof))
+        terminate.assert_not_called()
+        self.assertEqual(probes, [200, 201, 201])
+        self.assertTrue(proof['namespace_exited'] and proof['group_empty'] and proof['init_group_empty'])
+
     def test_stop_during_wrapper_launch_prevents_chromium_release(self):
         cancel = self.api.ChromiumLifecycle()
         spawning, proceed = threading.Event(), threading.Event()

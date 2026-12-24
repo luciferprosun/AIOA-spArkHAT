@@ -51,7 +51,9 @@ def test_denial_never_retries_elsewhere(monkeypatch):
         raise ExactCallError('WEB_HTTP_429')
 
     monkeypatch.setattr(web, '_get', get)
-    for value, error in [('q' * 24, 'WEB_PROTECTED_VALUE'), ('ice', 'WEB_HTTP_429')]:
+    monkeypatch.setattr(web, '_brave_key', lambda: pytest.fail('unexpected credential lookup'))
+    for value, error in [('q' * 24, 'WEB_PROTECTED_VALUE'), ('%71' * 24, 'WEB_PROTECTED_VALUE'),
+                         ('ice', 'WEB_HTTP_429')]:
         with pytest.raises(ExactCallError, match=error):
             web.search_pages(value, None, 1, protected=safe)
     assert calls == ['https://wiby.me/json/?q=ice']

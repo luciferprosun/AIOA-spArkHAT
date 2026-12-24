@@ -33,6 +33,7 @@ from runtime.memory_patch.persistence._guardian_store import GuardianSQLite
 from runtime.memory_patch.persistence.ports import LocalCoreRecordFactory, LocalCoreTransaction, RecordKind, TransactionContext
 from runtime.mission.direct_chat import DirectChatTurn
 from runtime.mission.governor import GovernorError, GovernorPolicy, Limits
+from runtime.mission.model_entrypoint import ModelEntrypoint, release_identity
 from runtime.mission.question import QuestionMission
 from runtime.red_hat.native_stop_gate import NativeStopCasGate
 from test_direct_chat import CATALOG_ROUTE, MODEL, propose
@@ -148,6 +149,7 @@ def protected(tmp_path, monkeypatch):
     untouched = Mock(side_effect=AssertionError('unexpected OS or provider access'))
     monkeypatch.setattr('socket.socket', untouched)
     monkeypatch.setattr('socket.getaddrinfo', untouched)
+    release_identity.cache_clear()  # A previous test must not hide an unexpected git child.
     monkeypatch.setattr('subprocess.Popen', untouched)
     monkeypatch.setattr('providers.config.read_openrouter_api_key', untouched)
     tls = Mock(return_value=object())
@@ -301,6 +303,10 @@ def test_one_turn_and_original_id_survive_existing_only_restart(protected):
     execution = graph.host._execution
     assert execution._owner.actor_session_id == graph.reader.actor_session_id == execution.writer.actor_session_id
     assert receipt['authorization_sha256'] == execution.call.request.trace_id
+    invocation, = reply['invocations']
+    assert invocation['release_identity'] == execution.offer.plan.source_head == '1' * 40
+    with pytest.raises(ExactCallError, match='DIRECT_CHAT_HANDOFF_BINDING_CHANGED'):
+        ModelEntrypoint.wire(execution.call.exact, execution.call.post.body, direct_execution=object())
     assert graph.script.calls == [('POST', execution.call.post.body), ('GET', None)]
     assert graph.tls.call_count == 2 and all(call.kwargs == {'cafile': '/etc/ssl/certs/ca-certificates.crt'}
                                               for call in graph.tls.call_args_list)

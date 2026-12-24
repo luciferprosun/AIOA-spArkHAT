@@ -27,9 +27,9 @@ def allow():
     pass
 
 
-def request(chat, service, action, session=SESSION, **fields):
+def request(chat, service, action, session=SESSION, *, guard=allow, **fields):
     return chat.request(session, CONNECTIONS, {'service': service, 'action': action, **fields},
-                        session_expires=time.monotonic() + EXPIRES, connect_guard=allow)[1]
+                        session_expires=time.monotonic() + EXPIRES, connect_guard=guard)[1]
 
 
 def service_view(chat, service, session=SESSION):
@@ -134,9 +134,13 @@ def test_composer_exact_approval_and_stop_cancel_in_flight(chat, monkeypatch):
 
     def transport(method, path, payload, bearer, cancel, timeout):
         calls.append((method, path, payload, bearer))
-        started.set()
-        assert release.wait(5)
-        return 200, b'{}'
+        pytest.fail('public READ without a registered host')
+
+    def guard():
+        # Pause after the exact grant has been consumed and the request claimed.
+        if SESSION in chat.pending:
+            started.set()
+            assert release.wait(5)
 
     monkeypatch.setattr(modular_github.github_remote, '_https_once', transport)
     with pytest.raises(ExactCallError, match='CONNECT_SCOPE_DENIED'):
@@ -149,7 +153,7 @@ def test_composer_exact_approval_and_stop_cancel_in_flight(chat, monkeypatch):
 
     def run():
         try:
-            approve(chat, proposal)
+            approve(chat, proposal, guard=guard)
         except ExactCallError as error:
             errors.append(error.code)
 
@@ -166,6 +170,6 @@ def test_composer_exact_approval_and_stop_cancel_in_flight(chat, monkeypatch):
     row = service_view(chat, 'github_public')
     assert row['state'] == 'DISCONNECTED'
     assert row['readback']['receipt']['state'] == 'STOPPED'
-    assert calls == [('GET', '/repos/' + REPOSITORY, None, None)]
+    assert not thread.is_alive() and not calls
     with pytest.raises(ExactCallError, match='CONNECT_NO_REPLAY'):
         approve(chat, proposal)

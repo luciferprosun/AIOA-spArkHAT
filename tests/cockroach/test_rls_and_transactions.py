@@ -74,7 +74,19 @@ class SQLTests(unittest.TestCase):
             for t in ("tenant-a", "tenant-b")
             for o in ("owner-a", "owner-b")
         ]
-        payloads = {kind: {"fixture": True} for kind in RecordKind}
+        # C5 certifies the 18-unit base profile. The repository registry
+        # also contains the opt-in table from learning-v1 (unit 19).
+        manifest = load_assets("base")[0]
+        scoped = set(manifest["scoped_tables"])
+        self.assertEqual(len(scoped), 17)
+        self.assertEqual(set(TABLES), set(RecordKind))
+        base_tables = {kind: name for kind, name in TABLES.items() if name in scoped}
+        self.assertEqual(set(RecordKind) - set(base_tables), {RecordKind.LEARNING})
+        self.assertEqual(
+            set(load_assets("learning-v1")[0]["scoped_tables"]) - scoped,
+            {TABLES[RecordKind.LEARNING]},
+        )
+        payloads = {kind: {"fixture": True} for kind in base_tables}
         payloads.update(
             {
                 RecordKind.SPACE: {"state": "EMPTY"},
@@ -102,6 +114,15 @@ class SQLTests(unittest.TestCase):
             }
         )
         with cfg.connect("root") as admin:
+            actual = {
+                name
+                for (name,) in admin.execute(
+                    "SELECT table_name FROM information_schema.tables "
+                    "WHERE table_schema='aioa_memory_patch'"
+                ).fetchall()
+            }
+            self.assertEqual(actual, scoped | set(manifest["unscoped_exceptions"]))
+            self.assertNotIn(TABLES[RecordKind.LEARNING], actual)
             for core in cores:
                 scope = core.local_operator(Capability.READ).scope
                 for kind, payload in payloads.items():
@@ -198,7 +219,7 @@ class SQLTests(unittest.TestCase):
                 )
             factory.close()
         ordinary = {
-            "app": set(TABLES.values())
+            "app": set(base_tables.values())
             | {
                 "source_lineage",
                 "source_publications",
@@ -243,7 +264,7 @@ class SQLTests(unittest.TestCase):
             },
             "audit": {"audit_events", "outbox", "operations"},
         }
-        manifest = load_assets()[0]
+        self.assertEqual(ordinary["app"], scoped)
         matrix = []
         for core in cores:
             for role, readable in ordinary.items():
@@ -456,13 +477,22 @@ class SQLTests(unittest.TestCase):
                 )
             finally:
                 admin.rollback()
+        combinations = {
+            (row["role"], row["tenant_case"], row["owner_case"]) for row in matrix
+        }
+        self.assertEqual(len(combinations), 24)
+        self.assertEqual(len(matrix), 24 * 17)
+        self.assertEqual(
+            {(row["role"], row["tenant_case"], row["owner_case"], row["table"]) for row in matrix},
+            {(*pair, table) for pair in combinations for table in scoped},
+        )
         cfg.save(
             "C5_RLS_MATRIX.json",
             {
                 "STATUS": "PASS",
                 "ordinary_reads": matrix,
-                "ordinary_scope_role_combinations": 24,
-                "scoped_tables": 17,
+                "ordinary_scope_role_combinations": len(combinations),
+                "scoped_tables": len(scoped),
                 "direct_INSERT_cross_owner_denied": 24,
                 "direct_INSERT_cross_tenant_denied": 24,
                 "migrator_table_owner_INSERT_denied": 2,

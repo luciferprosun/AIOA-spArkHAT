@@ -11,6 +11,7 @@ from runtime.browser_agent.public_navigation import PublicNavigationBroker
 from runtime.mission.modular_chat import CHAT, ModularChat
 from runtime.mission.modular_intent import Skill, classify, public_urls
 from runtime.tools import public_web
+from test_live40_native_auto import hub
 
 
 @pytest.mark.parametrize('prompt', [
@@ -197,23 +198,76 @@ def test_stop_fences_exact_read_and_replay(core, monkeypatch):
         ask('Open https://example.com/', 'f')
 
 
-def test_explicit_mcp_scope_supplies_only_its_registered_tool(core, monkeypatch):
-    _, provider, ask = core
+def _license_model(provider, monkeypatch):
+    calls = []
 
-    def generate(request, turns, definitions, cancel, deadline, *, final, observe, **_):
-        names = [row['function']['name'] for row in definitions]
+    def generate(request, turns, definitions, cancel, deadline, *, final, observe, guard, **_):
+        cancel.check(deadline)
+        guard()
+        assert [row['function']['name'] for row in definitions] == ['mcp_public_license']
+        calls.append(final)
         observe('fixture-' + str(final), '0', None)
         if final:
-            assert names == ['mcp_public_license'] and turns
+            assert turns and 'untrusted_commander_data' in turns[-1].content
             return 'Diagnostic complete.', 'stop', None
-        assert names == ['mcp_public_license']
         return None, 'tool_calls', ToolCall('mcp-fixture', 'mcp_public_license', '{}')
 
     monkeypatch.setattr(provider, 'generate_agent', generate)
+    return calls
+
+
+def test_explicit_mcp_scope_supplies_only_its_registered_tool(hub, monkeypatch):
+    calls = _license_model(hub.question.modular.live, monkeypatch)
+    status, result = hub.ask('Read the public LICENSE through MCP.', ident='d', commander=['mcp_public_license'])
+    assert status == 200 and calls == [False, True]
+    assert result['capability']['operations'] == ['mcp_public_license']
+    assert result['agent_state'] == 'COMMANDER_TURN'
+    receipt, = result['tool_receipts']
+    (review, view, _), = hub.reviews
+    assert view['target'] == 'LICENSE' and receipt['transport'] == 'LOCAL_PUBLIC_FILE_READ'
+    assert receipt['tool'] == 'mcp_public_license' and receipt['state'] == 'OBSERVED'
+    assert receipt['operation_sha256'] == review.warrant.operation_hash
+    assert receipt['warrant_sha256'] == review.warrant.digest() and receipt['readback_sha256']
+
+
+def test_commander_lost_license_ack_is_unknown_without_redispatch(hub, monkeypatch):
+    from runtime.mission import modular_commander as commander
+
+    model = _license_model(hub.question.modular.live, monkeypatch)
+    read = commander.bounded_public_license
+    attempts = []
+
+    def lost_ack(root, *, maximum):
+        attempts.append(root)
+        assert read(root, maximum=maximum)['text']
+        raise OSError('fixture response lost after reading LICENSE')
+
+    monkeypatch.setattr(commander, 'bounded_public_license', lost_ack)
+    scope = ['mcp_public_license']
+    status, result = hub.ask('Read the public LICENSE through MCP.', ident='7', commander=scope)
+    assert status == 200 and result['state'] == result['agent_state'] == 'UNKNOWN'
+    assert result['execution']['status'] == 'UNKNOWN'
+    assert result['execution']['reason'] == 'MOD_MCP_READ_UNKNOWN'
+    receipt, = result['tool_receipts']
+    assert receipt['state'] == 'UNKNOWN' and receipt['automatic_retry'] is False
+    assert not result.get('commander_results') and len(hub.reviews) == 1
+    code, rejected = hub.ask('Read the public LICENSE through MCP.', ident='7', commander=scope)
+    assert code != 200 and rejected['error'] == 'MOD_NO_REPLAY'
+    assert attempts == [commander.ROOT] and model == [False]
+
+
+def test_explicit_mcp_scope_without_a_read_host_stays_held(core, monkeypatch):
+    _, provider, ask = core
+    calls = _license_model(provider, monkeypatch)
     result = ask('Read the public LICENSE through MCP.', 'd', model='example/tools',
                  commander=['mcp_public_license'])
-    assert result['capability']['operations'] == ('mcp_public_license',)
-    assert result['agent_state'] == 'COMMANDER_TURN' and result['tool_receipts'][0]['tool'] == 'mcp_public_license'
+    assert calls == [False] and not result['tool_receipts']
+    assert result['state'] == result['agent_state'] == result['execution']['status'] == 'HELD'
+    assert result['execution']['reason'] == 'READ_HOST_REQUIRED'
+    assert not result['execution']['automatic_retry']
+    with pytest.raises(ExactCallError, match='MOD_NO_REPLAY'):
+        ask('Read the public LICENSE through MCP.', 'd', model='example/tools', commander=['mcp_public_license'])
+    assert calls == [False]
 
 
 def test_capability_report_is_held_without_document_binding(core):

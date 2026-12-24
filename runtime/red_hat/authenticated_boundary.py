@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from runtime.memory_patch.contracts.serialization import canonical_json_bytes
 from runtime.mobile_gateway.wire import Identity, public_key, unbase64
 from runtime.red_hat.broker_protocol import (
-    FRAME_TIMEOUT, _no_fault, authenticate, digest, read_frame, require,
+    FRAME_TIMEOUT, Peer, _no_fault, authenticate, digest, read_frame, require,
     require_admission, send_frame,
 )
 from runtime.red_hat.broker_service import _serve_fixture

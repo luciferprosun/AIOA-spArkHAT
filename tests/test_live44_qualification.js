@@ -38,6 +38,57 @@ async function start(initial, send) {
   return {panel, label, evidence, actions, refresh, stop, calls,
     async replace(value) { state = value; refresh.click(); await next(); }};
 }
+// Evaluate the actual routing statements with small DOM ports, independently
+// of line numbers. Include both landing URLs and the full console.
+function checkSettings() {
+  const section = app.slice(app.indexOf('async function mountModularChat()'), app.indexOf('async function bootstrap()'));
+  function block(start, end) {
+    const a = section.indexOf(start), b = section.indexOf(end, a);
+    assert.ok(a >= 0 && b > a, start);
+    return section.slice(a, b);
+  }
+  const route = new vm.Script([
+    block('const readReview =', 'const pairReview ='),
+    block('const live =', 'const directReady ='),
+    block('if (view.spark_p1_qualification ===', 'const consent ='),
+    block('if (!directHome && !managedCodingModel && !readOnly)', 'settings.append(cpl)'),
+    'Boolean(directHome)'
+  ].join('\n'));
+  const flags = [false, true];
+  let checked = 0;
+  for (const pathname of ['/', '/index.html', '/console'])
+  for (const live of flags)
+  for (const managed of flags)
+  for (const readOnly of flags)
+  for (const review of flags)
+  for (const qualification of flags) {
+    const view = {transport: live ? 'LIVE' : 'OFFLINE', managed_coding_model: managed,
+      read_only_profile: readOnly, owner_read_review: review, spark_p1_qualification: qualification};
+    const settings = node('details'), connections = node('details'), hats = {}, panel = {};
+    let count = 0;
+    const direct = route.runInNewContext({
+      view, location: {pathname}, settings, connections, hats,
+      node, button: null, details: null, jsonFetch: null, post: null, status: null,
+      mountReadReview: () => ({}),
+      mountSparkQualification({isolated}) {
+        assert.equal(isolated, readOnly);
+        count++;
+        return panel;
+      }
+    }, {timeout: 1000, contextCodeGeneration: {strings: false, wasm: false}});
+    const ordinary = !managed && !readOnly;
+    const landing = pathname !== '/console' && live && ordinary && !review && !qualification;
+    assert.equal(direct, landing);
+    assert.equal(settings.children.includes(connections), ordinary && !landing);
+    assert.equal(settings.children.includes(hats), ordinary && !landing);
+    assert.equal(count, Number(qualification && !managed));
+    assert.equal(settings.children.includes(panel), qualification && !managed && readOnly);
+    assert.equal(connections.children.includes(panel), qualification && ordinary);
+    checked++;
+  }
+  assert.equal(checked, 96);
+}
+
 async function run() {
   const sha = '1'.repeat(64);
   const plan = {state:'PLANNED', plan:{plan_sha256:sha}};
@@ -117,9 +168,7 @@ async function run() {
     }
     assert.equal(sparkMeasurement(null), null);
   }
-  assert.match(app, /view\.spark_p1_qualification === true && !managedCodingModel/);
-  assert.match(app, /\(readOnly \? settings : connections\)\.append\(qualification\)/);
-  assert.match(app, /if \(!managedCodingModel && !readOnly\) settings\.append\(connections, hats\)/);
+  checkSettings();
   console.log('S3-07 UI OK. Explicit plan and dispatch, stale controls, STOP, unknown result, scoped readback, settings.');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });
