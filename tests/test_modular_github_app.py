@@ -24,7 +24,7 @@ PATH = 'src/sample.py'
 ROOT = '/repos/' + REPO
 INSTALLATION = '/app/installations/17'
 TOKEN_SCOPE = '/installation/repositories?per_page=100&page=1'
-TOKEN = 'ghs_fixture_installation_bearer'
+TOKEN = 'fixture-00000-00000-00000-00000'
 SOURCE = b'VALUE = 42\n'
 HEAD, TREE, SUBTREE = 'a' * 40, 'b' * 40, 'c' * 40
 SCOPE = {'installation_id': 17, 'repository_id': 19, 'repository': REPO, 'branch': BRANCH, 'path': PATH}
