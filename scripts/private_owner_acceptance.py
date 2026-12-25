@@ -190,9 +190,6 @@ def check_state(root, item):
     finalizing = 'connect-' + digest([PROFILE, 'finalizing'])[:32] + '.json'
 
     directories, stop = (root, journal, decisions), STOP
-    if item['profile'] == PRIVATE:
-        directories += (decisions / 'private-v1',)
-        stop = STOP | {'OPR-PRIVATE-001.STOP', 'OPR-PRIVATE-001.REVOKE'}
 
     def fence():
         for directory in directories:
@@ -202,7 +199,13 @@ def check_state(root, item):
             require(not any(os.path.lexists(directory / name) for name in stop), 'STOP_OR_REVOKE')
         require(not os.path.lexists(journal / finalizing), 'UNKNOWN_HELD')
 
+    # Inspect the existing state before interpreting any observation fields.
     fence()
+    require(type(item) is dict and item.get('profile') in (PROFILE, PRIVATE), 'POLICY')
+    if item['profile'] == PRIVATE:
+        directories += (decisions / 'private-v1',)
+        stop = STOP | {'OPR-PRIVATE-001.STOP', 'OPR-PRIVATE-001.REVOKE'}
+        fence()
     lock = journal / 'writer.lock'
     with private_file(lock) as writer:
         fcntl.flock(writer, fcntl.LOCK_SH | fcntl.LOCK_NB)
