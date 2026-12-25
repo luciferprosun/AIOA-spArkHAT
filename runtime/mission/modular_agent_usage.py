@@ -72,7 +72,7 @@ class AgentUsage:
                     record = json.load(handle)
                 prior = record.get('agent_usage')
                 if path.name.startswith('connect-'):
-                    if record.get('profile') != 'OWNER_PUBLIC_SEARCH_V1':
+                    if record.get('profile') not in ('OWNER_PUBLIC_SEARCH_V1', 'OWNER_PRIVATE_SEARCH_V1'):
                         continue
                     if record.get('id') != path.stem[len('connect-'):]:
                         raise ValueError
@@ -84,7 +84,7 @@ class AgentUsage:
                         amount = Decimal(row['charged_usd'])
                         if not amount.is_finite() or amount < 0:
                             raise ValueError
-                        if row['state'] in ('POST_INTENT', 'UNKNOWN') and amount < Decimal(row['reserved_usd']):
+                        if row['state'] in ('POST_INTENT', 'UNKNOWN', 'UNKNOWN_HELD') and amount < Decimal(row['reserved_usd']):
                             raise ValueError
                 if prior is not None and prior['month'] == self.month:
                     self.prior_cost += self._charged(prior['model'])

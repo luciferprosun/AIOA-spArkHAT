@@ -159,3 +159,60 @@ test('A ready scope is a manual one-turn decision with no external links or mark
   const unsupported = mount({...reviewed, source:{...reviewed.source,terms_sha256:'e'.repeat(64)}});
   assert.ok(unsupported.send.disabled);
 });
+
+const privateInfo = {
+  profile:'OWNER_PRIVATE_SEARCH_V1', schema:'aioa.owner.private-question.v1',
+  policy_id:'OPR-PRIVATE-001 v1.0', assistance:'AI_ASSISTED / NOT_ORGANIZATIONALLY_INDEPENDENT',
+  policy_sha256:'2a9a639b2e6af8dde5e243c4b760def32776d07a550be4e54608f40f0ef1d8f8',
+  adoption_sha256:'16886816bc159c65fd7f2e29df3b96f109c29ef320dd4836c5d0b13b73068a91',
+  terms_sha256:'0896dac08cfcd2c550c9c8ba199e87b42c4f62b85ad15bd1b7cca0e44b18a8b9',
+  sol_note_sha256:'6'.repeat(64),
+};
+const own = {...initial, ...privateInfo};
+const waiting = {...pending, ...privateInfo};
+const ready = {...reviewed, ...privateInfo, source:{...reviewed.source,terms_sha256:own.terms_sha256}};
+
+test('Private READ needs a fresh manual click after the local question and displays the AI role', async () => {
+  const ui = mount(own);
+  assert.ok(!ui.send.disabled && ui.panel.children.some(n => n.textContent.includes(own.assistance)));
+  ui.prompt.value = question;
+  ui.reply = async () => waiting;
+  await ui.submit();
+  assert.ok(ui.prompt.readOnly && !ui.send.disabled);
+  ui.next = ready;
+  await ui.submit();
+  assert.deepEqual(ui.calls, [['chat',{model,prompt:question}]]);
+  assert.ok(ui.panel.children.some(n => n.textContent.includes(own.assistance)));
+  assert.equal(ui.send.type,'button');
+  assert.ok(!ui.send.disabled && ui.prompt.readOnly);
+  await ui.submit(false);
+  assert.equal(ui.calls.length,1);
+  ui.reply = async () => ({state:'HELD'});
+  await ui.submit();
+  assert.deepEqual(ui.calls[1],['read-approval',{action:'authorize-search',scope_digest:ready.scope_digest}]);
+  assert.equal(ui.calls.length,2);
+  assert.ok(ui.send.disabled);
+});
+
+test('Private READ refuses a change of profile, terms, evidence or authority at any transition', async () => {
+  for (const change of [{profile}, {schema:initial.schema}, {policy_id:'other'}, {assistance:'INDEPENDENT'},
+      {adoption_sha256:terms}, {policy_sha256:terms}, {sol_note_sha256:'0'.repeat(64)}, {sol_note_sha256:null}]) {
+    for (const view of [own,ready]) {
+      const ui = mount({...view,...change});
+      assert.ok(ui.send.disabled);
+      await ui.submit();
+      assert.equal(ui.calls.length,0);
+    }
+  }
+  for (const change of [{...reviewed},{sol_note_sha256:'7'.repeat(64)}, {adoption_sha256:terms},
+      {policy_sha256:terms}, {source:reviewed.source}, {schema:initial.schema}]) {
+    const ui = mount(waiting);
+    ui.next = {...ready, ...change};
+    await ui.submit();
+    assert.ok(ui.send.disabled && ui.calls.length === 0);
+  }
+  for (const view of [{...own,terms_sha256:terms}, {...ready,source:reviewed.source},
+      {...ready,offline:true,transport_scope:'TEST',schema:undefined,max_sources:5}]) {
+    assert.ok(mount(view).send.disabled);
+  }
+});

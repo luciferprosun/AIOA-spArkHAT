@@ -120,6 +120,12 @@ class QuestionIntake:
               and not any(os.path.lexists(self.root / stop) for stop in
                           ('STOP', 'REVOKE', 'STOP_REQUESTED', 'STOP.json', 'stop.json')), REVIEW)
 
+    def subject(self, request):
+        return subject(self.root, request.turn, question=request)
+
+    def attachment(self, request, directory, pins):
+        return LiveSearch(self.root, request.turn, directory, pins, question=request)
+
     @contextmanager
     def web_host(self, *, port):
         """One private Unified Chat on the admitted READ host. No CLI or browser enrollment.
@@ -184,7 +190,7 @@ def _operator_dialog(title, text, poll):
                     dialog.kill()
 
 
-def _confirmed_decision(directory, role, decision, bound, prior, actors, poll):
+def _verified_packet(directory, role, decision, bound, prior, poll):
     """Authenticate out of band first. Never bootstrap trust from a document or its sidecar."""
     from runtime.memory_patch.contracts.serialization import canonical_json_bytes
 
@@ -200,12 +206,18 @@ def _confirmed_decision(directory, role, decision, bound, prior, actors, poll):
     match = re.fullmatch(rb'([0-9a-f]{64})\|([0-9a-f]{64})\n?', answer)
     check(match, REVIEW)
     actor, pin = (value.decode('ascii') for value in match.groups())
-    check(actor != '0' * 64 and actor not in actors and pin not in prior, REVIEW)
+    check(actor != '0' * 64 and pin not in prior, REVIEW)
     row = _packet(directory / (role + '.json'), pin)
     check(row.get('decision') == decision and type(row.get('issued')) is int
           and type(row.get('expires')) is int and 0 <= row['issued'] <= time.time() < row['expires']
           and row.get('principal_sha256') == actor and row.get('role') == role
           and row.get('subject_sha256') == scope and row.get('prior') == prior, REVIEW)
+    return actor, pin
+
+
+def _confirmed_decision(directory, role, decision, bound, prior, actors, poll):
+    actor, pin = _verified_packet(directory, role, decision, bound, prior, poll)
+    check(actor not in actors, REVIEW)
     actors.add(actor)
     prior.append(pin)
 
@@ -227,16 +239,23 @@ def serve_reviewed_search(root, *, release_sha256):
     cover the proposal of this very browser session. Only LiveSearch and Core
     can admit the turn and the three individual reads.
     """
-    from concurrent.futures import ThreadPoolExecutor
-    from runtime.meta_hackathon import runtime_adapter
-    from runtime.mission.question import _SESSION_SECONDS
-
     check(type(release_sha256) is str and _HEX.fullmatch(release_sha256), REVIEW)
     version = release(natural=True)
     check(digest(version) == release_sha256, REVIEW)
-    directory = root / 'decisions'
+    _serve_desktop(QuestionIntake(root), version)
+
+
+def _serve_desktop(intake, version):
+    """Common desktop loop. The admission type is fixed before binding a listener."""
+    from concurrent.futures import ThreadPoolExecutor
+    from runtime.meta_hackathon import runtime_adapter
+    from runtime.mission.question import _SESSION_SECONDS
+    from runtime.mission.owner_private_search import PrivateIntake
+
+    check(type(intake) in (QuestionIntake, PrivateIntake), REVIEW)
+    private = type(intake) is PrivateIntake
+    directory = intake.directory if private else intake.root / 'decisions'
     identity = _decision_directory(directory)
-    intake = QuestionIntake(root)
     with intake.web_host(port=0) as (server, profile):
         host, port = server.server_address
         check(host == '127.0.0.1' and 1024 <= port <= 65535 and port not in (40917, 40920)
@@ -245,12 +264,14 @@ def serve_reviewed_search(root, *, release_sha256):
         check(not blocker, blocker)
         server.timeout = 0.25
         deadline = time.monotonic() + _SESSION_SECONDS
-        pins, actors = [], set()
+        pins, actors, bound = [], set(), None
 
         def current():
             check(identity == _decision_directory(directory) and not profile.revoked
                   and not profile.question._closed and not profile.question.runtime.safeguards.kill_switch, REVIEW)
             intake.validate()
+            if private and pins and not profile.live_search:
+                intake.validate_chain(version, pins, bound)
             request = profile.proposal
             if request is None:
                 check(time.monotonic() < deadline, REVIEW)
@@ -268,8 +289,11 @@ def serve_reviewed_search(root, *, release_sha256):
             current()
             profile._check_intake()
             _require_finalized(profile)
-            _confirmed_decision(directory, 'independent_review', 'ACCEPT_SECURITY_REVIEW',
-                                version, pins, actors, poll)
+            if private:
+                intake.confirm_release(profile, version, pins, actors, poll)
+            else:
+                _confirmed_decision(directory, 'independent_review', 'ACCEPT_SECURITY_REVIEW',
+                                    version, pins, actors, poll)
             current()
             _operator_dialog('Pytanie', f'Otwórz http://{host}:{port}/ w swojej lokalnej sesji.\n'
                              'Zaloguj się, wyślij jedno publiczne pytanie i zachowaj otwartą kartę.\n'
@@ -282,7 +306,10 @@ def serve_reviewed_search(root, *, release_sha256):
                                    ('owner', 'AUTHORIZE_ONE_SEARCH')):
                 current()
                 check(profile.proposed_subject() == bound, REVIEW)
-                _confirmed_decision(directory, role, decision, bound, pins, actors, poll)
+                if private:
+                    intake.confirm_turn(role, decision, bound, pins, actors, poll)
+                else:
+                    _confirmed_decision(directory, role, decision, bound, pins, actors, poll)
 
             current()
             # The polkit challenge can block. Keep serving STOP on the original
@@ -294,6 +321,9 @@ def serve_reviewed_search(root, *, release_sha256):
                 uid, auth = pending.result()
             check(uid == os.getuid() == os.geteuid() and auth.get('uid') == uid, REVIEW)
             current()
+            if private:
+                check(intake.confirmed_binding is None and len(pins) == 3, REVIEW)
+                object.__setattr__(intake, 'confirmed_binding', digest([bound, tuple(pins)]))
             profile.attach_review(subject_sha256=digest(bound), decisions=directory, verified_pins=tuple(pins))
             while not profile.ports.finished.is_set():
                 profile.ports.validate()
@@ -318,9 +348,12 @@ class LiveSearch:
     stopped: threading.Event = field(default_factory=threading.Event, init=False)
     finished: threading.Event = field(default_factory=threading.Event, init=False)
 
+    def _subject(self):
+        return subject(self.root, self.turn, question=self.question)
+
     def __post_init__(self):
         try:
-            bound = subject(self.root, self.turn, question=self.question)
+            bound = self._subject()
             broker = PublicNavigationBroker() if self.question is None else self.question.broker
             object.__setattr__(self, 'broker', broker)
             object.__setattr__(self, 'bound', bound)
@@ -382,7 +415,7 @@ class LiveSearch:
         check(profile.model == MODEL and type(profile.chat.live) is ModularOpenRouter
               and profile.chat.manager is None and not profile.chat.allow_test and self.broker is profile.broker
               and profile.chat.state == self.root / 'modular-chat' and not self.used.is_set()
-              and self.bound == subject(self.root, self.turn, question=self.question)
+              and self.bound == self._subject()
               and (self.question is None or self.question is profile.proposal)
               and profile.host.source == {k: self.bound['release'][k] for k in ('head', 'seal')}, DENY)
 
@@ -425,7 +458,7 @@ class LiveSearch:
         if self.question is not None:
             if session != self.question.session:
                 return dict(offline=False, transport_scope='LIVE', state='HELD', blocker=scoped.HELD)
-            status.update(schema=scoped.SCHEMA, subject_sha256=digest(self.bound))
+            status.update(schema=self.bound['schema'], subject_sha256=digest(self.bound))
         try:
             self.validate()
             check(not self.used.is_set() and not os.path.lexists(profile.chat.connect._claim_path(self.turn)),
@@ -572,13 +605,20 @@ def preflight(m, state):
             ('owner_provider_limit', exp['owner_providers'].get('wiby.me', {}), 1)):
         check(risk.get(name, getattr(policy, name).risk_units) - bucket.get('risk_units', 0) >= needed,
               'OWNER_SEARCH_RISK_CAPACITY')
-    # Never clear, reprice or replay an unresolved reservation, even across a restart.
-    for path in m.profile.chat.state.glob('connect-' + '[0-9a-f]' * 32 + '.json'):
-        if path == m.path:
+    _require_reconciled(m.profile.chat.state, current=m.path)
+
+
+def _require_reconciled(journal, *, current=None, private_admission=False):
+    """Check both profiles before egress and before taking a private one-shot admission."""
+    for path in journal.glob('connect-' + '[0-9a-f]' * 32 + '.json'):
+        if path == current:
             continue
         check(not path.is_symlink() and path.is_file() and path.stat().st_size <= 512 * 1024, DENY)
         record = strict_json(path.read_text())
-        if record.get('profile') == PROFILE and record.get('offline') is not True:
+        check(type(record) is dict, DENY)
+        if record.get('profile') in (PROFILE, 'OWNER_PRIVATE_SEARCH_V1') and record.get('offline') is not True:
+            # A private result without its start/consent records still cannot be reissued.
+            check(not private_admission or record['profile'] != 'OWNER_PRIVATE_SEARCH_V1', 'CONNECT_NO_REPLAY')
             metadata = record.get('metadata', [])
             check(type(metadata) is list and record.get('https', [])[:3] == [r['name'] for r in metadata]
                   and all(r['state'] == 'OBSERVED' for r in metadata)
@@ -742,7 +782,10 @@ class LiveTurn:
                       authorization_sha256=self.binding, route_sha256=self.m.claim['route_sha256'],
                       source_tree=self.ports.bound['release']['tree'])
         if self.m.natural:
-            fields.update(question_schema=scoped.SCHEMA, subject_sha256=digest(self.ports.bound))
+            fields.update(question_schema=self.ports.bound['schema'], subject_sha256=digest(self.ports.bound))
+            if self.m.profile.private_search:
+                from runtime.mission.owner_private_search import evidence_fields
+                fields.update(evidence_fields(self.ports.intake))
         return fields
 
     def model(self, stage, request, rows):
@@ -787,9 +830,14 @@ class LiveTurn:
               and Decimal(m.agent.total_cost()) == m.budget._charged(m.budget.model) <= CAP, DENY)
         if m.natural:
             m.require_question()
-            check(result['subject_sha256'] == digest(self.ports.bound) and result['schema'] == scoped.SCHEMA
+            check(result['subject_sha256'] == digest(self.ports.bound) and result['schema'] == self.ports.bound['schema']
                   and result['matching_ids'] == [s['id'] for s in result['synthesis']]
                   and len(set(result['matching_ids'])) == 2, DENY)
+        qualification = 'PENDING_INDEPENDENT_ACCEPTANCE'
+        if m.profile.private_search:
+            from runtime.mission.owner_private_search import evidence_fields
+            result.update(evidence_fields(self.ports.intake))
+            qualification = 'PENDING_PERSONAL_ACCEPTANCE'
         return dict(result, offline=False, transport_scope='LIVE', cost_usd=m.agent.total_cost(),
                     authorization_sha256=self.binding, route_sha256=m.claim['route_sha256'],
-                    https_requests=len(self.events), qualification='PENDING_INDEPENDENT_ACCEPTANCE')
+                    https_requests=len(self.events), qualification=qualification)

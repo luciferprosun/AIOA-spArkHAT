@@ -3104,6 +3104,10 @@ function mountReadReview({node, button, details, get, post, status}) {
   }
   function searchScope(data, task) {
     const owner = task.owner, seen = owner.reviews, live = owner.live;
+    const personal = live?.profile === 'OWNER_PRIVATE_SEARCH_V1';
+    if (personal && (live.schema !== 'aioa.owner.private-question.v1'
+        || ['policy_id', 'policy_sha256', 'adoption_sha256', 'sol_note_sha256', 'assistance']
+          .some(k => !live[k] || data[k] !== live[k]))) return false;
     if (live && (data.limit !== 2 || data.max_https !== 9 || data.upstream !== 'openai'
         || data.authorization_sha256 !== live.authorization_sha256 || data.source_tree !== live.source.tree
         || data.question_schema !== live.schema || data.subject_sha256 !== live.subject_sha256
@@ -3111,7 +3115,7 @@ function mountReadReview({node, button, details, get, post, status}) {
         || !/^[a-f0-9]{64}$/.test(data.route_sha256)
         || (seen.length && data.route_sha256 !== seen[0].route_sha256))) return false;
     if (seen.length !== task.used.size || data.ordinal !== seen.length + 1
-        || data.lane !== 'OWNER_PUBLIC_SEARCH_V1' || data.route !== (live ? 'owner-public-search-live' : 'offline-search')
+        || data.lane !== (personal ? live.profile : 'OWNER_PUBLIC_SEARCH_V1') || data.route !== (live ? 'owner-public-search-live' : 'offline-search')
         || data.goal !== owner.prompt || data.model !== owner.model || data.formal_live44 !== false
         || data.transport !== (live ? 'PUBLIC_GET' : 'OFFLINE_FIXTURE') || data.method !== 'GET' || data.redirects !== 0
         || data.nominal_usd !== '0' || data.brave_requests !== 0 || data.risk_units !== 1 || data.model_calls !== 0
@@ -3145,7 +3149,7 @@ function mountReadReview({node, button, details, get, post, status}) {
           || data.route !== 'networkless-chromium' || data.model !== task.owner.model
           || data.target !== task.owner.url || data.arguments?.url !== task.owner.url
           || data.transport !== (task.owner.url.startsWith('http://') ? 'HTTP_PLAINTEXT' : 'HTTPS')
-          || data.formal_live44 !== false || data.spark_pair) : ['OWNER_PUBLIC_READ_V1', 'OWNER_PUBLIC_SEARCH_V1'].includes(data.lane))
+          || data.formal_live44 !== false || data.spark_pair) : ['OWNER_PUBLIC_READ_V1', 'OWNER_PUBLIC_SEARCH_V1', 'OWNER_PRIVATE_SEARCH_V1'].includes(data.lane))
         || !/^sha256:[0-9a-f]{64}$/.test(hash) || !Number.isFinite(expires) || expires <= Date.now()
         || ![data.target, data.tool, data.provider, data.scope, data.task, data.model, data.route,
           data.nominal_usd, data.source?.head, data.source?.seal].every(s => typeof s === 'string' && s)
@@ -3407,16 +3411,27 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
                                send, stop, log, status, activity, receipt}) {
   for (const child of document.body.children) if (child !== panel) child.hidden = true;
   const profile = view.profile;
-  const search = profile === 'OWNER_PUBLIC_SEARCH_V1';
+  const personal = profile === 'OWNER_PRIVATE_SEARCH_V1';
+  const search = personal || profile === 'OWNER_PUBLIC_SEARCH_V1';
   const live = search && view.offline === false && view.transport_scope === 'LIVE';
   const bound = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
-  const schema = 'aioa.owner.public-question.v1';
-  const terms = 'a98445b3fa659dedf055119e98175cc388506f6ec4bcacd6235767a91ebed7d2';
+  const schema = personal ? 'aioa.owner.private-question.v1' : 'aioa.owner.public-question.v1';
+  const terms = personal ? '0896dac08cfcd2c550c9c8ba199e87b42c4f62b85ad15bd1b7cca0e44b18a8b9'
+    : 'a98445b3fa659dedf055119e98175cc388506f6ec4bcacd6235767a91ebed7d2';
+  const assistance = 'AI_ASSISTED / NOT_ORGANIZATIONALLY_INDEPENDENT';
+  const matchesPolicy = v => v.policy_id === 'OPR-PRIVATE-001 v1.0' && v.assistance === assistance
+    && v.policy_sha256 === '2a9a639b2e6af8dde5e243c4b760def32776d07a550be4e54608f40f0ef1d8f8'
+    && v.adoption_sha256 === '16886816bc159c65fd7f2e29df3b96f109c29ef320dd4836c5d0b13b73068a91'
+    && bound(v.sol_note_sha256) && v.sol_note_sha256 !== '0'.repeat(64)
+    && v.sol_note_sha256 === view.sol_note_sha256;
+  const notice = personal ? 'Prywatny odbiór Ownera z pomocą AI. ' + assistance
+    + '. Ty oceniasz wydanie i wynik. Osobny dysponent dopuszcza sesję. ' : '';
   const natural = search && view.schema === schema;
   const proposal = v => typeof v.prompt === 'string' && v.prompt.length >= 3 && v.prompt.length <= 480
     && v.prompt.trim() === v.prompt && !/[\p{C}\r\n]/u.test(v.prompt)
     && /^[a-f0-9]{32}$/.test(v.turn) && bound(v.subject_sha256);
   const supported = v => v.profile === profile && v.schema === schema && v.offline === false
+    && (!personal || matchesPolicy(v))
     && v.model === 'openai/gpt-4.1-mini' && v.max_model_calls === 3 && v.max_https === 9
     && v.max_sources === 2 && v.index === 'wiby.me' && v.max_cost_usd === '0.0336896'
     && v.formal_live44 === 'HELD' && v.busy === false && v.automatic_retry === false
@@ -3425,10 +3440,10 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
     // Same composer throughout. Submitting a question only drafts the exact scope.
     // The browser cannot supply review packets or start a search on refresh.
     let pending = null, busy = false, stopped = false, held = false, transitioned = false;
-    const note = node('p', 'Zadaj własne pytanie na publiczny temat. Najpierw Core sprawdzi je lokalnie. '
+    const note = node('p', notice + 'Zadaj własne pytanie na publiczny temat. Najpierw Core sprawdzi je lokalnie. '
       + 'Dwa źródła HTTPS przez Wiby, Chromium bez sieci. Do 3 generacji GPT-4.1 mini przez OpenRouter, '
       + 'łącznie do 9 żądań HTTPS i 0,0336896 USD. Wyszukiwanie wymaga oddzielnej zgody. '
-      + 'Prywatny odbiór z pomocą AI nie zastępuje niezależnej decyzji o bezpieczeństwie.');
+      + (personal ? 'Jedna próba bez ponowienia.' : 'Prywatny odbiór z pomocą AI nie zastępuje niezależnej decyzji o bezpieczeństwie.'));
     const binding = details('Pytanie i zakres do autoryzacji');
     const exact = node('pre');
     binding.append(exact);
@@ -3460,7 +3475,8 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
       prompt.value = v.prompt;
       exact.textContent = [v.prompt, 'Misja ' + v.turn, 'Przedmiot ' + v.subject_sha256, 'Warunki ' + terms].join('\n');
       binding.hidden = false;
-      status.textContent = 'Pytanie zapisane lokalnie. Czekam na decyzje recenzenta, platformy i właściciela. '
+      status.textContent = (personal ? 'Pytanie zapisane lokalnie. Czekam na dopuszczenie platformy i Twoją zgodę. '
+        : 'Pytanie zapisane lokalnie. Czekam na decyzje recenzenta, platformy i właściciela. ')
         + 'Sprawdzenie decyzji nie uruchamia połączeń z internetem.';
     }
     async function cancel(event) {
@@ -3533,7 +3549,7 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
   const revoke = button('Odwołaj profil');
   const scope = live && view.model === 'openai/gpt-4.1-mini' && view.upstream === 'openai'
     && (natural ? supported(view) && proposal(view) && view.source?.terms_sha256 === terms
-      : view.schema === undefined && view.subject_sha256 === undefined
+      : !personal && view.schema === undefined && view.subject_sha256 === undefined
         && view.prompt === 'Compare the distance to the Andromeda Galaxy from two independent sources.'
         && view.source?.terms_sha256 === '82190cc8ec3346e0dca562f2c70d3fadea88fcb3d5f1163c34bc4e728b0ff2a1')
     && view.max_sources === 2 && view.max_https === 9 && view.max_cost_usd === '0.0336896'
@@ -3545,13 +3561,13 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
   let cancelOnly = live && view.state === 'HELD' && view.stop_available === true;
   let disabled = view.state !== 'REVIEW_REQUIRED' || view.formal_live44 !== 'HELD' || !view.model
     || (live && (view.busy === true || view.stop_available === true))
-    || (search && !live && view.schema !== undefined)
+    || (search && !live && (personal || view.schema !== undefined))
     || (search && (view.max_model_calls !== 3 || view.index !== 'wiby.me'
       || (live ? !scope : view.offline !== true || view.transport_scope !== 'TEST' || view.max_sources !== 5)));
   let stopping = false;
   let active = null;
   const note = node('p', live
-    ? 'LIVE · Wiby i dwa dokumenty HTTPS · tylko odczyt. Chromium bez sieci. '
+    ? notice + 'LIVE · Wiby i dwa dokumenty HTTPS · tylko odczyt. Chromium bez sieci. '
       + 'OpenRouter → OpenAI GPT-4.1 mini · do 3 generacji. Łącznie do 9 żądań HTTPS i 0,0336896 USD. '
       + 'Każdy z trzech odczytów WWW wymaga osobnego zatwierdzenia. Formalny LIVE44 pozostaje wstrzymany.'
     : search ? 'Test offline · model i indeks testowe · do pięciu źródeł. Każdy odczyt wymaga osobnej decyzji. '
@@ -3570,6 +3586,8 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
     const binding = details('Zakres decyzji LIVE');
     binding.append(node('pre', [
       ...(natural ? [view.prompt, 'Przedmiot ' + view.subject_sha256] : []),
+      ...(personal ? [view.policy_id + ' · ' + view.policy_sha256,
+        'Przyjęcie ' + view.adoption_sha256, 'Ocena Sola ' + view.sol_note_sha256] : []),
       'Misja ' + view.turn, 'Commit ' + view.source.head, 'Tree ' + view.source.tree,
       'Pieczęć ' + view.source.seal, 'Warunki ' + view.source.terms_sha256,
       'Autoryzacja ' + view.authorization_sha256, 'Zakres sesji ' + view.scope_digest,
@@ -3605,7 +3623,8 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
     if (!index || result.id !== id || result.profile !== profile || result.state !== expected
         || result.offline !== !live || result.formal_live44 !== 'HELD' || result.automatic_retry !== false
         || (live ? count !== 2 || result.transport_scope !== 'LIVE' || result.https_requests !== 9
-          || result.qualification !== 'PENDING_INDEPENDENT_ACCEPTANCE'
+          || result.qualification !== (personal ? 'PENDING_PERSONAL_ACCEPTANCE' : 'PENDING_INDEPENDENT_ACCEPTANCE')
+          || (personal && !matchesPolicy(result))
           || result.route_sha256 !== index.route_sha256 || result.authorization_sha256 !== view.authorization_sha256
           || typeof result.cost_usd !== 'string' || !/^0(?:\.\d{1,64})?$/.test(result.cost_usd)
           || (result.cost_usd.split('.')[1] || '').padEnd(64, '0') > '0336896'.padEnd(64, '0') : result.cost_usd !== '0')
@@ -3705,7 +3724,8 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
       answer.append(link);
     }
     status.textContent = summary + (result.sources.some(s => s.truncated) ? ' · część tekstu skrócona' : '')
-      + (live ? ' · ' + result.cost_usd + ' USD · sprawdź niezależność źródeł. LIVE44 wstrzymany.' : '');
+      + (live ? ' · ' + result.cost_usd + ' USD · sprawdź niezależność źródeł. LIVE44 wstrzymany.' : '')
+      + (personal ? ' Wynik czeka na Twój odbiór. ' + assistance : '');
     receipt.textContent = JSON.stringify({state: result.state, index: result.index_receipt,
       ...(natural ? {subject_sha256: result.subject_sha256, synthesis: result.synthesis} : {}),
       approvals: result.reviews, sources: result.sources, model_calls: result.model_calls,
@@ -3889,6 +3909,8 @@ function mountPrivateOwnerObservation({view, result, node, button, details, pane
       const request = {profile: view.profile, id: view.turn, model: view.model, prompt: view.prompt, limit: 2};
       const observation = {
         policy: 'PRIVATE_OWNER_TECHNICAL_ACCEPTANCE', version: 1, authority: 'NONE',
+        ...(view.profile === 'OWNER_PRIVATE_SEARCH_V1' ? {policy_id: view.policy_id, policy_sha256: view.policy_sha256,
+          adoption_sha256: view.adoption_sha256, sol_note_sha256: view.sol_note_sha256} : {}),
         assistance: 'AI_ASSISTED / NOT_ORGANIZATIONALLY_INDEPENDENT',
         observation: satisfied ? 'SATISFIED' : 'CONCERNS', own_question: personal.checked,
         profile: view.profile, turn: view.turn, release: {head, tree, seal, terms_sha256},
@@ -3959,7 +3981,7 @@ async function mountModularChat() {
     method: 'POST', body: JSON.stringify(data)
   });
   const view = await jsonFetch('/api/mod/status');
-  if (view.profile === 'OWNER_PUBLIC_READ_V1' || view.profile === 'OWNER_PUBLIC_SEARCH_V1') {
+  if (view.profile === 'OWNER_PUBLIC_READ_V1' || view.profile === 'OWNER_PUBLIC_SEARCH_V1' || view.profile === 'OWNER_PRIVATE_SEARCH_V1') {
     mountOwnerPublicRead({view, node, button, details, post, panel, heading, composer, prompt,
                           send, stop, log, status, activity, receipt});
     return;
@@ -5115,7 +5137,7 @@ async function bootstrap() {
       state.sessionToken = savedModularSession;
       try {
         const view = await jsonFetch('/api/mod/status');
-        if (view.modes || view.profile === 'OWNER_PUBLIC_READ_V1' || view.profile === 'OWNER_PUBLIC_SEARCH_V1') {
+        if (view.modes || view.profile === 'OWNER_PUBLIC_READ_V1' || view.profile === 'OWNER_PUBLIC_SEARCH_V1' || view.profile === 'OWNER_PRIVATE_SEARCH_V1') {
           await mountModularChat();
           return;
         }

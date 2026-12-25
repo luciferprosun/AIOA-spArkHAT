@@ -154,7 +154,7 @@ SOURCE_FILES += ('runtime/browser_agent/agent_preview_worker.py', 'runtime/missi
 SOURCE_FILES += ('runtime/browser_agent/public_navigation.py', 'runtime/tools/public_web.py',
                  'runtime/mission/owner_public_read.py',
                  'runtime/mission/owner_public_search.py', 'runtime/mission/owner_search_live.py',
-                 'runtime/mission/owner_search_scope.py',
+                 'runtime/mission/owner_search_scope.py', 'runtime/mission/owner_private_search.py',
                  'runtime/providers/openrouter_catalog.py',
                  'runtime/mission/modular_connect.py', 'runtime/mission/question.py',
                  'runtime/mission/modular_capabilities.py', 'runtime/mission/modular_intent.py',

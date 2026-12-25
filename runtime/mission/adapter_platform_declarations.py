@@ -23,7 +23,7 @@ PLATFORM_DECLARATIONS = (
     ),
     dict(
         adapter_id=SQLITE_ADAPTER, family="MEMORY", scope="DESCRIPTIVE", production="LOCAL_EXISTING",
-        implementation_sha256="9276dd334178d4b893ca06061b75fd2878bd75f536ba04bd33d9ef6a71e33d2a",
+        implementation_sha256="325092045ef87d8fbdc867fc1e77fdf06628f99f1bb3275c4a777df0e6f6b882",
         version=2,
         source_files=("runtime/memory_patch/persistence/ports.py", "runtime/meta_hackathon/runtime_adapter.py"),
         capabilities={"sqlite_core_records": "scoped_record_transactions"},
@@ -37,7 +37,7 @@ PLATFORM_DECLARATIONS = (
     ),
     dict(
         adapter_id="memory.json-fixture", family="MEMORY", scope="DESCRIPTIVE", production="DISABLED",
-        implementation_sha256="15855071f8f46873e600469f4a47c35ec1d9cc1bcd8007b3685fb11a69b9f562",
+        implementation_sha256="270e2aee476598c3c3149b0c7b622005b37434f89d1dde7fbe0b4d32ff9d4f5c",
         version=2,
         source_files=("runtime/personal_ai_fixture.py", "runtime/meta_hackathon/runtime_adapter.py"),
         capabilities={"fixture_core_records": "retain_disposable_core_records"},
@@ -51,7 +51,7 @@ PLATFORM_DECLARATIONS = (
     ),
     dict(
         adapter_id="interface.muse-planning", family="INTERFACE", scope="DESCRIPTIVE", production="HELD",
-        implementation_sha256="b33d563ec3ba7534f8253b38bbe542adcc30a540b65ce622088682b68f49b2c2",
+        implementation_sha256="4a95116e4968a5b5f9477d06780c198eb0394e8b3167496a361009c47fdb5cea",
         version=2,
         source_files=("runtime/meta_hackathon/muse_plan.py", "runtime/meta_hackathon/mission_service.py",
                       "runtime/meta_hackathon/runtime_adapter.py", "runtime/webapp.py"),
@@ -81,7 +81,7 @@ PLATFORM_DECLARATIONS = (
     ),
     dict(
         adapter_id="interface.mobile-gateway", family="INTERFACE", scope="DESCRIPTIVE", production="HELD",
-        implementation_sha256="26a509a82015cde012d768d55cc46a99a8f652ce03e357806b6c0205fc90c09b",
+        implementation_sha256="83e2d546d9fbbf193883a067417eed7575ae7bb815dc3175d91d5ebe86402e9e",
         version=2,
         source_files=("runtime/mobile_gateway/service.py", "runtime/mobile_gateway/pairing.py",
                       "runtime/mobile_gateway/views_v2.py", "runtime/mobile_gateway/wire.py",

@@ -76,11 +76,12 @@ def modular_read_question(state_root, *, spark_p1_site_sha256=None, owner_public
     if owner_search is not None:
         from runtime.mission.owner_public_search import OfflineSearch, OwnerSearchProfile
         from runtime.mission.owner_search_live import LiveSearch, QuestionIntake
-        if (type(owner_search) not in (OfflineSearch, LiveSearch, QuestionIntake) or owner_public_read
+        from runtime.mission.owner_private_search import PrivateIntake
+        if (type(owner_search) not in (OfflineSearch, LiveSearch, QuestionIntake, PrivateIntake) or owner_public_read
                 or spark_p1_site_sha256 is not None):
             raise ExactCallError('OWNER_SEARCH_PROFILE_DENIED')
         owner_search.validate()
-        if type(owner_search) in (LiveSearch, QuestionIntake) and owner_search.root != Path(state_root):
+        if type(owner_search) in (LiveSearch, QuestionIntake, PrivateIntake) and owner_search.root != Path(state_root):
             raise ExactCallError('OWNER_SEARCH_LIVE_DENIED')
         if type(owner_search) is LiveSearch and (owner_search.question is not None or owner_search.used.is_set()):
             raise ExactCallError('OWNER_SEARCH_LIVE_DENIED')
@@ -1101,7 +1102,8 @@ class QuestionMission:
         profile = self.owner_public_read
         if (method == 'POST' and path == '/api/mod/read-approval'
                 and getattr(profile, 'live_search', False) and type(payload) is dict
-                and payload == {'action': 'revoke', 'profile': 'OWNER_PUBLIC_SEARCH_V1'}):
+                and profile.name in ('OWNER_PUBLIC_SEARCH_V1', 'OWNER_PRIVATE_SEARCH_V1')
+                and payload == {'action': 'revoke', 'profile': profile.name}):
             with self._lock:
                 session = self._sessions.get(token)
                 if self._closed or session is None or session.expires <= time.monotonic():

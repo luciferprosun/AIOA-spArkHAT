@@ -1,7 +1,7 @@
 """Read-only comparison for a private Owner observation after the READ host exits.
 
 Pass the unsigned observation on stdin and the release and subject hashes from
-the trusted host separately. A local technical note may include a line of the
+the trusted host separately. The private profile requires a pinned note with a line of the
 form release_sha256=<64 hex digits>. Its content and authorship are for the
 Owner to assess. No input to this program can authorize an effect.
 """
@@ -19,6 +19,11 @@ from pathlib import Path
 POLICY = 'PRIVATE_OWNER_TECHNICAL_ACCEPTANCE'
 PROFILE = 'OWNER_PUBLIC_SEARCH_V1'
 TERMS = 'a98445b3fa659dedf055119e98175cc388506f6ec4bcacd6235767a91ebed7d2'
+PRIVATE = 'OWNER_PRIVATE_SEARCH_V1'
+PRIVATE_TERMS = '0896dac08cfcd2c550c9c8ba199e87b42c4f62b85ad15bd1b7cca0e44b18a8b9'
+ACT = '2a9a639b2e6af8dde5e243c4b760def32776d07a550be4e54608f40f0ef1d8f8'
+ADOPTION = '16886816bc159c65fd7f2e29df3b96f109c29ef320dd4836c5d0b13b73068a91'
+EXTRA = ('policy_id', 'policy_sha256', 'adoption_sha256', 'sol_note_sha256')
 STAGES = (('INTENT_PLANNER', 'INITIAL', '0.0101376'), ('BROWSER_PROPOSER', 'AFTER_TOOL', '0.0104448'),
           ('SYNTHESIZER', 'FINAL', '0.0131072'))
 EVENTS = ['account', 'catalog', 'route', 'plan', 'index', 'select', 'source1', 'source2', 'synthesize']
@@ -63,18 +68,24 @@ def fields(obj, reason, **expected):
 def check_observation(data, release_sha256, subject_sha256):
     require(0 < len(data) <= 8192, 'OBSERVATION_SIZE')
     item = parse(data)
-    fields(item, 'POLICY', policy=POLICY, version=1, authority='NONE', profile=PROFILE, formal_live44='HELD',
-           qualification='PENDING_INDEPENDENT_ACCEPTANCE', assistance='AI_ASSISTED / NOT_ORGANIZATIONALLY_INDEPENDENT')
+    private = type(item) is dict and item.get('profile') == PRIVATE
+    fields(item, 'POLICY', policy=POLICY, version=1, authority='NONE', profile=PRIVATE if private else PROFILE,
+           formal_live44='HELD', assistance='AI_ASSISTED / NOT_ORGANIZATIONALLY_INDEPENDENT',
+           qualification='PENDING_PERSONAL_ACCEPTANCE' if private else 'PENDING_INDEPENDENT_ACCEPTANCE')
+    if private:
+        fields(item, 'PRIVATE_POLICY', policy_id='OPR-PRIVATE-001 v1.0', policy_sha256=ACT, adoption_sha256=ADOPTION)
+        require(valid(item.get('sol_note_sha256')), 'TECHNICAL_NOTE_SCOPE')
     bindings = ('authorization_sha256', 'route_sha256', 'scope_digest', 'request_sha256', 'answer_sha256')
     require(set(item) == {'policy', 'version', 'authority', 'profile', 'formal_live44', 'qualification', 'assistance',
                           'turn', 'release', 'subject_sha256', 'observation', 'own_question', 'cost_usd',
-                          'reviews', 'receipts', 'document_proofs', *bindings}, 'OBSERVATION_FIELDS')
+                          'reviews', 'receipts', 'document_proofs', *bindings, *(EXTRA if private else ())},
+            'OBSERVATION_FIELDS')
     require(type(item['own_question']) is bool and (item['observation'] == 'CONCERNS' or
             (item['observation'] == 'SATISFIED' and item['own_question'])), 'OBSERVATION')
     require(valid(item['turn'], 32) and valid(subject_sha256) and item['subject_sha256'] == subject_sha256
             and all(valid(item[k]) for k in bindings), 'BINDING')
     version = item['release']
-    fields(version, 'TERMS', terms_sha256=TERMS)
+    fields(version, 'TERMS', terms_sha256=PRIVATE_TERMS if private else TERMS)
     require(set(version) == {'head', 'tree', 'seal', 'terms_sha256'} and valid(version['head'], 40)
             and valid(version['tree'], 40) and valid(version['seal']) and digest(version) == release_sha256, 'RELEASE')
     proofs = item['document_proofs']
@@ -110,14 +121,24 @@ def check_cost(item, usage, session):
                 and total == Decimal(item['cost_usd']) <= Decimal('0.0336896'), 'COST')
 
 
+def decision_id(item):
+    if item['profile'] == PRIVATE:
+        return digest(['owner-private-search-once', ACT, ADOPTION])[:32]
+    return digest(['owner-search-consent', item['turn']])[:32]
+
+
 def reconcile(item, consent, claim):
     turn = item['turn']
     require(claim.get('state') not in ('UNKNOWN', 'UNKNOWN_HELD'), 'UNKNOWN_HELD')
-    fields(consent, 'CONSENT', id=digest(['owner-search-consent', turn])[:32], action='owner-search-consent',
+    fields(consent, 'CONSENT', id=decision_id(item), action='owner-search-consent',
            state='USED', scope_sha256=item['scope_digest'], authorization_sha256=item['authorization_sha256'],
            automatic_retry=False)
     require(len(consent) == 6, 'CONSENT')
-    fields(claim, 'CLAIM', id=turn, profile=PROFILE, state='OBSERVED', question_schema='aioa.owner.public-question.v1',
+    schema = 'aioa.owner.public-question.v1'
+    if item['profile'] == PRIVATE:
+        schema = 'aioa.owner.private-question.v1'
+        fields(claim, 'PRIVATE_CLAIM', assistance=item['assistance'], **{k: item[k] for k in EXTRA})
+    fields(claim, 'CLAIM', id=turn, profile=item['profile'], state='OBSERVED', question_schema=schema,
            subject_sha256=item['subject_sha256'], request_sha256=item['request_sha256'],
            answer_sha256=item['answer_sha256'], route_sha256=item['route_sha256'], scope_digest=item['scope_digest'],
            authorization_sha256=item['authorization_sha256'], offline=False, formal_live44='HELD',
@@ -163,17 +184,22 @@ def read_limited(path, limit):
 
 
 def check_state(root, item):
-    """No discovery, repair or replay. Open only the existing lock and this turn's two records."""
+    """Read only the existing lock and this turn's evidence. No repair or replay."""
     journal = root / 'modular-chat'
     decisions = root / 'decisions'
     finalizing = 'connect-' + digest([PROFILE, 'finalizing'])[:32] + '.json'
 
+    directories, stop = (root, journal, decisions), STOP
+    if item['profile'] == PRIVATE:
+        directories += (decisions / 'private-v1',)
+        stop = STOP | {'OPR-PRIVATE-001.STOP', 'OPR-PRIVATE-001.REVOKE'}
+
     def fence():
-        for directory in (root, journal, decisions):
+        for directory in directories:
             info = directory.lstat()
             require(directory.resolve(strict=True) == directory and stat.S_ISDIR(info.st_mode)
                     and info.st_uid == os.getuid() and not info.st_mode & 0o077, 'PRIVATE_DIRECTORY')
-            require(not any(os.path.lexists(directory / name) for name in STOP), 'STOP_OR_REVOKE')
+            require(not any(os.path.lexists(directory / name) for name in stop), 'STOP_OR_REVOKE')
         require(not os.path.lexists(journal / finalizing), 'UNKNOWN_HELD')
 
     fence()
@@ -182,10 +208,18 @@ def check_state(root, item):
         fcntl.flock(writer, fcntl.LOCK_SH | fcntl.LOCK_NB)
         fence()
         turn = item['turn']
-        consent_id = digest(['owner-search-consent', turn])[:32]
+        consent_id = decision_id(item)
         consent = parse(read_limited(journal / f'connect-{consent_id}.json', 1024))
         claim = parse(read_limited(journal / f'connect-{turn}.json', 512 * 1024))
         reconcile(item, consent, claim)
+        if item['profile'] == PRIVATE:
+            key = digest(['owner-private-search-start', consent_id])[:32]
+            raw = read_limited(journal / f'connect-{key}.json', 2048)
+            start = parse(raw)
+            fields(start, 'ATTEMPT', id=key, action='owner-private-search-start', state='STARTED',
+                   release_sha256=digest(item['release']), automatic_retry=False, assistance=item['assistance'],
+                   **{k: item[k] for k in EXTRA})
+            require(valid(start['state_sha256']) and sha256(raw).hexdigest() == claim['attempt_sha256'], 'ATTEMPT')
         require(os.path.samestat(os.fstat(writer.fileno()), lock.lstat()), 'WRITER_CHANGED')
         fence()
 
@@ -199,6 +233,8 @@ def compare(data, *, read_root, release_sha256, subject_sha256, sol_note=None):
         item = check_observation(data, release_sha256, subject_sha256)
         check_state(read_root, item)
         reference = None
+        if item['profile'] == PRIVATE:
+            require(sol_note == read_root / 'decisions' / 'private-v1' / 'sol-review.md', 'TECHNICAL_NOTE_REQUIRED')
         if sol_note is not None:
             raw = read_limited(sol_note, 65536)
             marker = 'release_sha256=' + release_sha256
@@ -206,6 +242,10 @@ def compare(data, *, read_root, release_sha256, subject_sha256, sol_note=None):
             require([line for line in lines if line.startswith('release_sha256=')] == [marker]
                     and any(line.strip() and line != marker for line in lines), 'TECHNICAL_NOTE_SCOPE')
             reference = sha256(raw).hexdigest()
+            if item['profile'] == PRIVATE:
+                require(reference == item['sol_note_sha256'], 'TECHNICAL_NOTE_SCOPE')
+                result.update(profile=PRIVATE, assistance=item['assistance'], qualification=item['qualification'],
+                              policy_id=item['policy_id'], policy_sha256=ACT, adoption_sha256=ADOPTION)
         return dict(result, status='CONCERNS' if item['observation'] == 'CONCERNS' else 'CONSISTENCY_ONLY',
                     release_sha256=release_sha256, subject_sha256=subject_sha256, observation_sha256=digest(item),
                     answer_sha256=item['answer_sha256'], cost_usd=item['cost_usd'], technical_note_sha256=reference,

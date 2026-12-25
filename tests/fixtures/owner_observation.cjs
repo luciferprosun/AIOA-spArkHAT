@@ -64,10 +64,13 @@ async function render(mode) {
   if (mode === 'foreign') result.subject_sha256 = 'f'.repeat(64);
   if (mode === 'duplicate') result.sources[1].receipt.document_sha256 = result.sources[0].receipt.document_sha256;
   if (mode === 'over-budget') result.cost_usd = '0.03368961';
+  if (mode === 'note') result.sol_note_sha256 = 'f'.repeat(64);
+  if (mode === 'v1') result.qualification = 'PENDING_INDEPENDENT_ACCEPTANCE';
+  if (mode === 'authority') result.assistance = 'INDEPENDENT';
   finish(result);
   await done;
   assert.ok(ui.send.disabled && !tick);
-  if (['stop','unverified','foreign','duplicate','over-budget'].includes(mode)) {
+  if (['stop','unverified','foreign','duplicate','over-budget','note','v1','authority'].includes(mode)) {
     assert.equal(box(), undefined);
     assert.equal(messages.length, 0);
     return;
@@ -115,6 +118,9 @@ async function test() {
   const issue = await render('concerns');
   assert.deepEqual(issue, {...item, observation:'CONCERNS', own_question:false});
   for (const mode of ['unverified','foreign','duplicate','over-budget','stop','no-digest']) await render(mode);
+  if (sample.view.profile === 'OWNER_PRIVATE_SEARCH_V1') {
+    for (const mode of ['note','v1','authority']) await render(mode);
+  }
   process.stdout.write(JSON.stringify(item));
 }
 test().catch(error => { console.error(error); process.exitCode = 1; });

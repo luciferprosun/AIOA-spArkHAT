@@ -26,6 +26,7 @@ from runtime.mission.modular_hsce import TaskFrame, evidence_answer
 from runtime.mission.modular_intent import IntentFrame, conversation_only, linguistic, permits_public_planning
 from runtime.mission.modular_read import ReadTurn, check
 from runtime.mission.modular_web_agent import MAX_PUBLIC_READ_DISPATCHES, WebAgentTurn
+from runtime.mission import owner_private_search as private
 from runtime.mission import owner_search_live as live, owner_search_scope as scoped
 from runtime.mission.owner_public_read import OwnerGrant, OwnerReadProfile, READ_SECONDS, _checked_swap
 from runtime.secret_redaction import contains_sensitive_material
@@ -103,8 +104,10 @@ class OwnerSearchProfile(OwnerReadProfile):
     name = 'OWNER_PUBLIC_SEARCH_V1'
 
     def __init__(self, question, ports):
-        check(type(ports) in (OfflineSearch, live.LiveSearch, live.QuestionIntake), PROFILE_DENIED)
-        self.intake = ports if type(ports) is live.QuestionIntake else None
+        check(type(ports) in (OfflineSearch, live.LiveSearch, live.QuestionIntake, private.PrivateIntake), PROFILE_DENIED)
+        self.intake = ports if type(ports) in (live.QuestionIntake, private.PrivateIntake) else None
+        if self.private_search:
+            self.name = private.PROFILE
         self.proposal = self.subject_hash = None
         self.ports = ports
         self.session = self.approver = None
@@ -114,11 +117,17 @@ class OwnerSearchProfile(OwnerReadProfile):
             ports.bind(self)
 
     @property
+    def private_search(self):
+        return type(self.intake) is private.PrivateIntake
+
+    @property
     def live_search(self):
-        return type(self.ports) is live.LiveSearch
+        return type(self.ports) is (private.PrivateSearch if self.private_search else live.LiveSearch)
 
     def current(self):
         super().current()
+        check(self.name == (private.PROFILE if self.private_search else live.PROFILE)
+              and (self.intake is None or type(self.intake) in (live.QuestionIntake, private.PrivateIntake)), PROFILE_DENIED)
         check(self.ports is self.intake or self.live_search or
               (self.intake is None and type(self.ports) is OfflineSearch), PROFILE_DENIED)
         self.ports.validate()
@@ -126,6 +135,8 @@ class OwnerSearchProfile(OwnerReadProfile):
             check(self.ports.broker is self.broker and self.model == live.MODEL
                   and self.wire is self.fixture is None, PROFILE_DENIED)
             if self.live_search and self.intake is not None:
+                if self.private_search:
+                    check(self.ports.intake is self.intake, PROFILE_DENIED)
                 check(self.proposal is self.ports.question and self.proposal is not None
                       and self.subject_hash == digest(self.ports.bound), PROFILE_DENIED)
             return
@@ -162,7 +173,7 @@ class OwnerSearchProfile(OwnerReadProfile):
             frame = TaskFrame.start(digest(request.session), request.turn, prompt, owner_constraints(prompt))
             check(PublicReadScope(frame, (), False, True, INDEX, request.expires, None, True).permits_effect,
                   scoped.DENIED)
-            proposed = live.subject(self.intake.root, request.turn, question=request)
+            proposed = self.intake.subject(request)
             check(proposed['release']['head'] == self.host.source['head']
                   and proposed['release']['seal'] == self.host.source['seal'], 'READ_SOURCE_CHANGED')
             guard()
@@ -176,7 +187,7 @@ class OwnerSearchProfile(OwnerReadProfile):
             request = self.proposal
             check(request is not None and any(s.identity_sha256 == request.session
                   for s in tuple(self.question._sessions.values())), scoped.HELD)
-            item = live.subject(self.intake.root, request.turn, question=request)
+            item = self.intake.subject(request)
             check(digest(item) == self.subject_hash, live.REVIEW)
             return item
 
@@ -184,8 +195,7 @@ class OwnerSearchProfile(OwnerReadProfile):
         """Host only, with externally authenticated pins. No route accepts these arguments."""
         with self.chat.lock:
             check(digest(self.proposed_subject()) == subject_sha256, live.REVIEW)
-            ports = live.LiveSearch(self.intake.root, self.proposal.turn, decisions, verified_pins,
-                                    question=self.proposal)
+            ports = self.intake.attachment(self.proposal, decisions, verified_pins)
             ports.bind(self)
             check(digest(ports.bound) == self.subject_hash == subject_sha256
                   and ports.broker is self.intake.broker, live.REVIEW)
@@ -194,15 +204,18 @@ class OwnerSearchProfile(OwnerReadProfile):
     def status(self, session=None):
         with self.chat.lock:
             status = dict(super().status(), max_model_calls=len(_STAGES), index=INDEX.host)
+            if self.private_search:
+                status.update(private.evidence_fields(self.intake))
             if self.live_search:
                 state = self.ports.status(self, session)
                 if status['state'] != 'REVIEW_REQUIRED':
                     state.update(state=status['state'], blocker=status['blocker'])
                 return {**status, **state}
             if self.intake is not None:
-                status.update(offline=False, transport_scope='LOCAL', schema=scoped.SCHEMA,
+                terms = private.terms() if self.private_search else scoped.terms()
+                status.update(offline=False, transport_scope='LOCAL', schema=terms['schema'],
                               max_sources=2, max_https=9, max_cost_usd=str(live.CAP),
-                              terms_sha256=digest(scoped.terms()), approved=False)
+                              terms_sha256=digest(terms), approved=False)
                 if status['state'] != 'REVIEW_REQUIRED':
                     return status
                 if self.proposal is None:
@@ -303,7 +316,9 @@ class SearchMission:
         self.live = live.LiveTurn(self) if profile.live_search else None
         if self.natural:
             self.require_question()
-            self.claim.update(subject_sha256=profile.subject_hash, question_schema=scoped.SCHEMA)
+            self.claim.update(subject_sha256=profile.subject_hash, question_schema=profile.ports.bound['schema'])
+            if profile.private_search:
+                self.claim.update(private.evidence_fields(profile.intake), attempt_sha256=profile.intake.attempt_pin)
 
     def require_question(self):
         profile, ports = self.profile, self.live.ports
@@ -776,6 +791,6 @@ class SearchMission:
                     common_term=term, matching_ids=matching, values=values)
         if self.natural:
             check(n == 2, 'OWNER_SEARCH_EVIDENCE_REQUIRED')
-            result.update(schema=scoped.SCHEMA, subject_sha256=self.profile.subject_hash,
+            result.update(schema=self.profile.ports.bound['schema'], subject_sha256=self.profile.subject_hash,
                           synthesis=self.synthesis)
         return self.live.result(result) if self.live else result
