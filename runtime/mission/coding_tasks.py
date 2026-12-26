@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from runtime.core_admission import Capability, CoreActor, OwnerScope
+from runtime.memory_patch.persistence._guardian_native import native_producer
 from runtime.memory_patch.audit import append_domain_event, decode_audit
 from runtime.memory_patch.contracts.serialization import (
     canonical_json_bytes,
@@ -262,6 +263,7 @@ class CoreCodingTasks:
         coding_access=None,
         native_access=None,
         native_witness_recovery_port=None,
+        cpl_binding=None,
     ):
         require(
             type(journal) is CoreIntentJournal
@@ -305,6 +307,62 @@ class CoreCodingTasks:
         self._active_lock = threading.RLock()
         self._active, self._effects, self._effect_ownership = {}, {}, {}
         self.closed = False
+        self.cpl = None
+        self.github_ci = None
+        self.github_collaboration = None
+        self._coding_mission = None
+        self._local_git = None
+        if cpl_binding is not None:
+            from runtime.mission.coding_cpl import CoreCodingCPL
+
+            require(effect_factory is None, "CODING_CPL_PUBLICATION_UNBOUND")
+            self.cpl = CoreCodingCPL(self, cpl_binding)
+
+    def bind_local_git(self, source_repository, target_repository):
+        """Enroll the disposable TEST target through the trusted host only."""
+        from runtime.mission.coding_local_git import CoreCodingLocalGit
+
+        with self._active_lock:
+            require(not self.closed and self._local_git is None and not self._active and not self._effects,
+                    "GIT_LOCAL_CPL_REGISTRATION_CLOSED")
+            self._local_git = CoreCodingLocalGit(self, source_repository, target_repository)
+            return self._local_git
+
+    def bind_github_ci(self, binding):
+        """Enroll the explicit host port once, outside any wire request."""
+        from runtime.mission.coding_ci import CoreCodingCI
+
+        with self._active_lock:
+            require(not self.closed and self.github_ci is None, "CODING_CI_BINDING_ALREADY_SET")
+            self.github_ci = CoreCodingCI(self, binding)
+
+    def bind_github_collaboration(self, service):
+        """Register the scoped collaboration port on the original coding controller."""
+        from runtime.mission.coding_collaboration import CodingGitHubCollaboration
+
+        with self._active_lock:
+            require(not self.closed and self.github_collaboration is None, "CODING_COLLABORATION_ALREADY_BOUND")
+            self.github_collaboration = CodingGitHubCollaboration(self, service)
+
+    def bind_coding_mission(self, registration, *, publication=None, ci_required_checks=(),
+                            ci_transport=None, report_target_id=None, reader=None):
+        """Register the fixture mission on this controller's existing Core."""
+        from runtime.mission.coding_mission import CoreCodingMission
+
+        with self._active_lock:
+            require(not self.closed and self._coding_mission is None,
+                    "CODING_MISSION_ALREADY_BOUND")
+            self._coding_mission = CoreCodingMission(
+                self, registration, publication=publication, ci_required_checks=ci_required_checks,
+                ci_transport=ci_transport, report_target_id=report_target_id, reader=reader,
+            )
+
+    def _github_ci_for(self, tx, task):
+        from runtime.mission.mission_intake import MISSION_TASK_PREFIX
+
+        if task.task_id.startswith(MISSION_TASK_PREFIX):
+            return None if self._coding_mission is None else self._coding_mission.ci_port(tx, task)
+        return self.github_ci
 
     def _require_native_binding(self):
         from runtime.meta_hackathon.native_authority import NativeAuthorityFoundation, NativeCoreAccess
@@ -433,6 +491,9 @@ class CoreCodingTasks:
                                 for child in item.get('readbacks', ())))
                 for item in work:
                     item['cancel'].cancel()
+                if self._coding_mission is not None:
+                    for token in self._effects.values():
+                        token.cancel()
         # Port cancellation and joins happen outside the controller/global lock.
         deadline = time.monotonic() + timeout_seconds
         for item in work:
@@ -443,8 +504,12 @@ class CoreCodingTasks:
                 except Exception:
                     item['quarantined'] = True
             thread = item['thread']
-            if thread is not threading.current_thread() and thread.ident is not None:
-                thread.join(max(0, deadline - time.monotonic()))
+            if thread is not threading.current_thread():
+                remaining = max(0, deadline - time.monotonic())
+                if item.get('local_git'):
+                    item['done'].wait(remaining)
+                elif thread.ident is not None:
+                    thread.join(remaining)
         snapshot = self.lifecycle_snapshot()
         return CodingDrainReport(not snapshot.work, bool(snapshot.work), snapshot.work)
 
@@ -616,8 +681,13 @@ class CoreCodingTasks:
                     'owner_scope_sha256': canonical_sha256(self.scope),
                     'controller_state': ('CLOSED' if self.closed else
                                          'CONFIGURED' if self.run_factory is not None else 'UNBOUND'),
-                    'effect_route_configured': self.effect_factory is not None,
+                    'effect_route_configured': self.effect_factory is not None or self._local_git is not None,
                     'worker_certification': 'NOT_CHECKED_BY_READ',
+                    'github_ci': {'status': 'IMPLEMENTED' if self.github_ci is not None else 'BLOCKED',
+                                  'mode': 'OFFLINE_FIXTURE' if self.github_ci is not None else 'UNBOUND',
+                                  'authority': 'NONE'},
+                    'github_collaboration': {'status': 'IMPLEMENTED' if self.github_collaboration is not None else 'BLOCKED',
+                                             'live_effects': 'HELD', 'authority': 'NONE'},
                     'unresolved_effects': self._unresolved_intents(rows),
                     'task_counts': counts,
                 }
@@ -690,6 +760,7 @@ class CoreCodingTasks:
             "effect_verified": data["receipts"][-1]["receipt"]["state"] == "VERIFIED",
         }
 
+    @native_producer
     def _transition(
         self,
         principal,
@@ -728,6 +799,8 @@ class CoreCodingTasks:
                         "CODING_RECOVERY_REQUIRED",
                     )
                 require(not self._unresolved_intents(rows), "CODING_UNRESOLVED_INTENT")
+            if admission and owned_active is not None and "mission_id" in owned_active:
+                self._coding_mission.claim_coding(tx, owned_active["mission_id"], task_id)
             return self._append_transition(
                 tx,
                 task_id,
@@ -784,30 +857,43 @@ class CoreCodingTasks:
             for row in rows
         )
 
-    def _start(self, principal, task_id):
+    def _start(self, principal, task_id, *, mission_id=None):
+        from runtime.mission.mission_intake import MISSION_TASK_PREFIX
         from runtime.providers.exact import CancellationToken
+
+        require(task_id.startswith(MISSION_TASK_PREFIX) == (mission_id is not None)
+                and (mission_id is None or self._coding_mission is not None),
+                "CODING_MISSION_TASK_RESERVED")
         self._require_principal(principal, Capability.MANAGE, scope=self.scope)
+        require(self.native_access is None or not self.native_access.foundation.spec.openrouter_coding,
+                "CODING_OPENROUTER_MAILBOX_REQUIRED")
         require(self.run_factory is not None and (self.native_access is not None or self.run_principal is not None)
                 and not self.closed, "CODING_CONTROLLER_NOT_CONFIGURED")
         self._retire_finished()
         with self._active_lock:
             require(not self.closed, "CODING_CONTROLLER_CLOSED")
+            require(not any("cpl" in active for active in self._active.values()), "CODING_CPL_WORKER_BUSY")
             existing = self._active.get(task_id)
             if existing is None:
                 def require_ready(tx):
                     view = self._view(self._load(tx, task_id)[1])
                     require(view["state"] == "QUEUED", "CODING_TRANSITION_DENIED")
                     self._require_runnable_task(tx, task_id)
+                    if mission_id is not None:
+                        self._coding_mission.require_start(tx, mission_id, task_id)
 
                 # A definite admission refusal requires no worker or recovery slot.
                 # The durable transition repeats its own checks.
                 self._run(principal, Capability.MANAGE, require_ready)
                 require(len(self._active) < 2, "CODING_ACTIVE_LIMIT")
                 active = {'cancel': CancellationToken(), 'producer': None, 'done': threading.Event()}
+                if mission_id is not None:
+                    active["mission_id"] = mission_id
                 active['thread'] = threading.Thread(target=self._execute, args=(task_id, active),
                     name='aioa-coding-' + task_id, daemon=True)
                 self._active[task_id] = active
             else:
+                require(existing.get("mission_id") == mission_id, "CODING_MISSION_TASK_RESERVED")
                 active = existing
         if existing is not None:
             return self._run(principal, Capability.MANAGE, lambda tx: self._view(self._load(tx, task_id)[1]))
@@ -844,6 +930,9 @@ class CoreCodingTasks:
         return self._run(principal, Capability.MANAGE, lambda tx: self._view(self._load(tx, task_id)[1]))
 
     def _record_loop(self, principal, task, result):
+        self._run(principal, Capability.COMMIT, lambda tx: self._record_loop_in_transaction(tx, task, result))
+
+    def _record_loop_in_transaction(self, tx, task, result):
         from runtime.mission.repair import RepairLoopResult
 
         require(
@@ -860,33 +949,31 @@ class CoreCodingTasks:
         }
         key = canonical_sha256([LOOP_KIND, task.digest])
 
-        def save(tx):
-            require(
-                tx.get(RecordKind.OPERATION, key) is None, "CODING_LOOP_REPLAY_DENIED"
-            )
-            row = StoredRecord(RecordKind.OPERATION, key, self.scope, 1, data)
-            tx.insert(row)
-            binding = _loop_audit_binding(row)
-            append_domain_event(
-                tx,
-                binding,
-                event_id="coding-loop-audit-" + key,
-                proof_id="coding-loop-outbox-" + key,
-                resource_id=key,
-                before=None,
-                after=result.status,
-                content_digest=row.payload_digest,
-                at=self.journal.ledger.clock(),
-            )
-
-        self._run(principal, Capability.COMMIT, save)
+        require(tx.get(RecordKind.OPERATION, key) is None, "CODING_LOOP_REPLAY_DENIED")
+        row = StoredRecord(RecordKind.OPERATION, key, self.scope, 1, data)
+        tx.insert(row)
+        binding = _loop_audit_binding(row)
+        append_domain_event(
+            tx,
+            binding,
+            event_id="coding-loop-audit-" + key,
+            proof_id="coding-loop-outbox-" + key,
+            resource_id=key,
+            before=None,
+            after=result.status,
+            content_digest=row.payload_digest,
+            at=self.journal.ledger.clock(),
+        )
 
     def _execute(self, task_id, active):
         lifecycle = self.native_access.foundation.lifecycle if self.native_access is not None else None
         if lifecycle is not None:
             lifecycle._boundary.work_handle = active['native_handle']
         try:
-            self._execute_body(task_id, active)
+            if "cpl" in active:
+                active["cpl"]()
+            else:
+                self._execute_body(task_id, active)
         finally:
             if lifecycle is not None:
                 del lifecycle._boundary.work_handle
@@ -904,11 +991,30 @@ class CoreCodingTasks:
         cleanup_uncertain = False
         try:
             with failure_boundary("CODING_CONTROLLER_FAILED"):
-                task = self._run(
-                    principal,
-                    Capability.COMMIT,
-                    lambda tx: self._require_runnable_task(tx, task_id),
-                )
+                mission_id = active.get("mission_id")
+                adapter = None
+                if mission_id is not None:
+                    from runtime.mission import mission_capabilities
+
+                    adapter = mission_capabilities.checked_adapter_binding(mission_capabilities.CODING_WORKER_ADAPTER,
+                                                                          scope="TEST")
+
+                def cancelled():
+                    if active["cancel"].cancelled:
+                        return True
+                    if adapter is not None:
+                        mission_capabilities.require_current_adapter_binding(mission_capabilities.CODING_WORKER_ADAPTER,
+                                                                             adapter, scope="TEST")
+                    return False
+
+                def admitted_task(tx):
+                    task = self._require_runnable_task(tx, task_id)
+                    if mission_id is not None:
+                        self._coding_mission.require_stage(tx, mission_id, "CODING")
+                        require(not cancelled(), "CODING_MISSION_STOPPED")
+                    return task
+
+                task = self._run(principal, Capability.COMMIT, admitted_task)
                 run = self.run_factory(task, active["cancel"])
                 require(
                     type(run) is CodingRun
@@ -919,6 +1025,10 @@ class CoreCodingTasks:
                     and run.validator.cancel is active["cancel"],
                     "CODING_RUN_BINDING",
                 )
+                if mission_id is not None:
+                    self._coding_mission.require_run_binding(run)
+                elif self._local_git is not None:
+                    self._local_git.require_run(run)
                 active["producer"] = run.producer
 
                 def observe(state):
@@ -938,7 +1048,7 @@ class CoreCodingTasks:
                     producer=run.producer,
                     validator=run.validator,
                     max_repairs=run.producer.repair_limit,
-                    cancelled=lambda: active["cancel"].cancelled,
+                    cancelled=cancelled,
                     on_state=observe,
                 )
                 cleanup_uncertain = result.failure_code in (
@@ -1617,12 +1727,16 @@ class CoreCodingTasks:
         if action == "start":
             return self._start(principal, task_id)
         if action == "recover":
+            states = ("RUNNING", "VALIDATING", "REPAIRING", "APPLYING")
             with self._active_lock:
                 require(task_id not in self._active, "CODING_RUN_ACTIVE")
+                if self._local_git is not None:
+                    require(task_id not in self._effects, "CODING_EFFECT_ACTIVE")
+                    return self._transition(principal, task_id, states, "UNKNOWN", purpose=purpose)
             return self._transition(
                 principal,
                 task_id,
-                ("RUNNING", "VALIDATING", "REPAIRING", "APPLYING"),
+                states,
                 "UNKNOWN",
                 purpose=purpose,
             )
@@ -1638,7 +1752,19 @@ class CoreCodingTasks:
             in ("REVIEW_REQUIRED", "APPROVED", "APPLYING", "VERIFIED", "UNKNOWN"),
             "CODING_TASK_INACTIVE",
         )
-        route, warrant, reservation = self._effect(task_id, view["capsule_digest"])
+        if self._local_git is None:
+            route, warrant, reservation = self._effect(task_id, view["capsule_digest"])
+        else:
+            if action == "apply":
+                require(view["state"] == "APPROVED", "HUMAN_APPROVAL_REQUIRED")
+            if action == "reconcile":
+                require(view["state"] in ("APPLYING", "UNKNOWN"), "CODING_TASK_INACTIVE")
+                with self._active_lock:
+                    require(task_id not in self._effects, "CODING_EFFECT_ACTIVE")
+            route, warrant, reservation = self._local_git.prepare_effect(
+                principal, purpose, task_id, view["capsule_digest"], action=action,
+                historical=view["state"] in ("APPLYING", "UNKNOWN", "VERIFIED"),
+            )
         operation = getattr(route, "historical_operation", None)
         if operation is None:
             operation = route.operation(principal.actor_session_id, warrant.lease_epoch)
@@ -1671,45 +1797,56 @@ class CoreCodingTasks:
         from runtime.providers.exact import CancellationToken
 
         cancel = CancellationToken()
-        if action == "apply":
+        if action == "reconcile":
+            require(view["state"] in ("APPLYING", "UNKNOWN"), "CODING_TASK_INACTIVE")
+        owns_slot = action == "apply" or self._local_git is not None
+        owned = None
+        if owns_slot:
             # The token is published before APPLYING can escape this lock.
             # STOP/close either wins before the claim, or sees its owned token.
             with self._active_lock:
                 require(not self.closed, "CODING_CONTROLLER_CLOSED")
                 require(task_id not in self._effects, "CODING_EFFECT_ACTIVE")
+                if self._local_git is not None:
+                    require(len(self._effect_ownership) < 2, "CODING_EFFECT_ACTIVE_LIMIT")
+                    owned = {'thread': threading.current_thread(), 'done': threading.Event(),
+                             'cancel': cancel, 'local_git': True}
                 self._effects[task_id] = cancel
                 try:
-                    self._transition(
-                        principal, task_id, ("APPROVED",), "APPLYING", idempotent=False
-                    )
+                    if action == "apply":
+                        self._transition(
+                            principal, task_id, ("APPROVED",), "APPLYING", idempotent=False
+                        )
                 except BaseException:
                     self._effects.pop(task_id, None)
                     raise
-        else:
-            require(view["state"] in ("APPLYING", "UNKNOWN"), "CODING_TASK_INACTIVE")
-        try:
-            from runtime.mission.repair import RepairBoundaryError, failure_boundary
+                if owned is not None:
+                    self._effect_ownership[task_id] = owned
+        from runtime.mission.repair import RepairBoundaryError, failure_boundary
 
-            with failure_boundary("CODING_GIT_UNKNOWN"):
-                require(not self.closed and not cancel.cancelled, "CODING_STOPPED")
-                result = (
-                    route.dispatch(
-                        principal, warrant, operation, reservation, cancel=cancel
+        try:
+            try:
+                with failure_boundary("CODING_GIT_UNKNOWN"):
+                    require(not self.closed and not cancel.cancelled, "CODING_STOPPED")
+                    result = (
+                        route.dispatch(principal, warrant, operation, reservation, cancel=cancel)
+                        if action == "apply"
+                        else route.reconcile(principal, warrant, cancel=cancel)
                     )
-                    if action == "apply"
-                    else route.reconcile(principal, warrant, cancel=cancel)
+                state = (
+                    "VERIFIED" if result["outcome"]["contract_type"] == "Applied" else "UNKNOWN"
                 )
-            state = (
-                "VERIFIED"
-                if result["outcome"]["contract_type"] == "Applied"
-                else "UNKNOWN"
-            )
-        except (ValueError, RepairBoundaryError):
-            state = "UNKNOWN"
+            except (ValueError, RepairBoundaryError):
+                state = "UNKNOWN"
+            return self._transition(principal, task_id, ("APPLYING", "UNKNOWN"), state)
         finally:
-            with self._active_lock:
-                self._effects.pop(task_id, None)
-        return self._transition(principal, task_id, ("APPLYING", "UNKNOWN"), state)
+            if owns_slot:
+                with self._active_lock:
+                    self._effects.pop(task_id, None)
+                    if owned is not None:
+                        self._effect_ownership.pop(task_id, None)
+                        owned['returned'] = True
+                        owned['done'].set()
 
     def request(self, principal, action, payload):
         if action in ("stop", "cancel"):
@@ -1718,9 +1855,66 @@ class CoreCodingTasks:
                 return self._request(principal, action, payload)
         return self._request(principal, action, payload)
 
+    @native_producer
     def _request(self, principal, action, payload):
-        if self.native_access is not None and action not in ('runtime_status','read_status','get_receipts','review_effect','reconcile','recover','reconcile_model'):
+        if action == "coding_mission_capabilities":
+            from runtime.mission.mission_capabilities import project
+
+            self._require_principal(principal, Capability.READ)
+            require(type(payload) is dict and not payload, "CODING_MISSION_REQUEST_SCHEMA")
+            return project(self._coding_mission, controller=self)
+        if type(action) is str and action.startswith("coding_mission_"):
+            require(self._coding_mission is not None, "CODING_MISSION_UNBOUND")
+            return self._coding_mission.request(principal, action, payload)
+        if type(payload) is dict and action not in (
+            "read_status", "get_receipts", "get_cpl", "get_github_ci", "github_mission_status",
+        ):
+            from runtime.mission.mission_intake import MISSION_TASK_PREFIX
+
+            requested_task = payload.get("task_id")
+            require(type(requested_task) is not str or not requested_task.startswith(MISSION_TASK_PREFIX),
+                    "CODING_MISSION_TASK_RESERVED")
+        if action == "github_mission_status":
+            from runtime.mission.coding_collaboration import github_mission_status
+
+            self._require_principal(principal, Capability.READ)
+            require(type(payload) is dict and set(payload) == {"task_id"}, "CODING_REQUEST_SCHEMA")
+            return github_mission_status(self, principal, logical_id(payload["task_id"]))
+        if action in ("read_github_collaboration", "prepare_github_collaboration", "prepare_github_report",
+                      "approve_github_collaboration", "dispatch_github_collaboration", "reconcile_github_collaboration",
+                      "stop_github_collaboration", "get_github_collaboration"):
+            require(self.github_collaboration is not None, "CODING_COLLABORATION_UNBOUND")
+            return self.github_collaboration.request(principal, action, payload)
+        if self.native_access is not None and action not in ('runtime_status','read_status','get_receipts','review_effect','reconcile','recover','reconcile_model','get_cpl','get_github_ci'):
             self.native_access.foundation.lifecycle.require_execution()
+        if action in ("observe_github_ci", "get_github_ci"):
+            observe = action == "observe_github_ci"
+            self._require_principal(principal, Capability.MANAGE if observe else Capability.READ)
+            require(type(payload) is dict and set(payload) == {"task_id"}, "CODING_REQUEST_SCHEMA")
+            task_id = logical_id(payload["task_id"])
+            if not observe and self._coding_mission is not None and self._coding_mission.owns(task_id):
+                return self._coding_mission.read_ci(principal, task_id)
+            require(self.github_ci is not None, "CODING_CI_UNBOUND")
+            return (self.github_ci.observe(principal, task_id) if observe else
+                    self.github_ci.read(principal, task_id))
+        if action in ("plan_cpl", "approve_cpl", "get_cpl"):
+            approval = action == "approve_cpl"
+            purpose = {"plan_cpl": Capability.MANAGE, "approve_cpl": Capability.OWNER_APPROVAL,
+                       "get_cpl": Capability.READ}[action]
+            self._require_principal(principal, purpose, scope=self.scope)
+            fields = {"task_id", "capsule_digest"}
+            if approval:
+                fields.update(("run_id", "plan_hash", "nonce"))
+            require(self.cpl is not None and principal is not None, "CODING_CPL_UNBOUND")
+            require(type(payload) is dict and set(payload) == fields, "CODING_REQUEST_SCHEMA")
+            task_id = logical_id(payload["task_id"])
+            capsule_digest = payload["capsule_digest"]
+            if approval:
+                return self.cpl.approve(principal, task_id, capsule_digest,
+                                        payload["run_id"], payload["plan_hash"], payload["nonce"])
+            if action == "plan_cpl":
+                return self.cpl.plan(principal, task_id, capsule_digest)
+            return self.cpl.read(principal, task_id, capsule_digest)
         if action == 'runtime_status':
             require(type(payload) is dict and not payload, 'CODING_REQUEST_SCHEMA')
             return self.runtime_view(principal)
@@ -1825,27 +2019,16 @@ class CoreCodingTasks:
                 "CODING_REQUEST_SCHEMA",
             )
             task = Task(**payload["task"])
+            from runtime.mission.mission_intake import MISSION_TASK_PREFIX
+
+            require(not task.task_id.startswith(MISSION_TASK_PREFIX), "CODING_MISSION_TASK_RESERVED")
             if self.coding_access is not None:
                 source = self.coding_access.foundation.spec.project_source
                 require((task.repository_id, task.workspace_id, task.source_base_sha) ==
                         (source.repository_id, source.workspace_id, source.source_base_sha),
                         'CODING_BACKEND_REPOSITORY_BINDING')
-            signed = self._signed(task, "QUEUED", [])
-
             def create(tx):
-                prior = tx.get(RecordKind.OPERATION, self._key(task.task_id))
-                if prior is not None:
-                    _, data, stored_task = self._load(tx, task.task_id)
-                    require(stored_task == task, "CODING_TASK_CONFLICT")
-                    return self._view(data)
-                data = {
-                    "schema": KIND,
-                    "task": asdict(task),
-                    "task_digest": task.digest,
-                    "receipts": [signed],
-                }
-                self._save(tx, None, data)
-                return self._view(data)
+                return self._create_in_transaction(tx, task)
 
             return self._run(principal, purpose, create)
         task_id = logical_id(payload["task_id"])
@@ -1933,6 +2116,16 @@ class CoreCodingTasks:
 
         return self._run(principal, purpose, cancel)
 
+    def _create_in_transaction(self, tx, task):
+        if tx.get(RecordKind.OPERATION, self._key(task.task_id)) is not None:
+            _, data, stored_task = self._load(tx, task.task_id)
+            require(stored_task == task, "CODING_TASK_CONFLICT")
+            return self._view(data)
+        data = {"schema": KIND, "task": asdict(task), "task_digest": task.digest,
+                "receipts": [self._signed(task, "QUEUED", [])]}
+        self._save(tx, None, data)
+        return self._view(data)
+
     def _selected_validation_receipts(self, tx, task, capsule_digest):
         from runtime.mission.repair import TEST_STAGES
         from runtime.mission.repair_validation import read_validation_evidence
@@ -1971,6 +2164,8 @@ class CoreCodingTasks:
         return result
 
     def attach_review(self, principal, task_id, capsule_digest):
+        from runtime.mission.mission_intake import MISSION_TASK_PREFIX
+
         with self._active_lock:
             require(not self.closed, "CODING_CONTROLLER_CLOSED")
             active = self._active.get(task_id)
@@ -1978,6 +2173,9 @@ class CoreCodingTasks:
                 active is None or not active["cancel"].cancelled,
                 "CODING_CANCELLED",
             )
+            if task_id.startswith(MISSION_TASK_PREFIX):
+                require(active is not None and "mission_id" in active
+                        and active["thread"] is threading.current_thread(), "CODING_MISSION_TASK_RESERVED")
             return self._attach_review_locked(principal, task_id, capsule_digest)
 
     def _attach_review_locked(self, principal, task_id, capsule_digest):
@@ -1988,6 +2186,8 @@ class CoreCodingTasks:
 
         def inspect(tx):
             prior, data, task = self._load(tx, task_id)
+            if self._coding_mission is not None and self._coding_mission.owns(task_id):
+                self._coding_mission.require_stage(tx, self._coding_mission.mission_id(task_id), "CODING")
             caprow = tx.get(
                 RecordKind.OPERATION, canonical_sha256([CAPSULE_KIND, capsule_digest])
             )
@@ -2034,6 +2234,7 @@ def coding_cli_request(runtime, principal, action, payload):
 def run_coding_cli(argv, *, runtime, principal):
     """Parse commands for an explicitly bound host; never create another Core."""
     from runtime.mission.cli import DiagnosticParser
+    from runtime.mission.coding_mission import MISSION_ACTION_CAPABILITIES
     from runtime.mobile_gateway.wire import strict_json
 
     parser = DiagnosticParser(prog="aioa-sparkhat mission coding")
@@ -2049,6 +2250,17 @@ def run_coding_cli(argv, *, runtime, principal):
             "cancel",
             "stop",
             "get_receipts",
+            "get_github_ci",
+            "observe_github_ci",
+            "github_mission_status",
+            "read_github_collaboration",
+            "prepare_github_collaboration",
+            "prepare_github_report",
+            "approve_github_collaboration",
+            "dispatch_github_collaboration",
+            "reconcile_github_collaboration",
+            "stop_github_collaboration",
+            "get_github_collaboration",
             "start",
             "recover",
             "review_effect",
@@ -2056,12 +2268,19 @@ def run_coding_cli(argv, *, runtime, principal):
             "deny",
             "apply",
             "reconcile",
+            *MISSION_ACTION_CAPABILITIES,
         ),
     )
     parser.add_argument("--payload", required=True)
     args = parser.parse_args(argv)
     payload = strict_json(args.payload.encode("utf-8"))
     return coding_cli_request(runtime, principal, args.action, payload)
+
+
+_CODING_HTTP_ACTIONS = (
+    "create_task", "read_status", "get_receipts", "cancel", "stop", "start",
+    "recover", "review_effect", "approve", "deny", "apply", "reconcile",
+)
 
 
 def coding_http_request(connection_file, action, payload):
@@ -2071,24 +2290,12 @@ def coding_http_request(connection_file, action, payload):
     import re
     import stat
 
+    from runtime.mission.coding_mission import MISSION_ACTION_CAPABILITIES
     from runtime.mobile_gateway.wire import strict_json
 
     require(
-        action
-        in (
-            "create_task",
-            "read_status",
-            "get_receipts",
-            "cancel",
-            "stop",
-            "start",
-            "recover",
-            "review_effect",
-            "approve",
-            "deny",
-            "apply",
-            "reconcile",
-        )
+        type(action) is str
+        and (action in _CODING_HTTP_ACTIONS or action in MISSION_ACTION_CAPABILITIES)
         and type(payload) is dict,
         "CODING_REQUEST_SCHEMA",
     )
@@ -2119,17 +2326,22 @@ def coding_http_request(connection_file, action, payload):
     )
     route = "/api/agent/coding/"
     reads = {
-        "read_status": "tasks",
-        "get_receipts": "receipts",
-        "review_effect": "review",
+        "read_status": ("tasks", "task_id"),
+        "get_receipts": ("receipts", "task_id"),
+        "review_effect": ("review", "task_id"),
+        "coding_mission_status": ("missions", "mission_id"),
     }
     headers = {
         "X-AIOA-Session-Token": config["csrf_token"],
         "Content-Type": "application/json",
     }
-    if action in reads:
-        require(set(payload) == {"task_id"}, "CODING_REQUEST_SCHEMA")
-        target = route + reads[action] + "/" + logical_id(payload["task_id"])
+    if action == "coding_mission_capabilities":
+        require(not payload, "CODING_REQUEST_SCHEMA")
+        target, method, body = route + "mission-capabilities", "GET", None
+    elif action in reads:
+        resource, identity_field = reads[action]
+        require(set(payload) == {identity_field}, "CODING_REQUEST_SCHEMA")
+        target = route + resource + "/" + logical_id(payload[identity_field])
         method = "GET"
         body = None
     else:
@@ -2138,7 +2350,8 @@ def coding_http_request(connection_file, action, payload):
         body = canonical_json_bytes(payload)
         require(len(body) <= 16384, "CODING_REQUEST_BOUND")
         headers["X-AIOA-Intent"] = "coding-" + action + "-v1"
-    connection = http.client.HTTPConnection("127.0.0.1", config["port"], timeout=5)
+    timeout = 90 if action in MISSION_ACTION_CAPABILITIES else 5
+    connection = http.client.HTTPConnection("127.0.0.1", config["port"], timeout=timeout)
     try:
         connection.request(method, target, body, headers)
         response = connection.getresponse()
@@ -2158,26 +2371,14 @@ def coding_http_request(connection_file, action, payload):
 
 def run_coding_http_cli(argv):
     from runtime.mission.cli import DiagnosticParser
+    from runtime.mission.coding_mission import MISSION_ACTION_CAPABILITIES
     from runtime.mission.repair import RepairBoundaryError, failure_boundary
     from runtime.mobile_gateway.wire import strict_json
 
     parser = DiagnosticParser(prog="aioa-sparkhat mission coding")
     parser.add_argument(
         "action",
-        choices=(
-            "create_task",
-            "read_status",
-            "get_receipts",
-            "cancel",
-            "stop",
-            "start",
-            "recover",
-            "review_effect",
-            "approve",
-            "deny",
-            "apply",
-            "reconcile",
-        ),
+        choices=(*_CODING_HTTP_ACTIONS, *MISSION_ACTION_CAPABILITIES),
     )
     parser.add_argument("--payload", required=True)
     parser.add_argument("--connection-file", required=True)

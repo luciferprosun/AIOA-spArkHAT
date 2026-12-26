@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD polkit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/software/polkit/policyconfig-1.dtd">
+<policyconfig>
+  <action id="org.aioa.sparkhat.live44-h1-xfce-adopt">
+    <description>Review the historical AIOA H1 observation for one release</description>
+    <description xml:lang="pl">Odbiór historycznego wyniku AIOA H1 dla jednego wydania</description>
+    <message>Authenticate for the H1 adoption shown on the protected display. No replay or H2 permission.</message>
+    <message xml:lang="pl">Uwierzytelnij odbiór H1 widoczny na chronionym ekranie. Bez powtórki próby i bez zgody na H2.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>no</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

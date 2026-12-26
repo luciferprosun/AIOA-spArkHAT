@@ -1,34 +1,44 @@
 # AIOA spArkHAT 🐾
 
-## One AIOA — consolidation candidate, 5 November 2026
+## One AIOA development integration · 8 December 2026
 
-White Hole Mission Control uses the existing Native Core, OS/PolicyKit owner
-admission, SQLite audit, host identity and Android pairing. This candidate
-preserves the functioning multi-turn Muse prototype and integrates selected
-historical capabilities through the same application. Production has not been
-replaced by this branch.
+Mission Control, Native Core, Muse, Mobile and the Spark Browser share one
+source tree and authority model. This snapshot includes managed Python coding,
+formal CPL, GitHub CREATE/EDIT review, Chromium qualification code and exact
+OpenRouter route selection. The development branch and protected `main`
+are separate sources until GitHub completes the reviewed merge.
 
-An explicitly enabled native owner session supports successive Muse messages
-without a password for every Send. Each intentional Send still has an exact
-bounded request, Core accounting and one attempt; uncertain outcomes remain
-readback-only. Session authority does not permit GitHub WRITE or command execution.
+| Capability | Verified scope |
+| --- | --- |
+| Native Coding | Owner seat0, PolicyKit, Governor, Sandbox and signed Capacity readback reached readiness HTTP 200 on RELEASE-06. That LIVE attempt stopped in provider Coding with `UNKNOWN / PROVIDER_HTTP_404`. |
+| GitHub CREATE/EDIT | Local Git fixtures verified exact review, stale-base refusal, an isolated ref, draft PR simulation and independent readback. Production WRITE awaits versioned Native actuator admission and a fresh exact owner grant. |
+| Spark Browser | Real isolated Chromium rendered a broker-fed test document and completed Lab controls. Anonymous public HTTPS document-to-PDF ran through the mediated document transport. Authenticated public navigation awaits qualified OS-level egress and an owner-controlled profile and login handoff. |
+| OpenRouter | Authenticated catalogue and endpoint GETs verified route metadata and prices. The exact route and tool-parameter repair passed offline tests. Live inference remains to be verified on a newly approved operation. |
 
-Five fixed READ recipes cover GitHub repository/main/issues and local Git
-status/log/branches. The Tools page also offers local command-structure advice
-and an email draft fingerprint preview, with signed Core audit receipts. Neither
-preview executes commands, connects Gmail nor sends messages.
+The reviewed product source before publication documentation was tree
+`9d1cef01cba7a70cc0e7bbdc720196b2b29a5a60` (FINAL-09). See
+[offline testing](docs/unification/TESTING.md), [architecture](docs/ARCHITECTURE_UNIFIED.md)
+and [Linux installation](docs/DEPLOY_LINUX.md).
 
-The existing create-only GitHub branch/commit/draft-PR adapter and exact owner
-review are integrated as an **unqualified remote candidate**. Real WRITE remains
-blocked by missing scoped App credentials, unresolved owner liabilities and a
-missing current owner-approved live test. An issue proposal is not an issue
-executor. Native CPL, worker and semantic-memory bindings remain explicitly
-blocked; their existing source/contracts are inventoried, not presented as live.
+From the repository root with the documented Native dependencies installed,
+inspect the exact GitHub qualification gate without opening a service:
 
-See [architecture](docs/ARCHITECTURE_UNIFIED.md), [Linux installation](docs/DEPLOY_LINUX.md),
-[readiness](docs/PRODUCT_READINESS.md), [source inventory](audit/2026-11-05/INVENTORY_SUMMARY.json)
-and [rollback](docs/ROLLBACK_AND_RECOVERY.md). Historical evidence certifies only
-its stated source and scope; current test results are recorded separately.
+```bash
+PYTHONPATH="$PWD:$PWD/runtime" python3 -B scripts/unification/native_github_final_preflight.py
+```
+
+Adding `--model openai/gpt-4o-mini` performs authenticated read-only catalogue
+GETs if your own OpenRouter credential is configured. The command reports
+the exact route, USD pricing and estimated Coding and CPL bounds for review.
+
+### Qualification status · 9 December 2026
+
+PR #95 is the draft integration for reviewer access. The Cloud candidate
+addresses specific CI regressions in test dependencies, isolated Chromium
+startup, Native source membership, and synthetic CPL receipts. It also
+revalidates the reviewed OpenRouter credential using the existing PBKDF2
+binding. Hosted CI, CodeQL, the NZ12 inventory review, and LIVE qualification
+remain open. See the [integration readiness record](docs/integration/MAIN_INTEGRATION_READINESS.md).
 
 ## One local Mission Control
 

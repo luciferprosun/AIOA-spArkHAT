@@ -55,6 +55,12 @@ class CPLServiceTests(unittest.TestCase):
         self.assertEqual(material[4]['snapshot_hash'], result['snapshot_hash'])
         self.assertEqual(self.fixture.requests[0]['model'], self.fixture.requests[-1]['model'])
         self.assertEqual([r['max_tokens'] for r in self.fixture.requests], [1024, 512, 512, 512, 1024])
+        roles = ['PRIMARY_AGENT', 'CPL_OBSERVER', 'CPL_OBSERVER', 'CPL_OBSERVER', 'CPL_FINAL_REVISION']
+        self.assertEqual(roles, [row['role'] for row in result['invocations']])
+        for role, wire in zip(roles, self.fixture.requests, strict=True):
+            self.assertIn(f'Role: {role}.', wire['messages'][0]['content'])
+            self.assertEqual(wire['messages'][0]['content'].count('[aioa-identity/2]'), 1)
+            self.assertNotIn('tools', wire)
 
     def test_T02_duplicate_and_incomplete_roles_before_transport(self):
         for roles in [[], list(SUPPORTED_ROLES[:2]), [SUPPORTED_ROLES[0]] * 3, list(reversed(SUPPORTED_ROLES))]:

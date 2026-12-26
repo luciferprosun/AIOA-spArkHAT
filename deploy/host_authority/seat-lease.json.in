@@ -1,0 +1,9 @@
+{
+  "schema": "aioa.direct-chat.seat-lease.v1",
+  "boot": null,
+  "session_sha256": null,
+  "account_sha256": null,
+  "exclusive_physical_vt_sha256": null,
+  "subject_instance_sha256": null,
+  "expires_ns": null
+}

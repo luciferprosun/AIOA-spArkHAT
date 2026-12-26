@@ -47,8 +47,8 @@ DEFAULT_HATS = [
 class MemoryHatStore:
     """Persistent context overlays used by the planner prompt."""
 
-    def __init__(self, project_dir: Path) -> None:
-        state_root = runtime_state_dir(project_dir)
+    def __init__(self, project_dir: Path, *, state_dir: Path | None = None) -> None:
+        state_root = runtime_state_dir(project_dir) if state_dir is None else state_dir
         self.hats_dir = state_root / "memory" / "hats"
         self.active_file = state_root / "state" / "active_hat.json"
         self.hats_dir.mkdir(parents=True, exist_ok=True)

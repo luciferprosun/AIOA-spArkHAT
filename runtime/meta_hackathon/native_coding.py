@@ -158,7 +158,7 @@ class NativeCodingHost:
         self.base_root = Path(body['base_root'])
         self.candidate_root = Path(body['candidate_root'])
         self.source_repository = Path(body['source_repository'])
-        self.git_target_repository = Path(body['git_target_repository'])
+        self.git_target_repository = None if self.spec.openrouter_coding else Path(body['git_target_repository'])
         self.seed_root = Path(body['sandbox_cache_root'])
         self.cache_root = self.seed_root.parent
         self.qualification_port = None
@@ -235,6 +235,23 @@ class NativeCodingHost:
         from runtime.mission.sandbox_linux import prepare_linux_sandbox
         from runtime.mission.tools import SessionGrant
         f = self.foundation
+        if self.spec.openrouter_coding:
+            from runtime.mission.rapid_coding import RapidCodingWorkspace
+
+            self.owner.managed_python.require_graph(self.owner)
+            handle = getattr(f.lifecycle._boundary, 'work_handle', None)
+            require(handle is not None and handle.kind == 'OPENROUTER_CODING' and handle.cancel is cancel
+                    and len(handle.context) == 3, 'CODING_MANAGED_APPROVAL_REQUIRED')
+            workspace, effect, warrant = handle.context
+            require(type(workspace) is RapidCodingWorkspace and workspace.task is task
+                    and self.runs.get(task.task_id) is workspace.run and workspace.cancel is cancel,
+                    'CODING_MANAGED_APPROVAL_REQUIRED')
+            candidate = self.materializations.get(session_id)
+            require(candidate is not None and candidate.task is task
+                    and candidate.candidate.digest == effect['candidate_sha256']
+                    and (effect['operation'] == 'run_tests' or stage in ('MATERIALIZE', 'FAST_TESTS')),
+                    'CODING_MANAGED_CANDIDATE_CHANGED')
+            workspace._require_approved_effect(effect, warrant)
         epoch = self._ready_stage(task, cancel)
         self.project_probe()
         from .native_authority import _directory_identity
@@ -259,7 +276,8 @@ class NativeCodingHost:
                 'NATIVE_SANDBOX_PARENT_IDENTITY')
         require(not cancel.cancelled, 'NATIVE_STAGE_CANCELLED')
         route = self.owner.sandbox_route
-        snapshot = self.sandbox_probe()
+        with self.authority(Capability.READ) as reader:
+            snapshot = route.sandbox_target_snapshot(reader) if route._guardian_managed else self.sandbox_probe()
         operation = route.operation({'action': 'run_recipe', 'recipe_id': '0', 'task_id': identity,
                                       'step_id': 'effect'}, snapshot, sandbox_config=capture)
         trace = FaultTrace(FaultKind.LOST_ACK, identity, identity, 'sha256:' + canonical_sha256(operation))
@@ -291,7 +309,9 @@ class NativeCodingHost:
                 grant = SessionGrant(identity, f.ledger.scope, task.workspace_id, 2, ('SANDBOX_EXEC',),
                                      completion.digest, now - 1, claim.lease_until, epoch, 1, 5, 20, 16384)
                 route.create_session(owner_principal, grant)
-                warrant = route.authorize(principal, identity, operation, completion, graph, trace,
+                authorize = route.authorize_exact if route._guardian_managed else route.authorize
+                issuer = owner_principal if route._guardian_managed else principal
+                warrant = authorize(issuer, identity, operation, completion, graph, trace,
                     nonce=identity, model_id='aioa/offline-host-worker-v1', money_nano=1, risk_units=5)
                 retained['warrant'] = warrant
                 step = PreparedValidationStep(stage, route, principal, {'session_id': identity, 'warrant': warrant,
@@ -311,7 +331,11 @@ class NativeCodingHost:
         require(retained is not None and retained.get('step') is step
                 and retained['warrant'] is step.arguments['warrant'], 'NATIVE_JOB_SETTLEMENT_BINDING')
         with self.authority(Capability.COMMIT) as principal:
-            result = f.governor.finish_offline_host_job(principal, retained['claim'])
+            if step.route._guardian_managed:
+                result = f.governor.inspect_job(self.owner.core.local_operator(Capability.READ), identity)
+                require(result['state'] == 'DONE', 'NATIVE_JOB_SETTLEMENT_BINDING')
+            else:
+                result = f.governor.finish_offline_host_job(principal, retained['claim'])
         retained['finished'] = True
         return result
 
@@ -390,13 +414,21 @@ class NativeCodingHost:
             with self.authority(Capability.READ) as reader:
                 binding = self.owner.coding_tasks.read_coding_backend(reader, task.task_id)
             worker = SelectedCodingWorker(self, task, binding, cancel)
+        elif self.spec.openrouter_coding:
+            # Rapid supplies the admitted candidate through its mailbox. A
+            # generic CodingTasks worker cannot generate on this profile.
+            from runtime.mission.rapid_coding import EnrolledCandidateWorker
+            worker = EnrolledCandidateWorker()
         else:
             worker = SyntheticWorker(self.candidates, model_id='offline-host-worker-v1')
         producer = SandboxedCandidateProducer(task, worker, materializer, cancel=cancel)
         validator = CoreSandboxValidation(self.foundation.intent_journal, stage_preparer=preparer,
             profile=self.profile, cancel=cancel, sandbox_jobs=True)
-        target = 'sha256:' + sha256(canonical({'repository_id': self.source_snapshot.repository_id,
-            'target_identity': _git_target_identity(self.git_target_repository), 'profile': 'DISPOSABLE_BARE_PATCH_V1'}))
+        if self.spec.openrouter_coding:
+            target = 'sha256:' + canonical_sha256(('github-create-only', self.source_snapshot.digest))
+        else:
+            target = 'sha256:' + sha256(canonical({'repository_id': self.source_snapshot.repository_id,
+                'target_identity': _git_target_identity(self.git_target_repository), 'profile': 'DISPOSABLE_BARE_PATCH_V1'}))
         run = CodingRun(producer, validator, self.base_root, self.spec.project_source, target,
                         'git-' + self.source_snapshot.source_base_sha, task.deadline_at)
         self.runs[task.task_id] = run
@@ -544,7 +576,7 @@ def require_native_graph(owner):
     require(h.profile is f.spec.recipe and h.source_snapshot is f.spec.source_snapshot
             and h.base_root == Path(body['base_root']) and h.candidate_root == Path(body['candidate_root'])
             and h.source_repository == Path(body['source_repository'])
-            and h.git_target_repository == Path(body['git_target_repository'])
+            and h.git_target_repository == (None if f.spec.openrouter_coding else Path(body['git_target_repository']))
             and h.seed_root == Path(body['sandbox_cache_root']) and h.cache_root == h.seed_root.parent
             and h.candidates == owner._offline_candidates, 'NATIVE_RETAINED_HOST_DATA')
     require(type(h) is NativeCodingHost and h.owner is owner and h.foundation is f
@@ -559,26 +591,47 @@ def require_native_graph(owner):
             and type(owner.broker) is LinuxSandboxBroker and type(owner.sandbox_route) is CoreToolRoute
             and owner.sandbox_route.executor is owner.broker and owner.sandbox_route.journal is f.intent_journal
             and owner.sandbox_route.liability is f.liability and owner.sandbox_route.native_access is f.access
-            and type(owner.portable_store) is PortableStateStore and type(owner.portable_executor) is PortableExecutor
+            and (f.spec.openrouter_coding or type(owner.portable_store) is PortableStateStore and type(owner.portable_executor) is PortableExecutor
             and owner.portable_executor._state is owner.portable_store
             and type(owner.portable_target) is CorePortableTarget
             and owner.portable_target.store is owner.portable_store and owner.portable_target.executor is owner.portable_executor
-            and owner.portable_target.projection is f.target_projection and owner.portable_target.native_access is f.access,
+            and owner.portable_target.projection is f.target_projection and owner.portable_target.native_access is f.access),
             'NATIVE_SINGLE_GRAPH_REQUIRED')
-    for policy, route in ((4, owner.portable_release_route), (5, owner.portable_rearm_route)):
+    if f.spec.openrouter_coding:
+        owner.sandbox_route.require_guardian_sandbox()
+        require(not any(hasattr(owner, name) for name in ('portable_store', 'portable_executor', 'portable_target',
+                    'portable_release_route', 'portable_rearm_route')), 'NATIVE_SINGLE_GRAPH_REQUIRED')
+    else:
+        probe = owner.sandbox_route.probe
+        require(type(probe) is MethodType and probe.__self__ is h and probe.__func__ is NativeCodingHost.sandbox_probe,
+                'NATIVE_RETAINED_FACTORY_BINDING')
+    routes = () if f.spec.openrouter_coding else ((4, owner.portable_release_route), (5, owner.portable_rearm_route))
+    for policy, route in routes:
         require(type(route) is CoreToolRoute and route.policy_revision == policy and route.executor is owner.portable_target
                 and route.journal is f.intent_journal and route.liability is f.liability
                 and route.target_settlement is f.target_projection and route.native_access is f.access,
                 'NATIVE_SINGLE_GRAPH_REQUIRED')
     effect_factory = owner.coding_tasks.effect_factory
-    if f.spec.selected_coding:
+    cpl_service = getattr(owner, '_coding_cpl_service', None)
+    cpl = owner.coding_tasks.cpl
+    if cpl_service is None:
+        require(cpl is None, 'NATIVE_CODING_CPL_BINDING')
+    else:
+        from runtime.mission.coding_cpl import CoreCodingCPL
+
+        require(f.spec.selected_coding and type(cpl) is CoreCodingCPL
+                and cpl.tasks is owner.coding_tasks and cpl.journal is f.intent_journal
+                and cpl.ledger is f.ledger and cpl.signer is owner.identity
+                and cpl.service is cpl.binding.service is cpl_service
+                and cpl_service._coding_owner is cpl, 'NATIVE_CODING_CPL_BINDING')
+    if f.spec.selected_coding or f.spec.openrouter_coding:
         require(effect_factory is None, 'NATIVE_RETAINED_FACTORY_BINDING')
     else:
         require(type(effect_factory) is MethodType and effect_factory.__self__ is h
                 and effect_factory.__func__ is NativeCodingHost.effect_factory, 'NATIVE_RETAINED_FACTORY_BINDING')
     for actual, method in ((owner.coding_tasks.run_factory, NativeCodingHost.run_factory),
                            (owner.coding_tasks.capsules.source_probe, NativeCodingHost.project_probe),
-                           (owner.sandbox_route.probe, NativeCodingHost.sandbox_probe),
+
                            (h.test_source, NativeCodingHost.test_source),
                            (h.require_model_call, NativeCodingHost.require_model_call),
                            (h.local_git_binding, NativeCodingHost.local_git_binding),
@@ -629,7 +682,7 @@ def require_native_graph(owner):
     owner.broker.require_route_binding(owner.sandbox_route)
 
 
-def bind_native_coding(owner, candidates):
+def bind_native_coding(owner, candidates, *, cpl_service=None):
     from nonzero_cloudops.adapters.portable import PortableExecutor, PortableStateStore
 
     from runtime.mission.coding_tasks import CoreCodingTasks
@@ -645,27 +698,28 @@ def bind_native_coding(owner, candidates):
             'NATIVE_CONSTRUCTION_BINDING')
     h = NativeCodingHost(owner, candidates)
     owner._native_coding = h  # Retain partial ownership before the first resource.
-    portable = f.spec.portable
-    owner.portable_store = PortableStateStore(portable.inventory_path)
-    owner.portable_store.assert_ready()
-    owner.portable_executor = PortableExecutor(owner.portable_store, clock=lambda: datetime.now(UTC))
-    owner.portable_target = CorePortableTarget(f.target_projection, owner.portable_store,
-        executor=owner.portable_executor, clock=lambda: datetime.now(UTC), native_access=f.access)
-    with owner.portable_store.target_guard():
-        observed = owner.portable_store.observe_guarded_inventory()
-        def adopted(tx):
-            row, state = f.target_projection.load(tx)
-            registration = tx.get(RecordKind.OPERATION,
-                                  f.target_projection.registration_key)
-            require(registration is not None and registration.payload['state'] == 'ADOPTED'
-                    and registration.payload_digest == portable.registration_digest
-                    and state['adoption_digest'] == portable.adoption_digest
-                    and row.revision == portable.expected_head_revision and state['generation'] == portable.generation
-                    and state['history_digest'] == portable.history_digest and state['in_flight'] is None
-                    and (state['state_root'], state['resources_root'], state['receipts_root'])
-                        == (observed.state_root, observed.resources_root, observed.receipts_root),
-                    'NATIVE_ADOPTED_TARGET_REQUIRED')
-        owner.runner.run(TransactionContext(owner.core.local_operator(Capability.READ), Capability.READ), adopted)
+    if not f.spec.openrouter_coding:
+        portable = f.spec.portable
+        owner.portable_store = PortableStateStore(portable.inventory_path)
+        owner.portable_store.assert_ready()
+        owner.portable_executor = PortableExecutor(owner.portable_store, clock=lambda: datetime.now(UTC))
+        owner.portable_target = CorePortableTarget(f.target_projection, owner.portable_store,
+            executor=owner.portable_executor, clock=lambda: datetime.now(UTC), native_access=f.access)
+        with owner.portable_store.target_guard():
+            observed = owner.portable_store.observe_guarded_inventory()
+            def adopted(tx):
+                row, state = f.target_projection.load(tx)
+                registration = tx.get(RecordKind.OPERATION,
+                                      f.target_projection.registration_key)
+                require(registration is not None and registration.payload['state'] == 'ADOPTED'
+                        and registration.payload_digest == portable.registration_digest
+                        and state['adoption_digest'] == portable.adoption_digest
+                        and row.revision == portable.expected_head_revision and state['generation'] == portable.generation
+                        and state['history_digest'] == portable.history_digest and state['in_flight'] is None
+                        and (state['state_root'], state['resources_root'], state['receipts_root'])
+                            == (observed.state_root, observed.resources_root, observed.receipts_root),
+                        'NATIVE_ADOPTED_TARGET_REQUIRED')
+            owner.runner.run(TransactionContext(owner.core.local_operator(Capability.READ), Capability.READ), adopted)
     body = f.spec.to_dict()
     seed_path = Path(body['sandbox_seed']['descriptor_path'])
     require(hashlib.sha256(_private_bytes(seed_path, 4194304)).hexdigest()
@@ -675,10 +729,25 @@ def bind_native_coding(owner, candidates):
         h.profile, h.source_snapshot, h.source_repository, h.base_root)
     h.seed_config, h.sandbox_policy = seed, policy
     owner.broker = LinuxSandboxBroker(seed, binding_policy=policy)
+    projection = None
+    probe, target_guard, clock = h.sandbox_probe, lambda: h.lock, None
+    if f.spec.openrouter_coding:
+        from threading import RLock
+
+        from runtime.mission._guardian_sandbox import target_binding
+        from runtime.mission.target_projection import CoreTargetProjection
+
+        store = f.core.require_deployment_store(f.core.local_operator(Capability.MANAGE))
+        broker = owner.broker
+        broker._guardian_target_lock = RLock()
+        projection = CoreTargetProjection(f.intent_journal, f.liability, target_binding(store, broker))
+        probe, target_guard, clock = broker.guardian_target_roots, broker.guardian_target_guard, f.governor._now
     owner.sandbox_route = CoreToolRoute(f.intent_journal, f.liability, workspace=f.spec.project_source.workspace_id,
-        policy_revision=2, probe=h.sandbox_probe, executor=owner.broker, target_guard=lambda: h.lock,
-        verifier=owner.broker.verify, variant='sandbox', sandbox_jobs=True, native_access=f.access)
-    for policy_revision, name in ((4, 'portable_release_route'), (5, 'portable_rearm_route')):
+        policy_revision=2, probe=probe, executor=owner.broker, target_guard=target_guard, clock=clock,
+        verifier=owner.broker.verify, variant='sandbox', sandbox_jobs=True, native_access=f.access,
+        target_settlement=projection)
+    routes = () if f.spec.openrouter_coding else ((4, 'portable_release_route'), (5, 'portable_rearm_route'))
+    for policy_revision, name in routes:
         route = CoreToolRoute(f.intent_journal, f.liability, workspace=f.spec.project_source.workspace_id,
             policy_revision=policy_revision, probe=owner.portable_target.probe, executor=owner.portable_target,
             target_guard=owner.portable_target.target_guard, verifier=owner.portable_target.verify,
@@ -686,9 +755,20 @@ def bind_native_coding(owner, candidates):
         setattr(owner, name, route)
     capsules = CorePatchCapsules(f.intent_journal, owner.identity, source_probe=h.project_probe,
                                  target_guard=lambda: h.lock)
+    cpl_binding = None
+    if cpl_service is not None:
+        from critical_loop.preset import MODELS
+        from runtime.mission.coding_cpl import FIXTURE_MODEL, CoreCodingCPLBinding
+
+        require(f.spec.selected_coding, 'CODING_CPL_SELECTED_CORE_REQUIRED')
+        fixture = cpl_service.scope == 'TEST'
+        cpl_binding = CoreCodingCPLBinding(cpl_service, h.source_snapshot, h.profile, h.base_root,
+            h.candidate_root, (FIXTURE_MODEL,) * 4 if fixture else MODELS,
+            run_budget_usd='0' if fixture else '0.01')
     owner.coding_tasks = CoreCodingTasks(f.intent_journal, capsules, run_factory=h.run_factory,
-        effect_factory=None if f.spec.selected_coding else h.effect_factory, native_access=f.access,
+        effect_factory=None if f.spec.selected_coding or f.spec.openrouter_coding else h.effect_factory,
+        native_access=f.access,
         coding_backend_registry=f.coding_backend_registry if f.spec.selected_coding else None,
-        coding_access=f.access if f.spec.selected_coding else None)
+        coding_access=f.access if f.spec.selected_coding else None, cpl_binding=cpl_binding)
     h.graph_complete = True
     require_native_graph(owner)

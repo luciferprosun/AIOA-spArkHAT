@@ -101,7 +101,10 @@ class NebiusProvider(OpenAICompatibleProvider):
             "nebius", self.model, (ChatMessage("user", prompt),), max_tokens,
             timeout_seconds=20.0, bound_reasoning_tokens=True,
         )
-        request.validate()
+        from runtime.mission.agent_identity import InvocationRole
+        from runtime.mission.model_entrypoint import ModelEntrypoint
+
+        request = ModelEntrypoint.prepare(request, InvocationRole.MANAGED_ADVISOR)
         return self.generate_exact(
             request, CancellationToken(), time.monotonic() + request.timeout_seconds,
         ).content

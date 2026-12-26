@@ -4,7 +4,6 @@ from pathlib import Path
 import hashlib
 
 CACHE_DIR = Path("cache/web")
-CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 def cache_name(url: str):
     return CACHE_DIR / f"{hashlib.md5(url.encode()).hexdigest()}.txt"
@@ -33,10 +32,7 @@ def fetch_page(url: str):
         if line.strip()
     )
 
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cache_file.write_text(cleaned)
 
     return cleaned[:15000]
-
-if name == "main":
-    url = input("URL: ")
-    print(fetch_page(url))

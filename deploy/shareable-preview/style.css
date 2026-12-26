@@ -1,0 +1,34 @@
+* { box-sizing: border-box; }
+:root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101117; color: #f5f4f8; }
+body { margin: 0; min-height: 100vh; background: radial-gradient(ellipse at 75% 4%, #232230, #101117 48%); }
+main { width: min(940px, 100%); padding: 0 clamp(16px, 6vw, 64px) 25px; margin: auto; }
+header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: clamp(16px, 4vw, 26px) 0; gap: .5rem; border-bottom: 1px solid #33333e; }
+header p { margin: 0; }
+.brand { font-weight: 760; letter-spacing: .03em; }
+.brand span, .badge { color: #c9ffa6; }
+.badge { padding: .36rem .7rem; border: 1px solid #4d634b; border-radius: 999px; font-size: .8rem; }
+.badge[data-tone="unavailable"] { color: #ffd1a6; border-color: #725442; }
+.intro { padding: clamp(26px, 7vw, 68px) 0 18px; max-width: 670px; }
+h1 { margin: 0; line-height: 1.08; font-size: clamp(2.15rem, 7vw, 5.2rem); letter-spacing: -.055em; }
+.intro p { margin: .85rem 0 0; line-height: 1.55; color: #c5c4d2; max-width: 500px; }
+button { min-height: 48px; background: #c9ffa6; color: #132113; padding: .75rem 1.1rem; border: 0; border-radius: 8px; font: inherit; font-weight: 740; cursor: pointer; }
+button:disabled { opacity: .58; cursor: wait; }
+button:focus-visible, summary:focus-visible { outline: 3px solid white; outline-offset: 4px; }
+.evidence { border: 1px solid #383744; border-radius: 14px; padding: clamp(16px, 4vw, 30px); background: #171721; }
+h2 { margin: 0; letter-spacing: -.02em; scroll-margin-top: 12px; }
+dl { margin: .65rem 0 0; }
+dl > div { padding: .65rem 0; border-top: 1px solid #393846; }
+dl > div:last-child { padding-bottom: 0; }
+dt { color: #c5c4d2; font-size: .86rem; font-weight: 650; }
+dd { margin: .3rem 0 0; line-height: 1.45; overflow-wrap: anywhere; }
+#feedback { margin: .85rem 0 .65rem; line-height: 1.5; color: #dedde8; }
+#feedback:empty { margin: 0; }
+details { margin-top: 14px; border: 1px solid #383744; border-radius: 10px; padding: 0 14px; }
+summary { padding: .75rem 0; min-height: 44px; cursor: pointer; color: #dedde8; }
+details dl { margin: 0 0 14px; }
+pre { margin: 0; white-space: pre-wrap; font-size: .82rem; }
+footer { margin-top: 18px; color: #b7b6c8; font-size: .82rem; }
+
+@media (max-width: 520px) {
+  button { width: 100%; }
+}

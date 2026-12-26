@@ -1,0 +1,9 @@
+// Inactive template. The guarded AUTH_SELF branch requires a qualified host
+// subject verifier. See supervisor-console-channel.json.in for its predicates.
+// Subject.user, subject.local and subject.active alone cannot satisfy them.
+polkit.addRule(function(action, subject) {
+    if (action.id !== "org.aioa.sparkhat.owner-mission-go") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    return polkit.Result.NO;
+});

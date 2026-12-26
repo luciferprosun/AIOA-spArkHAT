@@ -52,9 +52,22 @@ class GemmaProvider(ModelProvider):
         )
 
     def _generate_ollama(self, prompt: str) -> str:
+        from runtime.mission.agent_identity import InvocationRole
+        from runtime.mission.model_entrypoint import ModelEntrypoint
+
+        payload = {'model': self.model, 'messages': [{'role': 'user', 'content': prompt}], 'max_tokens': 700}
+        prepared = ModelEntrypoint.prepare_json(
+            payload, provider='gemma', role=InvocationRole.MANAGED_ADVISOR,
+            transport_scope='LIVE', output_limit=700, input_limit=65536, response_limit=262144,
+            timeout=45,
+        )
+        prepared.validate(prepared.canonical_body)
+        messages = prepared.payload()['messages']
         body = {
             "model": self.model,
-            "prompt": prompt,
+            "system": messages[0]['content'],
+            "prompt": messages[1]['content'],
+            "options": {"num_predict": 700},
             "stream": False,
         }
         request = urllib.request.Request(
@@ -68,34 +81,6 @@ class GemmaProvider(ModelProvider):
         return str(payload.get("response", "")).strip()
 
     def _generate_huggingface(self, prompt: str) -> str:
-        body = {
-            "inputs": prompt,
-            "parameters": {
-                "max_new_tokens": 700,
-                "temperature": 0.1,
-                "return_full_text": False,
-            },
-        }
-        request = urllib.request.Request(
-            f"https://api-inference.huggingface.co/models/{self.hf_model}",
-            data=json.dumps(body).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {self.hf_token}",
-                "Content-Type": "application/json",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=90) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as error:
-            detail = error.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"HF inference HTTP {error.code}: {detail}") from error
+        from .exact import ExactCallError
 
-        if isinstance(payload, list) and payload:
-            first = payload[0]
-            if isinstance(first, dict):
-                return str(first.get("generated_text", "")).strip()
-        if isinstance(payload, dict):
-            return str(payload.get("generated_text", "") or payload.get("text", "")).strip()
-        raise RuntimeError(f"Unexpected HF inference payload: {payload}")
+        raise ExactCallError('MODEL_AGENT_CONTEXT_UNSUPPORTED')

@@ -1,0 +1,215 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "github_read",
+      "description": "Read-only public read of the AIOA repository base: main-branch commit SHA, full tree SHA and blob SHAs for requested paths. Returns metadata and, for small text files, UTF-8 content. It does NOT create, modify, commit or push anything, does NOT mint credentials and does NOT return any credential material. Call this first, before any edit.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "repository": {
+            "type": "string",
+            "enum": [
+              "luciferprosun/AIOA-spArkHAT"
+            ],
+            "description": "Target repository. Only the AIOA repository."
+          },
+          "ref": {
+            "type": "string",
+            "description": "Branch ref to read. Always refs/heads/main.",
+            "default": "refs/heads/main"
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional repository paths (src/, docs/ or examples/) whose blob SHA and, for text files up to 8192 bytes, content you need. At most 8 paths."
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "github_edit_create",
+      "description": "Propose a reviewed text patch: 1-3 files under src/, docs/ or examples/, each at most 8192 bytes, UTF-8, no NUL bytes, ending with a newline. This only BUILDS a plan and its digest; it does NOT commit, push or open a pull request, and it does NOT bypass review or the owner warrant. A PDF/binary file is NOT allowed here (forbidden in the V1 contract). Use github_review next.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "description": "32 lowercase hex chars, unique per operation."
+          },
+          "base_sha": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$",
+            "description": "Base commit SHA from github_read. Never guess it."
+          },
+          "base_tree_sha": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$",
+            "description": "Base tree SHA from github_read. Never guess it."
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160,
+            "description": "Commit / draft PR title."
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 4096,
+            "description": "Commit / draft PR body."
+          },
+          "files": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Repo path, must start with src/, docs/ or examples/."
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "ADD",
+                    "MODIFY"
+                  ],
+                  "description": "ADD for a new file, MODIFY for an existing file."
+                },
+                "content": {
+                  "type": "string",
+                  "description": "Full new UTF-8 file content, at most 8192 bytes, ending with newline."
+                }
+              },
+              "required": [
+                "path",
+                "operation",
+                "content"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "operation_id",
+          "base_sha",
+          "base_tree_sha",
+          "title",
+          "files"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "github_review",
+      "description": "Ask AIOA to run the exact closed-envelope review of a plan built by github_edit_create (diff, manifest, preimages, workflow policy, plan digest). Review only: it does NOT authorize any effect and does NOT create a warrant. A plan that fails review can never be committed. Use github_commit_push_pr only after a passed review AND an owner warrant.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "description": "The operation_id from github_edit_create."
+          },
+          "plan_digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Plan digest (sha256 hex) returned by github_edit_create."
+          }
+        },
+        "required": [
+          "operation_id",
+          "plan_digest"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "github_commit_push_pr",
+      "description": "Commit the reviewed plan, push it to branch aioa/change-<operation_id> and open a DRAFT pull request against main. NEVER pushes to main. Requires a passed review AND a valid owner warrant AND a valid V1 qualification; without any of them it returns HELD and never touches the network. Each operation runs at most once: if the outcome is UNKNOWN it is never retried automatically -- stop and report to the human.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "description": "The operation_id from github_edit_create."
+          },
+          "plan_digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Plan digest (sha256 hex) returned by github_edit_create."
+          },
+          "warrant_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "ID of the owner warrant issued for this exact operation_id and plan_digest."
+          }
+        },
+        "required": [
+          "operation_id",
+          "plan_digest",
+          "warrant_id"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "github_readback",
+      "description": "Independent read-only verification after a commit/push/draft-PR: re-reads the branch head, commit, tree and every blob from GitHub and compares them with the plan. Returns VERIFIED only when the remote effect matches the plan exactly. Never retries a write; on UNKNOWN, stop and report to the human.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "description": "The operation_id from github_edit_create."
+          },
+          "plan_digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Plan digest (sha256 hex) returned by github_edit_create."
+          },
+          "expected_commit_sha": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$",
+            "description": "Commit SHA returned by github_commit_push_pr."
+          },
+          "expected_branch": {
+            "type": "string",
+            "pattern": "^aioa/change-[0-9a-f]{32}$",
+            "description": "Branch created by github_commit_push_pr."
+          }
+        },
+        "required": [
+          "operation_id",
+          "plan_digest",
+          "expected_commit_sha",
+          "expected_branch"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+]

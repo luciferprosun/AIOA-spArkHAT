@@ -15,7 +15,7 @@ import re
 import threading
 import time
 import traceback
-from contextlib import redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -190,6 +190,8 @@ class AgentRuntime:
                 raise ValueError('INVALID_AGENT_BINDINGS')
             agent_bindings.validate()
         self._agent_bindings = agent_bindings
+        self._read_agent = None
+        self._spark_turn = None
         self._agent_closed = False
         self._inspection_only = inspection_only
         self._mission_context = mission_context
@@ -258,7 +260,129 @@ class AgentRuntime:
             return {'status':'POLICY_BLOCKED','reason':'AGENT_BINDINGS_REQUIRED'}
         return self._agent_bindings.step(value)
 
-    def agent_run(self):
+    def bind_read_agent(self, binding):
+        from runtime.mission.read_agent import CoreReadAgent
+
+        if (self._agent_closed or self._read_agent is not None or self._spark_turn is not None or not self._inspection_only
+                or type(binding) is not CoreReadAgent or binding.core is not self._memory_patch_admission
+                or binding.loop is not self._cpl_service or self.executor is not None):
+            raise ValueError('EXISTING_CORE_READ_AGENT_BINDING_REQUIRED')
+        self._read_agent = binding
+
+    @contextmanager
+    def bind_spark_program(self, question, program, *, watch):
+        """Borrow one protected READ turn. No separate executor, owner decision or grant."""
+        from providers.exact import ExactCallError
+        from runtime.mission.question import QuestionMission
+        from runtime.mission.spark_journey import CoreTurn, Program
+
+        if (type(question) is not QuestionMission or question.runtime is not self
+                or type(program) is not Program or question.modular is None):
+            raise ExactCallError('SPARK_PROGRAM_UNBOUND')
+        chat = question.modular
+        with ExitStack() as lifetime:
+            # Follow the session -> chat lock order. Never hold either while waiting for the Owner.
+            with question._lock, chat.lock:
+                if self._spark_turn is not None:
+                    raise ExactCallError('SPARK_PROGRAM_BUSY')
+                turn = CoreTurn(self, question, program, watch)
+                lifetime.enter_context(chat.connect.arm_program(program))
+                self._spark_turn = turn
+            try:
+                turn.current()
+                yield
+            finally:
+                with chat.lock:
+                    program.stop.set()
+                    if self._spark_turn is turn:
+                        self._spark_turn = None
+
+    def run_private_browser_lab(self, question, token, session, body, guard):
+        """One owner turn. Keep the two advisory calls outside Chromium's action deadline."""
+        from providers.exact import ExactCallError
+        from runtime.mission.modular_commander import PrivateLabTurn, agent_preview_blocker
+
+        chat = question.modular
+        previous, sample = question._paid_lab, question._lab_sample
+        priced = previous is not None or sample is not None
+        provider = chat.live if priced else chat.manager
+
+        def current():
+            guard()
+            if (self._agent_closed or self.safeguards.kill_switch or not self._inspection_only
+                    or self._memory_patch_admission is not question.core or question.runtime is not self
+                    or self._spark_turn is not None or self._read_agent is not None
+                    or not question._private_lab or chat is not question.modular or not chat.private_lab
+                    or chat.closed or chat.read_host is not None or provider is None
+                    or chat.connect.program is not None or chat.web_agent or chat.allow_test
+                    or chat.paid_lab != priced or question._paid_lab is not previous
+                    or question._lab_sample != sample or chat.lab_sample != sample
+                    or (sample is not None and previous is not None)
+                    or (priced and (chat.live is not provider or chat.lab_observation is not previous
+                                    or chat.manager is not None or chat.nosana is not None))
+                    or (not priced and (chat.live is not None or chat.manager is not provider
+                                        or not chat.manager.free_openrouter))):
+                raise ExactCallError('LAB_COMPOSITION_DENIED')
+            chat.connect.interlock.guard()
+
+        current()
+        turn = PrivateLabTurn(chat, session.identity_sha256, body, token)
+        if turn.previous is not None:
+            with chat.private_lab_session(turn, current, session.expires) as cancel:
+                return turn.summarize(cancel)
+        blocker = agent_preview_blocker()
+        if blocker:
+            raise ExactCallError(blocker)
+        with chat.private_lab_session(turn, current, session.expires) as cancel:
+            turn.plan(cancel)
+            cancel.check(session.expires)
+            result = question.run_offline_browser_lab(token, turn.id, turn.arguments, turn.choose,
+                                                       _turn_cancel=cancel)
+            cancel.check(session.expires)
+            return turn.answer(result, cancel)
+
+    def run_owner_public_read(self, question, token, session, body, guard):
+        """Run a host-bound owner profile. Every GET requires its own Core review."""
+        from providers.exact import ExactCallError
+        from runtime.mission.owner_public_read import OwnerReadProfile
+        from runtime.mission.owner_public_search import OwnerSearchProfile
+
+        profile = question.owner_public_read
+
+        def current():
+            guard()
+            self._check_cpl_safeguards()
+            if (self._agent_closed or self._nonzero_closed or not self._inspection_only
+                    or self._memory_patch_admission is not question.core or question.runtime is not self
+                    or self.executor is not None or self._spark_turn is not None or self._read_agent is not None
+                    or type(profile) not in (OwnerReadProfile, OwnerSearchProfile)
+                    or profile is not question.owner_public_read):
+                raise ExactCallError('OWNER_READ_PROFILE_DENIED')
+            profile.current()
+
+        current()
+        return profile.read(token, session, body, current)
+
+    def run_spark_program(self, question, program, session, body, expires, protected, guard, dispatch):
+        from providers.exact import ExactCallError
+        from runtime.mission.spark_journey import CoreTurn
+
+        turn = self._spark_turn
+        if (type(turn) is not CoreTurn or turn.runtime is not self or turn.question is not question
+                or turn.program is not program or program.session != session):
+            raise ExactCallError('SPARK_PROGRAM_UNBOUND')
+
+        def current():
+            guard()
+            turn.current()
+
+        return program.execute(turn.registry, session, body, expires, protected, current, dispatch)
+
+    def agent_run(self, *, session=None, principal=None, run_id=None, approval=None, session_expires=None,
+                  guest=False):
+        if not self._agent_closed and self._read_agent is not None:
+            return self._read_agent.start(session, principal, run_id, approval, session_expires=session_expires,
+                                          guest=guest)
         if self._agent_closed or self._agent_bindings is None:
             return {'status':'PROVIDER_UNAVAILABLE'}
         return self._agent_bindings.run()
@@ -383,6 +507,11 @@ class AgentRuntime:
 
     def close(self):
         self._agent_closed = True
+        turn = self._spark_turn
+        if turn is not None:
+            turn.program.stop.set()
+        if self._read_agent is not None:
+            self._read_agent.close()
         if self._coding_tasks is not None and self._owns_coding_tasks:
             self._coding_tasks.close()
         if self._lite_scheduler is not None:
@@ -1682,10 +1811,25 @@ def main() -> None:
     parser.add_argument('--command', help='Execute one registered slash command and exit')
     parser.add_argument('--plain-chat', action='store_true', help='Explicit bypass of CPL for interactive questions; retains the legacy Core action/approval path')
     parser.add_argument('--cpl-run-budget', default='0', help='Per-question LIVE admission cap in USD; never substitutes for plan-hash/nonce approval')
+    parser.add_argument('--native-host-join', metavar='DIR', default=None,
+                        help='Opt-in Native S1 host join: create the STOP gate in DIR and shut down through it. '
+                             'This process holds no Core journal, so role-bound START capture stays with host code '
+                             'that owns the journal; the gate still serializes shutdown against the Native publisher.')
     args = parser.parse_args()
     from critical_loop.policy import load_cost_policy
     policy = load_cost_policy(args.cpl_live_policy) if args.cpl_live_policy else None
     runtime = create_runtime(cpl_fixture=args.cpl_fixture, cpl_cost_policy=policy)
+    native_join = None
+    if args.native_host_join is not None:
+        from runtime.red_hat.host_join import NativeHostJoin
+        native_join = NativeHostJoin(args.native_host_join)
+
+    def _close_runtime():
+        if native_join is not None:
+            native_join.shutdown(runtime)
+        else:
+            runtime.close()
+
     if args.command is not None:
         try:
             result = runtime.command_registry.execute(args.command, runtime)
@@ -1695,7 +1839,7 @@ def main() -> None:
             if result.exit_code:
                 raise SystemExit(result.exit_code)
         finally:
-            runtime.close()
+            _close_runtime()
         return
 
     print_banner(runtime)
@@ -1740,7 +1884,7 @@ def main() -> None:
             )
             print(f"\n[FATAL ERROR] {error}")
             break
-    runtime.close()
+    _close_runtime()
 
 
 if __name__ == "__main__":

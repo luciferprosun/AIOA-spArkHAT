@@ -1,0 +1,64 @@
+name: Nosana offline qualification
+
+on:
+  push:
+    branches: [release/nosana-public-20261208]
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact reviewed candidate Git SHA
+        required: true
+      source_tree:
+        description: Exact reviewed candidate Git tree
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+      SOURCE_TREE: ${{ inputs.source_tree }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify the exact reviewed source
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]]
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$SOURCE_TREE" =~ ^[0-9a-f]{40}$ && "$tree" == "$SOURCE_TREE" ]]
+          fi
+          printf 'FROZEN_TREE=%s\n' "$tree" >> "$GITHUB_ENV"
+          printf 'Source SHA %s and tree %s\n' "$SOURCE_SHA" "$tree"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12.16'
+      - name: Install checked runtime test dependencies
+        run: python3 -m pip install --require-hashes -r tests/requirements-crypto-linux.txt
+      - name: Run existing CPL and Nosana fixture tests
+        env:
+          PYTHONPATH: runtime:tests
+        run: >-
+          python3 -B -m unittest test_nosana_cpl test_nebius_cpl
+          test_cpl_original_redaction test_uar03_provider_adapter test_uar03_adapter_projection
+      - uses: docker/setup-docker-action@e43656e248c0bd0647d3f5c195d116aacf6fcaf4 # v4.7.0
+        with:
+          daemon-config: '{"features":{"containerd-snapshotter":true}}'
+      - name: Export CI evidence
+        run: |
+          bash deploy/nosana/qualify-image.sh "$RUNNER_TEMP/nosana-evidence" "$SOURCE_SHA" "$FROZEN_TREE"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nosana-qualification-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/nosana-evidence/*.json
+            ${{ runner.temp }}/nosana-evidence/smoke-log.txt
+          if-no-files-found: error
+          retention-days: 7

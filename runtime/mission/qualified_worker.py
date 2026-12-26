@@ -243,7 +243,11 @@ class QualifiedModelWorker:
             transport_scope=scope,
             bound_reasoning_tokens=True,
         )
-        self.request.validate()
+        from runtime.mission.agent_identity import InvocationRole
+        from runtime.mission.model_entrypoint import ModelEntrypoint
+
+        self.request = ModelEntrypoint.prepare(self.request, InvocationRole.CODING_WORKER,
+                                              turn_id=s.run_id, session=s.session_id)
         self._bound = None
         self._started = self._released = self._sending = self._closed = False
         self._live_host = self._signature = None

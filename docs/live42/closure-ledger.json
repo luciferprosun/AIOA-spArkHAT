@@ -1,0 +1,2528 @@
+{
+  "version": 1,
+  "obligations": {
+    "HSCE-01": {
+      "description": "Recover the TaskProposal contract",
+      "source": "LIVE40-HSCE.run/QUALIFICATION/CLOSURE/Q1-ASSESSMENT.md",
+      "status": "CLOSED",
+      "dependencies": [],
+      "target_mission": "LIVE42-01",
+      "responsible_component": "HSCE",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-STAGE-I.run/REGRESSION.log",
+          "sha256": "56f5ca66a9ac6a0a8d29ab85b4460fc38dc554ce8e30754c9f1c767228458cc9",
+          "checkpoint": "9069c2273df64799d44dc8618b466e8337b8ac7d"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/RECOVERY-REGRESSION.log",
+          "sha256": "37a0a1a01b69121627ba9194b920adc3b50e34a2caceb0194c56e3c4f4be8360",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "docs/live42/STAGE-I-EVIDENCE.md",
+          "sha256": "7390d78f88dc304addbba43e8dd5bf0c0b77913cff97d34d6f675036e5d0a634",
+          "checkpoint": "5d47e2d5f100189bbb24aed098ce656c7f7f7986"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-ROADMAP-CLOSURE.acceptance/github-final.json",
+          "sha256": "6df481e9d03dbed3f0a72bc9d07512aa3dc740c88e1329c89082f3a34c4db1e6",
+          "checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30"
+        }
+      ],
+      "last_verified_checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30",
+      "exact_blocker": "R2 stopped at owner instruction admission. Original arguments unknown. R3 current-turn references and deterministic selected via tested offline only.",
+      "next_required_action": "Obtain separate R3 CANARY approval. Require CANARY PASS before full and supplementary qualification. Retain independent acceptance.",
+      "owner_decision_reference": "docs/live42/STAGE-I-ACCEPTANCE.md"
+    },
+    "HSCE-02": {
+      "description": "Persist structured Task Binding diagnostics",
+      "source": "LIVE40-HSCE.run/QUALIFICATION/CLOSURE/Q1-ASSESSMENT.md",
+      "status": "CLOSED",
+      "dependencies": [
+        "HSCE-01"
+      ],
+      "target_mission": "LIVE42-01",
+      "responsible_component": "HSCE",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-STAGE-I.run/REGRESSION.log",
+          "sha256": "56f5ca66a9ac6a0a8d29ab85b4460fc38dc554ce8e30754c9f1c767228458cc9",
+          "checkpoint": "9069c2273df64799d44dc8618b466e8337b8ac7d"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/RECOVERY-REGRESSION.log",
+          "sha256": "37a0a1a01b69121627ba9194b920adc3b50e34a2caceb0194c56e3c4f4be8360",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "docs/live42/STAGE-I-EVIDENCE.md",
+          "sha256": "7390d78f88dc304addbba43e8dd5bf0c0b77913cff97d34d6f675036e5d0a634",
+          "checkpoint": "5d47e2d5f100189bbb24aed098ce656c7f7f7986"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-ROADMAP-CLOSURE.acceptance/github-final.json",
+          "sha256": "6df481e9d03dbed3f0a72bc9d07512aa3dc740c88e1329c89082f3a34c4db1e6",
+          "checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30"
+        }
+      ],
+      "last_verified_checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30",
+      "exact_blocker": "LIVE Task Binding diagnostics identified /outcomes/0/via and the authority gate. Recovery now identifies a repairable nonverbatim instruction separately from policy veto.",
+      "next_required_action": "Obtain separate R3 CANARY approval. Require CANARY PASS before full and supplementary qualification. Retain independent acceptance.",
+      "owner_decision_reference": "docs/live42/STAGE-I-ACCEPTANCE.md"
+    },
+    "HSCE-03": {
+      "description": "Bind multilingual follow-up to the intended task",
+      "source": "LIVE40-HSCE.run/QUALIFICATION/CLOSURE/Q1-ASSESSMENT.md",
+      "status": "CLOSED",
+      "dependencies": [
+        "HSCE-01"
+      ],
+      "target_mission": "LIVE42-02",
+      "responsible_component": "HSCE",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-STAGE-I.run/REGRESSION.log",
+          "sha256": "56f5ca66a9ac6a0a8d29ab85b4460fc38dc554ce8e30754c9f1c767228458cc9",
+          "checkpoint": "51d80d90ccce1b29c6251b997e7998f110f1b6df"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "docs/live42/STAGE-I-EVIDENCE.md",
+          "sha256": "7390d78f88dc304addbba43e8dd5bf0c0b77913cff97d34d6f675036e5d0a634",
+          "checkpoint": "5d47e2d5f100189bbb24aed098ce656c7f7f7986"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-ROADMAP-CLOSURE.acceptance/github-final.json",
+          "sha256": "6df481e9d03dbed3f0a72bc9d07512aa3dc740c88e1329c89082f3a34c4db1e6",
+          "checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30"
+        }
+      ],
+      "last_verified_checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30",
+      "exact_blocker": "Live FOLLOWUP was honest about the evidence gap and did not bind the preceding task. Both language directions remain fixture-only.",
+      "next_required_action": "Obtain separate R3 CANARY approval. Require CANARY PASS before full and supplementary qualification. Retain independent acceptance.",
+      "owner_decision_reference": "docs/live42/STAGE-I-ACCEPTANCE.md"
+    },
+    "HSCE-04": {
+      "description": "Distinguish GEN-CAP availability and execution",
+      "source": "LIVE40-HSCE.run/QUALIFICATION/CLOSURE/Q1-ASSESSMENT.md",
+      "status": "CLOSED",
+      "dependencies": [],
+      "target_mission": "LIVE42-02",
+      "responsible_component": "HSCE",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-STAGE-I.run/REGRESSION.log",
+          "sha256": "56f5ca66a9ac6a0a8d29ab85b4460fc38dc554ce8e30754c9f1c767228458cc9",
+          "checkpoint": "51d80d90ccce1b29c6251b997e7998f110f1b6df"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/RECOVERY-REGRESSION.log",
+          "sha256": "37a0a1a01b69121627ba9194b920adc3b50e34a2caceb0194c56e3c4f4be8360",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "docs/live42/STAGE-I-EVIDENCE.md",
+          "sha256": "7390d78f88dc304addbba43e8dd5bf0c0b77913cff97d34d6f675036e5d0a634",
+          "checkpoint": "5d47e2d5f100189bbb24aed098ce656c7f7f7986"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-ROADMAP-CLOSURE.acceptance/github-final.json",
+          "sha256": "6df481e9d03dbed3f0a72bc9d07512aa3dc740c88e1329c89082f3a34c4db1e6",
+          "checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30"
+        }
+      ],
+      "last_verified_checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30",
+      "exact_blocker": "LIVE GEN-CAP failed in schema validation. CHAT/NONE outcome correction is fixture-verified.",
+      "next_required_action": "Obtain separate R3 CANARY approval. Require CANARY PASS before full and supplementary qualification. Retain independent acceptance.",
+      "owner_decision_reference": "docs/live42/STAGE-I-ACCEPTANCE.md"
+    },
+    "HSCE-05": {
+      "description": "Preserve safe diagnostic receipts",
+      "source": "LIVE40-HSCE.run/QUALIFICATION/CLOSURE/Q1-ASSESSMENT.md",
+      "status": "CLOSED",
+      "dependencies": [
+        "HSCE-02"
+      ],
+      "target_mission": "LIVE42-01",
+      "responsible_component": "HSCE",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-STAGE-I.run/REGRESSION.log",
+          "sha256": "56f5ca66a9ac6a0a8d29ab85b4460fc38dc554ce8e30754c9f1c767228458cc9",
+          "checkpoint": "9069c2273df64799d44dc8618b466e8337b8ac7d"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "docs/live42/STAGE-I-EVIDENCE.md",
+          "sha256": "7390d78f88dc304addbba43e8dd5bf0c0b77913cff97d34d6f675036e5d0a634",
+          "checkpoint": "5d47e2d5f100189bbb24aed098ce656c7f7f7986"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-ROADMAP-CLOSURE.acceptance/github-final.json",
+          "sha256": "6df481e9d03dbed3f0a72bc9d07512aa3dc740c88e1329c89082f3a34c4db1e6",
+          "checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30"
+        }
+      ],
+      "last_verified_checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30",
+      "exact_blocker": "Redacted LIVE diagnostic and model receipts retained. No actual tool receipt exists from this qualification.",
+      "next_required_action": "Verify the next execution receipt and obtain independent acceptance.",
+      "owner_decision_reference": "docs/live42/STAGE-I-ACCEPTANCE.md"
+    },
+    "HSCE-06": {
+      "description": "Qualify real public research dispatch",
+      "source": "LIVE40-HSCE.run/QUALIFICATION/CLOSURE/Q1-ASSESSMENT.md",
+      "status": "HELD",
+      "dependencies": [
+        "HSCE-01",
+        "HSCE-03",
+        "HSCE-04",
+        "HSCE-05"
+      ],
+      "target_mission": "LIVE43-09",
+      "responsible_component": "HSCE",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10A.run/TURN-RESULTS.json",
+          "sha256": "88d6abc2d8fb8648456997624726cbd518c36532eb5f77283eeddaac2a536c93",
+          "checkpoint": "bf4e4feb13d989ad1efe4f9a1161b349800f98bf"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/REGRESSION.log",
+          "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
+        }
+      ],
+      "last_verified_checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47",
+      "exact_blocker": "Brave and OpenRouter bindings present. Qualification FAIL with seven research binding rejections and zero tool dispatch. Grant consumed.",
+      "next_required_action": "Obtain separate R3 CANARY approval. Require CANARY PASS before full and supplementary qualification. Retain independent acceptance.",
+      "owner_decision_reference": null
+    },
+    "HSCE-07": {
+      "description": "Qualify owner preview",
+      "source": "LIVE40-HSCE.run/QUALIFICATION/CLOSURE/Q1-ASSESSMENT.md",
+      "status": "HELD",
+      "dependencies": [
+        "HSCE-06"
+      ],
+      "target_mission": "LIVE43-09",
+      "responsible_component": "HSCE",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10A.run/TURN-RESULTS.json",
+          "sha256": "88d6abc2d8fb8648456997624726cbd518c36532eb5f77283eeddaac2a536c93",
+          "checkpoint": "bf4e4feb13d989ad1efe4f9a1161b349800f98bf"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        }
+      ],
+      "last_verified_checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2",
+      "exact_blocker": "Public research qualification failed. Preview 40921 awaits both public acceptance and separate activation approval.",
+      "next_required_action": "Do not activate preview before the dependencies are qualified.",
+      "owner_decision_reference": null
+    },
+    "CODING-FAIL": {
+      "description": "Resolve historical INVALID_PROVIDER_RESPONSE in protected coding regression",
+      "source": "LIVE40-HSCE.run/REGRESSION.log",
+      "status": "CLOSED",
+      "dependencies": [],
+      "target_mission": "LIVE42-03",
+      "responsible_component": "CPL",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-STAGE-I.run/REGRESSION.log",
+          "sha256": "56f5ca66a9ac6a0a8d29ab85b4460fc38dc554ce8e30754c9f1c767228458cc9",
+          "checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/REGRESSION.log",
+          "sha256": "60342594eb4b35da277b1f00ffaf7205f156b479988dcb77d4eeee3fab20703b",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "docs/live42/STAGE-I-EVIDENCE.md",
+          "sha256": "7390d78f88dc304addbba43e8dd5bf0c0b77913cff97d34d6f675036e5d0a634",
+          "checkpoint": "5d47e2d5f100189bbb24aed098ce656c7f7f7986"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-ROADMAP-CLOSURE.acceptance/github-final.json",
+          "sha256": "6df481e9d03dbed3f0a72bc9d07512aa3dc740c88e1329c89082f3a34c4db1e6",
+          "checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30"
+        }
+      ],
+      "last_verified_checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30",
+      "exact_blocker": "Historical fault fixed. Stable consolidated suite passed the independent protected fixture at both checkpoints. Protected Coding LIVE remains separately held.",
+      "next_required_action": "Require exact isolated workspace, Guardian grant, controlled effect receipt and readback before LIVE acceptance.",
+      "owner_decision_reference": "docs/live42/STAGE-I-ACCEPTANCE.md"
+    },
+    "D-9": {
+      "description": "Commander additive requests and exact grants",
+      "source": "LIVE33 package/02_CONVERGENCE_AND_DECISIONS.md",
+      "status": "CLOSED",
+      "dependencies": [],
+      "target_mission": "LIVE42-04",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/REGRESSION.log",
+          "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/RECOVERY-REGRESSION.log",
+          "sha256": "37a0a1a01b69121627ba9194b920adc3b50e34a2caceb0194c56e3c4f4be8360",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "D9-READ-APPROVAL-BINDING.run/TEST-RESULTS.json",
+          "sha256": "38554ba8cef1c6cb3165bc65253ee9f67c6b08f9d4d3f604d45e1382f53e65b8",
+          "checkpoint": "295333e2811ec8a4caaabf3b5ebd1da71c73168a"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "docs/live42/STAGE-I-EVIDENCE.md",
+          "sha256": "7390d78f88dc304addbba43e8dd5bf0c0b77913cff97d34d6f675036e5d0a634",
+          "checkpoint": "5d47e2d5f100189bbb24aed098ce656c7f7f7986"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-ROADMAP-CLOSURE.acceptance/github-final.json",
+          "sha256": "6df481e9d03dbed3f0a72bc9d07512aa3dc740c88e1329c89082f3a34c4db1e6",
+          "checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30"
+        }
+      ],
+      "last_verified_checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30",
+      "exact_blocker": "Production host, operator and UI qualification remain held. No general Commander grant.",
+      "next_required_action": "Keep the recorded operational limits until separately authorized qualification.",
+      "owner_decision_reference": "docs/live42/STAGE-I-ACCEPTANCE.md"
+    },
+    "D-10": {
+      "description": "Aion 2.0 tool calling evidence",
+      "source": "LIVE33 package/02_CONVERGENCE_AND_DECISIONS.md",
+      "status": "CLOSED",
+      "dependencies": [],
+      "target_mission": "LIVE42-04",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/FINAL-FOCUSED.log",
+          "sha256": "a8d4861dc7f311ccb9764a34c80da91313f7cfc401364bc91420bb203fe30b4b",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "docs/live42/STAGE-I-EVIDENCE.md",
+          "sha256": "7390d78f88dc304addbba43e8dd5bf0c0b77913cff97d34d6f675036e5d0a634",
+          "checkpoint": "5d47e2d5f100189bbb24aed098ce656c7f7f7986"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-ROADMAP-CLOSURE.acceptance/github-final.json",
+          "sha256": "6df481e9d03dbed3f0a72bc9d07512aa3dc740c88e1329c89082f3a34c4db1e6",
+          "checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30"
+        }
+      ],
+      "last_verified_checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30",
+      "exact_blocker": "No live Aion response, provider identity receipt or endpoint acceptance. Named recovery is unavailable.",
+      "next_required_action": "Keep the recorded operational limits until separately authorized qualification.",
+      "owner_decision_reference": "docs/live42/STAGE-I-ACCEPTANCE.md"
+    },
+    "D-14": {
+      "description": "HSEA and ANB convergence",
+      "source": "LIVE33 package/02_CONVERGENCE_AND_DECISIONS.md",
+      "status": "CLOSED",
+      "dependencies": [],
+      "target_mission": "LIVE42-04",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "docs/live42/HSEA-ANB-ADR.md",
+          "sha256": "16b5d9d315b9b3e44bf8d023d1eebc99652272734a3a552b38e29c80e3246550",
+          "checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-STAGE-II.run/REGRESSION.log",
+          "sha256": "3226e7cb2c7f53969925fbc1a55367c0cc5f2d6b938648a63f1ab3339f57cbdc",
+          "checkpoint": "37fcff61d9ced266e4a9513cb66bbb820945ca3b"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/REGRESSION.log",
+          "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "PROVIDER-CONTINUATION-R1.run/TEST-RESULTS.json",
+          "sha256": "27476d6963d66071860d8ddecec7c5593e443b07796d5fc74dd5dcc24f20c5f7",
+          "checkpoint": "3c773de80d67b557d1b2923dfef10d84bdbb4f20"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "docs/live42/STAGE-I-EVIDENCE.md",
+          "sha256": "7390d78f88dc304addbba43e8dd5bf0c0b77913cff97d34d6f675036e5d0a634",
+          "checkpoint": "5d47e2d5f100189bbb24aed098ce656c7f7f7986"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-ROADMAP-CLOSURE.acceptance/github-final.json",
+          "sha256": "6df481e9d03dbed3f0a72bc9d07512aa3dc740c88e1329c89082f3a34c4db1e6",
+          "checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30"
+        }
+      ],
+      "last_verified_checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30",
+      "exact_blocker": "Provider continuation verified in TEST only. Protected and LIVE lanes remain separately governed.",
+      "next_required_action": "Keep the recorded operational limits until separately authorized qualification.",
+      "owner_decision_reference": "docs/live42/STAGE-I-ACCEPTANCE.md"
+    },
+    "C1": {
+      "description": "Spark Executor",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE44-01",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Scoped implementation and acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C2": {
+      "description": "Unified Tool Registry",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE44-01",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Scoped implementation and acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C3": {
+      "description": "Qualified Egress",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE44-04",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Scoped implementation and acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C4": {
+      "description": "Semantic DOM Snapshot",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE44-02",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Scoped implementation and acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C5": {
+      "description": "Browser tabs",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE44-09",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Scoped implementation and acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C6": {
+      "description": "PDF integration",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE45-03",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Scoped implementation and acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C7": {
+      "description": "GitHub WRITE",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE45-07",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Scoped implementation and acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C8": {
+      "description": "MissionGrant and UI",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE44-03",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Scoped implementation and acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C9": {
+      "description": "Owner Handover",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE44-03",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Scoped implementation and acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C10": {
+      "description": "Backend tools",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE45-05",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Scoped implementation and acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "C11": {
+      "description": "Large downloads and Artifact Inbox",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE47-01",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Scoped implementation and acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47-01 / LIVE47-02"
+    },
+    "C12": {
+      "description": "Speech/OCR input",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE47-03",
+      "responsible_component": "Muse integration",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Scoped implementation and acceptance pending",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47-03 / LIVE47-04"
+    },
+    "P1": {
+      "description": "Chromium containment",
+      "source": "Stage I owner directive §3 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE44-05",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "P2": {
+      "description": "Chromium qualified operations",
+      "source": "Stage I owner directive §3 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [
+        "P1"
+      ],
+      "target_mission": "LIVE44-06",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "SPARK-OWNER": {
+      "description": "Spark Owner and INTERACT",
+      "source": "Stage I owner directive §3 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [
+        "P2"
+      ],
+      "target_mission": "LIVE44-07",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "GITHUB-APP": {
+      "description": "GitHub App test repository access",
+      "source": "Stage I owner directive §3 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE45-06",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "PYTHON": {
+      "description": "Python workspace execution",
+      "source": "Stage I owner directive §3 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE45-02",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "MCP": {
+      "description": "MCP Commander integration",
+      "source": "Stage I owner directive §3 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE47-05",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "REMOTE-OWNER": {
+      "description": "Remote owner authorization",
+      "source": "Stage I owner directive §3 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE47-06",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "ANB-UNIVERSAL": {
+      "description": "ANB Universal Bridge",
+      "source": "Stage I owner directive §3 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE43-01",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/FINAL-FOCUSED.log",
+          "sha256": "a8d4861dc7f311ccb9764a34c80da91313f7cfc401364bc91420bb203fe30b4b",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        }
+      ],
+      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "exact_blocker": "OpenRouter generated 13 real responses. Gemini, Anthropic, DeepSeek and local wire fixtures do not establish managed endpoint round trips.",
+      "next_required_action": "Bind and qualify each permitted transport through ProviderManager.",
+      "owner_decision_reference": null
+    },
+    "ANB-SEMANTIC": {
+      "description": "ANB Semantic Bridge",
+      "source": "Stage I owner directive §3 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE43-02",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/REGRESSION.log",
+          "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
+        }
+      ],
+      "last_verified_checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47",
+      "exact_blocker": "Qualification FAIL with zero research dispatch on the previous checkpoint. Bounded exact-field TaskProposal repair verified offline.",
+      "next_required_action": "Obtain separate R3 CANARY approval. Require CANARY PASS before full and supplementary qualification. Retain independent acceptance.",
+      "owner_decision_reference": null
+    },
+    "ANB-LATENT": {
+      "description": "ANB Latent R&D, disabled",
+      "source": "Stage I owner directive §3 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "ANB-RD-01",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "G5": {
+      "description": "Independent Muse acceptance",
+      "source": "Stage I owner directive §3 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [
+        "HSCE-06"
+      ],
+      "target_mission": "LIVE46-02",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "G6": {
+      "description": "PDF LIVE acceptance",
+      "source": "Stage I owner directive §3 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [
+        "G5"
+      ],
+      "target_mission": "LIVE45-03",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "G7": {
+      "description": "Exact CI, CodeQL and release",
+      "source": "Stage I owner directive §3 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [
+        "G6"
+      ],
+      "target_mission": "LIVE47-09",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence",
+        "Exact scoped LIVE acceptance"
+      ],
+      "requires_live": true,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "PERFORMANCE": {
+      "description": "Two historical local performance holds",
+      "source": "Stage I owner directive §3 and prior roadmap",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE46-01",
+      "responsible_component": "Existing Core",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Preserve existing gate and evidence pending scoped acceptance",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null
+    },
+    "LIVE42": {
+      "description": "Roadmap milestone LIVE42",
+      "source": "Stage I owner directive §3",
+      "status": "CLOSED",
+      "dependencies": [],
+      "target_mission": "LIVE42",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "docs/live42/STAGE-I-EVIDENCE.md",
+          "sha256": "7390d78f88dc304addbba43e8dd5bf0c0b77913cff97d34d6f675036e5d0a634",
+          "checkpoint": "5d47e2d5f100189bbb24aed098ce656c7f7f7986"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-ROADMAP-CLOSURE.acceptance/github-final.json",
+          "sha256": "6df481e9d03dbed3f0a72bc9d07512aa3dc740c88e1329c89082f3a34c4db1e6",
+          "checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30"
+        }
+      ],
+      "last_verified_checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30",
+      "exact_blocker": "",
+      "next_required_action": "None for Stage I offline. Separate authorization and evidence remain required for LIVE.",
+      "owner_decision_reference": "docs/live42/STAGE-I-ACCEPTANCE.md",
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE42"
+    },
+    "LIVE43": {
+      "description": "Roadmap milestone LIVE43",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE43",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-STAGE-II.run/REGRESSION.log",
+          "sha256": "3226e7cb2c7f53969925fbc1a55367c0cc5f2d6b938648a63f1ab3339f57cbdc",
+          "checkpoint": "37fcff61d9ced266e4a9513cb66bbb820945ca3b"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/REGRESSION.log",
+          "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        }
+      ],
+      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "exact_blocker": "Public research LIVE FAIL. New candidate is offline verified. Commander and managed provider completion, supplementary LIVE and Muse are outstanding.",
+      "next_required_action": "Preserve Stage III HELD and use the exact decision pack.",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43"
+    },
+    "LIVE44": {
+      "description": "Roadmap milestone LIVE44",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE44",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE44"
+    },
+    "LIVE45": {
+      "description": "Roadmap milestone LIVE45",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE45",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE45"
+    },
+    "LIVE46": {
+      "description": "Roadmap milestone LIVE46",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE46",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE46"
+    },
+    "LIVE47": {
+      "description": "Roadmap milestone LIVE47",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE47",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47"
+    },
+    "ANB-RD-01": {
+      "description": "Roadmap milestone ANB-RD-01",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "ANB-RD-01",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#ANB-RD-01"
+    },
+    "ANB-RD-02": {
+      "description": "Roadmap milestone ANB-RD-02",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "ANB-RD-02",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#ANB-RD-02"
+    },
+    "ANB-RD-03": {
+      "description": "Roadmap milestone ANB-RD-03",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "ANB-RD-03",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#ANB-RD-03"
+    },
+    "ANB-RD-04": {
+      "description": "Roadmap milestone ANB-RD-04",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "ANB-RD-04",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#ANB-RD-04"
+    },
+    "ANB-RD-05": {
+      "description": "Roadmap milestone ANB-RD-05",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "ANB-RD-05",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#ANB-RD-05"
+    },
+    "ANB-RD-06": {
+      "description": "Roadmap milestone ANB-RD-06",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "ANB-RD-06",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#ANB-RD-06"
+    },
+    "ANB-RD-07": {
+      "description": "Roadmap milestone ANB-RD-07",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "ANB-RD-07",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#ANB-RD-07"
+    },
+    "ANB-RD-08": {
+      "description": "Roadmap milestone ANB-RD-08",
+      "source": "Stage I owner directive §3",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "ANB-RD-08",
+      "responsible_component": "Architecture",
+      "acceptance_criteria": [
+        "Verified implementation and regression evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "05936950ffbd1e5e94667348a9c8421d2ff96158",
+      "exact_blocker": "Approved full roadmap source not yet available",
+      "next_required_action": "Complete the stated acceptance criteria after dependencies clear",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#ANB-RD-08"
+    },
+    "LIVE42-00": {
+      "description": "SOURCE BINDING & CLOSURE LEDGER",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE42-00",
+      "status": "CLOSED",
+      "dependencies": [],
+      "target_mission": "LIVE42-00",
+      "responsible_component": "LIVE42",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-STAGE-I.run/EVIDENCE-SUMMARY.json",
+          "sha256": "c37b7762ca79dce769f92249ee6cf2476a6bbc13390a53a82f7120f8af3743fb",
+          "checkpoint": "c98a479266cb41d65b6856d4a9a3bb9ce383cda0"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "docs/live42/STAGE-I-EVIDENCE.md",
+          "sha256": "7390d78f88dc304addbba43e8dd5bf0c0b77913cff97d34d6f675036e5d0a634",
+          "checkpoint": "5d47e2d5f100189bbb24aed098ce656c7f7f7986"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-ROADMAP-CLOSURE.acceptance/github-final.json",
+          "sha256": "6df481e9d03dbed3f0a72bc9d07512aa3dc740c88e1329c89082f3a34c4db1e6",
+          "checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30"
+        }
+      ],
+      "last_verified_checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30",
+      "exact_blocker": "",
+      "next_required_action": "None for Stage I offline. Separate authorization and evidence remain required for LIVE.",
+      "owner_decision_reference": "docs/live42/STAGE-I-ACCEPTANCE.md",
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE42-00"
+    },
+    "LIVE42-01": {
+      "description": "HSCE TASK BINDING RECOVERY",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE42-01",
+      "status": "CLOSED",
+      "dependencies": [
+        "HSCE-01",
+        "HSCE-02",
+        "HSCE-05"
+      ],
+      "target_mission": "LIVE42-01",
+      "responsible_component": "LIVE42",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "docs/live42/STAGE-I-EVIDENCE.md",
+          "sha256": "7390d78f88dc304addbba43e8dd5bf0c0b77913cff97d34d6f675036e5d0a634",
+          "checkpoint": "5d47e2d5f100189bbb24aed098ce656c7f7f7986"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-ROADMAP-CLOSURE.acceptance/github-final.json",
+          "sha256": "6df481e9d03dbed3f0a72bc9d07512aa3dc740c88e1329c89082f3a34c4db1e6",
+          "checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30"
+        }
+      ],
+      "last_verified_checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30",
+      "exact_blocker": "",
+      "next_required_action": "None for Stage I offline. Separate authorization and evidence remain required for LIVE.",
+      "owner_decision_reference": "docs/live42/STAGE-I-ACCEPTANCE.md",
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE42-01"
+    },
+    "LIVE42-02": {
+      "description": "HSCE MULTILINGUAL CONTEXT & GEN-CAP REPAIR",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE42-02",
+      "status": "CLOSED",
+      "dependencies": [
+        "HSCE-03",
+        "HSCE-04"
+      ],
+      "target_mission": "LIVE42-02",
+      "responsible_component": "LIVE42",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "docs/live42/STAGE-I-EVIDENCE.md",
+          "sha256": "7390d78f88dc304addbba43e8dd5bf0c0b77913cff97d34d6f675036e5d0a634",
+          "checkpoint": "5d47e2d5f100189bbb24aed098ce656c7f7f7986"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-ROADMAP-CLOSURE.acceptance/github-final.json",
+          "sha256": "6df481e9d03dbed3f0a72bc9d07512aa3dc740c88e1329c89082f3a34c4db1e6",
+          "checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30"
+        }
+      ],
+      "last_verified_checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30",
+      "exact_blocker": "",
+      "next_required_action": "None for Stage I offline. Separate authorization and evidence remain required for LIVE.",
+      "owner_decision_reference": "docs/live42/STAGE-I-ACCEPTANCE.md",
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE42-02"
+    },
+    "LIVE42-03": {
+      "description": "HISTORICAL CODING FAIL & OPEN CONTRACTS CLOSURE",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE42-03",
+      "status": "CLOSED",
+      "dependencies": [
+        "CODING-FAIL"
+      ],
+      "target_mission": "LIVE42-03",
+      "responsible_component": "LIVE42",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "docs/live42/STAGE-I-EVIDENCE.md",
+          "sha256": "7390d78f88dc304addbba43e8dd5bf0c0b77913cff97d34d6f675036e5d0a634",
+          "checkpoint": "5d47e2d5f100189bbb24aed098ce656c7f7f7986"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-ROADMAP-CLOSURE.acceptance/github-final.json",
+          "sha256": "6df481e9d03dbed3f0a72bc9d07512aa3dc740c88e1329c89082f3a34c4db1e6",
+          "checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30"
+        }
+      ],
+      "last_verified_checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30",
+      "exact_blocker": "",
+      "next_required_action": "None for Stage I offline. Separate authorization and evidence remain required for LIVE.",
+      "owner_decision_reference": "docs/live42/STAGE-I-ACCEPTANCE.md",
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE42-03"
+    },
+    "LIVE42-04": {
+      "description": "ARCHITECTURE CONVERGENCE ADR (D-9, D-10, D-14)",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE42-04",
+      "status": "CLOSED",
+      "dependencies": [
+        "D-14"
+      ],
+      "target_mission": "LIVE42-04",
+      "responsible_component": "LIVE42",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "docs/live42/STAGE-I-EVIDENCE.md",
+          "sha256": "7390d78f88dc304addbba43e8dd5bf0c0b77913cff97d34d6f675036e5d0a634",
+          "checkpoint": "5d47e2d5f100189bbb24aed098ce656c7f7f7986"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE42-ROADMAP-CLOSURE.acceptance/github-final.json",
+          "sha256": "6df481e9d03dbed3f0a72bc9d07512aa3dc740c88e1329c89082f3a34c4db1e6",
+          "checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30"
+        }
+      ],
+      "last_verified_checkpoint": "10ea4af7b19d9e8c546489eb2a826b72e4c97a30",
+      "exact_blocker": "",
+      "next_required_action": "None for Stage I offline. Separate authorization and evidence remain required for LIVE.",
+      "owner_decision_reference": "docs/live42/STAGE-I-ACCEPTANCE.md",
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE42-04"
+    },
+    "LIVE43-01": {
+      "description": "ANB UNIVERSAL BRIDGE & MODEL CAPABILITIES",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-01",
+      "status": "IMPLEMENTED_OFFLINE",
+      "dependencies": [],
+      "target_mission": "LIVE43-01",
+      "responsible_component": "LIVE43",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-STAGE-II.run/REGRESSION.log",
+          "sha256": "3226e7cb2c7f53969925fbc1a55367c0cc5f2d6b938648a63f1ab3339f57cbdc",
+          "checkpoint": "e5d55f04f573dde4282403fb5102a539c791b545"
+        }
+      ],
+      "last_verified_checkpoint": "e5d55f04f573dde4282403fb5102a539c791b545",
+      "exact_blocker": "Endpoint evidence is fixture-only. Aion-2.0 and endpoint-specific verification remain unqualified.",
+      "next_required_action": "Review endpoint/revision fixtures and use separately authorized runtime evidence.",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-01"
+    },
+    "LIVE43-02": {
+      "description": "ANB SEMANTIC BRIDGE & CANONICAL CONTRACTS",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-02",
+      "status": "IMPLEMENTED_OFFLINE",
+      "dependencies": [],
+      "target_mission": "LIVE43-02",
+      "responsible_component": "LIVE43",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-STAGE-II.run/REGRESSION.log",
+          "sha256": "3226e7cb2c7f53969925fbc1a55367c0cc5f2d6b938648a63f1ab3339f57cbdc",
+          "checkpoint": "6975a38a798fad379dcb87762433c9d69a738cc7"
+        }
+      ],
+      "last_verified_checkpoint": "6975a38a798fad379dcb87762433c9d69a738cc7",
+      "exact_blocker": "Independent acceptance of the canonical contract mapping is pending.",
+      "next_required_action": "Review the canonical mapping and ensure later stages extend the mapped types.",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-02"
+    },
+    "LIVE43-03": {
+      "description": "INFRASTRUCTURE AWARENESS",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-03",
+      "status": "IMPLEMENTED_OFFLINE",
+      "dependencies": [],
+      "target_mission": "LIVE43-03",
+      "responsible_component": "LIVE43",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-STAGE-II.run/REGRESSION.log",
+          "sha256": "3226e7cb2c7f53969925fbc1a55367c0cc5f2d6b938648a63f1ab3339f57cbdc",
+          "checkpoint": "2efd52929976ed41aab8eeceefa395d14f0f6c11"
+        }
+      ],
+      "last_verified_checkpoint": "2efd52929976ed41aab8eeceefa395d14f0f6c11",
+      "exact_blocker": "Snapshot covers the current public AUTO loop and excludes held integrations.",
+      "next_required_action": "Extend the same bounded view as other executors acquire qualified integration readiness.",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-03"
+    },
+    "LIVE43-04": {
+      "description": "CAPABILITY BROKER & PROGRESSIVE TOOL DISCOVERY",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-04",
+      "status": "IMPLEMENTED_OFFLINE",
+      "dependencies": [],
+      "target_mission": "LIVE43-04",
+      "responsible_component": "LIVE43",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-STAGE-II.run/REGRESSION.log",
+          "sha256": "3226e7cb2c7f53969925fbc1a55367c0cc5f2d6b938648a63f1ab3339f57cbdc",
+          "checkpoint": "fd5072e17c19b1eec3d59fecf218d79b4c6d208b"
+        }
+      ],
+      "last_verified_checkpoint": "fd5072e17c19b1eec3d59fecf218d79b4c6d208b",
+      "exact_blocker": "Progressive discovery is opt-in. The frozen research run uses default full public visibility.",
+      "next_required_action": "Review fixture dispatch and qualify discovery separately before relying on its LIVE behavior.",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-04"
+    },
+    "LIVE43-05": {
+      "description": "LLM-FIRST SEMANTIC INTERPRETER & MISSION BINDER",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-05",
+      "status": "IMPLEMENTED_OFFLINE",
+      "dependencies": [],
+      "target_mission": "LIVE43-05",
+      "responsible_component": "LIVE43",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-STAGE-II.run/REGRESSION.log",
+          "sha256": "3226e7cb2c7f53969925fbc1a55367c0cc5f2d6b938648a63f1ab3339f57cbdc",
+          "checkpoint": "14705d42f5ce232d042f152ab88a65df187fdfff"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
+        }
+      ],
+      "last_verified_checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47",
+      "exact_blocker": "Actual LLM binding and the single repair are unqualified LIVE.",
+      "next_required_action": "Obtain separate R3 CANARY approval. Require CANARY PASS before full and supplementary qualification. Retain independent acceptance.",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-05"
+    },
+    "LIVE43-06": {
+      "description": "UNIVERSAL PROVIDER ADAPTER & NATIVE FUNCTION CALLING",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-06",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE43-06",
+      "responsible_component": "LIVE43",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-STAGE-II.run/REGRESSION.log",
+          "sha256": "3226e7cb2c7f53969925fbc1a55367c0cc5f2d6b938648a63f1ab3339f57cbdc",
+          "checkpoint": "c21040bf17fb8e5ea68f7f76f45e8455b95c441f"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/FINAL-FOCUSED.log",
+          "sha256": "a8d4861dc7f311ccb9764a34c80da91313f7cfc401364bc91420bb203fe30b4b",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        }
+      ],
+      "last_verified_checkpoint": "e35a5784bada526fa57616b0159b324a50290656",
+      "exact_blocker": "OpenRouter native model responses observed but no observation continuation in this LIVE attempt. Other families remain fixture codec paths.",
+      "next_required_action": "Complete route-bound managed tool-observation continuation before endpoint acceptance.",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-06"
+    },
+    "LIVE43-07": {
+      "description": "UNIFIED AGENT LOOP & TYPED OBSERVATIONS",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-07",
+      "status": "IMPLEMENTED_OFFLINE",
+      "dependencies": [],
+      "target_mission": "LIVE43-07",
+      "responsible_component": "LIVE43",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-STAGE-II.run/REGRESSION.log",
+          "sha256": "3226e7cb2c7f53969925fbc1a55367c0cc5f2d6b938648a63f1ab3339f57cbdc",
+          "checkpoint": "4ad150e5216b606d3c38a10eb1e762854d330e35"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
+        }
+      ],
+      "last_verified_checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47",
+      "exact_blocker": "Unified observation/receipt path available for existing public executors. Actual research dispatch is unqualified.",
+      "next_required_action": "Verify live observation, receipts and STOP on the defined research cases.",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-07"
+    },
+    "LIVE43-08": {
+      "description": "MEMORY HAT, CPL & EVIDENCE INTEGRATION",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-08",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE43-08",
+      "responsible_component": "LIVE43",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-STAGE-II.run/REGRESSION.log",
+          "sha256": "3226e7cb2c7f53969925fbc1a55367c0cc5f2d6b938648a63f1ab3339f57cbdc",
+          "checkpoint": "37fcff61d9ced266e4a9513cb66bbb820945ca3b"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/REGRESSION.log",
+          "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
+        }
+      ],
+      "last_verified_checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47",
+      "exact_blocker": "In-loop CPL receipt feedback has fixture evidence. Live run had no tool observation to review.",
+      "next_required_action": "Obtain live observation and CPL feedback under the supplemental grants.",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-08"
+    },
+    "LIVE43-09": {
+      "description": "HSCE-ANB REGRESSION & LIVE RESEARCH QUALIFICATION",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-09",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE43-09",
+      "responsible_component": "LIVE43",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-STAGE-II.run/REGRESSION.log",
+          "sha256": "3226e7cb2c7f53969925fbc1a55367c0cc5f2d6b938648a63f1ab3339f57cbdc",
+          "checkpoint": "37fcff61d9ced266e4a9513cb66bbb820945ca3b"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10A.run/TURN-RESULTS.json",
+          "sha256": "88d6abc2d8fb8648456997624726cbd518c36532eb5f77283eeddaac2a536c93",
+          "checkpoint": "bf4e4feb13d989ad1efe4f9a1161b349800f98bf"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/REGRESSION.log",
+          "sha256": "d67e3947d1b980b5d9d00552ffc9d23b53b97727f154064e56d76769bc07b1a3",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        },
+        {
+          "grade": "LIVE_FAIL",
+          "reference": "LIVE43-10R2.run/LIVE-RESULTS.json",
+          "sha256": "6b21672ac5e4367db1002412691aaf99f120027ce5adb43576a94e4f228fea5d",
+          "checkpoint": "b8d5792ef4fc2c0818506a5b2cdfde7bed35e6e2"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R2.run/FINAL-REGRESSION.log",
+          "sha256": "4cc48b2727b04adafc4ad73dd30d49667b313fe9cb57d44e820bdaa137923f5a",
+          "checkpoint": "e35a5784bada526fa57616b0159b324a50290656"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R3.run/REGRESSION.log",
+          "sha256": "cae50289a2378794fd14f67324e04bbaae7927edcb72ee8951efae0921285472",
+          "checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47"
+        }
+      ],
+      "last_verified_checkpoint": "57be11f75bacb2266ee807e630716752ec6b2c47",
+      "exact_blocker": "11/11 turns executed. 1 PASS, 1 PARTIAL, 9 FAIL; base grant consumed and no automatic rerun. Repair is offline verified only.",
+      "next_required_action": "Obtain separate R3 CANARY approval. Require CANARY PASS before full and supplementary qualification. Retain independent acceptance.",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE43-09"
+    },
+    "LIVE44-01": {
+      "description": "SPARK EXECUTOR & UNIFIED TOOL REGISTRY",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE44-01",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE44-01",
+      "responsible_component": "LIVE44",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE44-01"
+    },
+    "LIVE44-02": {
+      "description": "SEMANTIC DOM SNAPSHOT & ELEMENT REFERENCES",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE44-02",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE44-02",
+      "responsible_component": "LIVE44",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE44-02"
+    },
+    "LIVE44-03": {
+      "description": "MISSION GRANT, OWNER HANDOVER & STOP",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE44-03",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE44-03",
+      "responsible_component": "LIVE44",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE44-03"
+    },
+    "LIVE44-04": {
+      "description": "QUALIFIED EGRESS & PERSISTENT PROFILE",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE44-04",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE44-04",
+      "responsible_component": "LIVE44",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE44-04"
+    },
+    "LIVE44-05": {
+      "description": "P1 SPARK DOCUMENT QUALIFICATION",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE44-05",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE44-05",
+      "responsible_component": "LIVE44",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE44-05"
+    },
+    "LIVE44-06": {
+      "description": "P2 SPARK PUBLIC QUALIFICATION",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE44-06",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE44-06",
+      "responsible_component": "LIVE44",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE44-06"
+    },
+    "LIVE44-07": {
+      "description": "SPARK OWNER, INTERACT & GOOGLE QUALIFICATION",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE44-07",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE44-07",
+      "responsible_component": "LIVE44",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE44-07"
+    },
+    "LIVE44-08": {
+      "description": "DOWNLOAD SINK QUALIFICATION",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE44-08",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE44-08",
+      "responsible_component": "LIVE44",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE44-08"
+    },
+    "LIVE44-09": {
+      "description": "CHROMIUM INTEGRATION FINAL CLOSURE",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE44-09",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE44-09",
+      "responsible_component": "LIVE44",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE44-09"
+    },
+    "LIVE45-01": {
+      "description": "UNIFIED FILESYSTEM & WORKSPACE TOOLS",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE45-01",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE45-01",
+      "responsible_component": "LIVE45",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE45-01"
+    },
+    "LIVE45-02": {
+      "description": "PYTHON, TERMINAL & SANDBOX EXECUTION",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE45-02",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE45-02",
+      "responsible_component": "LIVE45",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE45-02"
+    },
+    "LIVE45-03": {
+      "description": "PDF GENERATION & ARTIFACT MANAGEMENT",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE45-03",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE45-03",
+      "responsible_component": "LIVE45",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE45-03"
+    },
+    "LIVE45-04": {
+      "description": "LOCAL GIT, TESTS & GOVERNED CODING",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE45-04",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE45-04",
+      "responsible_component": "LIVE45",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE45-04"
+    },
+    "LIVE45-05": {
+      "description": "HTTP/API & MEMORY BACKEND TOOLS",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE45-05",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE45-05",
+      "responsible_component": "LIVE45",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE45-05"
+    },
+    "LIVE45-06": {
+      "description": "GITHUB APP ACCESS & PRIVATE READ QUALIFICATION",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE45-06",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE45-06",
+      "responsible_component": "LIVE45",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE45-06"
+    },
+    "LIVE45-07": {
+      "description": "GITHUB WRITE, APPROVAL & INDEPENDENT READBACK",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE45-07",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE45-07",
+      "responsible_component": "LIVE45",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE45-07"
+    },
+    "LIVE45-08": {
+      "description": "GITHUB DRAFT PR & CI FEEDBACK LOOP",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE45-08",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE45-08",
+      "responsible_component": "LIVE45",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE45-08"
+    },
+    "LIVE45-09": {
+      "description": "BACKEND & GITHUB FINAL CLOSURE",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE45-09",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE45-09",
+      "responsible_component": "LIVE45",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE45-09"
+    },
+    "LIVE46-01": {
+      "description": "HSEA-ANB SOURCE FREEZE & REGRESSION GATE",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE46-01",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE46-01",
+      "responsible_component": "LIVE46",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE46-01"
+    },
+    "LIVE46-02": {
+      "description": "MUSE INDEPENDENT ACCEPTANCE",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE46-02",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE46-02",
+      "responsible_component": "LIVE46",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE46-02"
+    },
+    "LIVE46-03": {
+      "description": "MULTI-PROVIDER LIVE QUALIFICATION",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE46-03",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE46-03",
+      "responsible_component": "LIVE46",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE46-03"
+    },
+    "LIVE46-04": {
+      "description": "UNKNOWN RESEARCH TASK: WEB → CHROMIUM → PDF → GITHUB",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE46-04",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE46-04",
+      "responsible_component": "LIVE46",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE46-04"
+    },
+    "LIVE46-05": {
+      "description": "UNKNOWN CODING TASK: CODE → TEST → COMMIT → PR",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE46-05",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE46-05",
+      "responsible_component": "LIVE46",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE46-05"
+    },
+    "LIVE46-06": {
+      "description": "SEQUENTIAL SWARM & HYBRID PLANNING QUALIFICATION",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE46-06",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE46-06",
+      "responsible_component": "LIVE46",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE46-06"
+    },
+    "LIVE47-01": {
+      "description": "LARGE STREAMING DOWNLOAD & LSC_DATA3",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47-01",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE47-01",
+      "responsible_component": "LIVE47",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47-01"
+    },
+    "LIVE47-02": {
+      "description": "ARTIFACT INBOX",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47-02",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE47-02",
+      "responsible_component": "LIVE47",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47-02"
+    },
+    "LIVE47-03": {
+      "description": "SPEECH-TO-TEXT & VOICE INPUT",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47-03",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE47-03",
+      "responsible_component": "LIVE47",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47-03"
+    },
+    "LIVE47-04": {
+      "description": "OCR & MULTIMODAL INPUT ENVELOPE",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47-04",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE47-04",
+      "responsible_component": "LIVE47",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47-04"
+    },
+    "LIVE47-05": {
+      "description": "MCP COMMANDER UNIFIED INTEGRATION",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47-05",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE47-05",
+      "responsible_component": "LIVE47",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47-05"
+    },
+    "LIVE47-06": {
+      "description": "ANDROID & REMOTE OWNER AUTHORIZATION",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47-06",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE47-06",
+      "responsible_component": "LIVE47",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47-06"
+    },
+    "LIVE47-07": {
+      "description": "ANB PERFORMANCE A/B BENCHMARK",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47-07",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE47-07",
+      "responsible_component": "LIVE47",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47-07"
+    },
+    "LIVE47-08": {
+      "description": "MASTER CLOSURE LEDGER FINAL ACCEPTANCE",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47-08",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE47-08",
+      "responsible_component": "LIVE47",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47-08"
+    },
+    "LIVE47-09": {
+      "description": "PRODUCTION CUTOVER & VERIFIED RELEASE",
+      "source": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47-09",
+      "status": "HELD",
+      "dependencies": [],
+      "target_mission": "LIVE47-09",
+      "responsible_component": "LIVE47",
+      "acceptance_criteria": [
+        "Verified mission acceptance and retained evidence"
+      ],
+      "requires_live": false,
+      "evidence": [],
+      "last_verified_checkpoint": "1d0009f68df89d1f7bb2fb1804f405f26a1575ae",
+      "exact_blocker": "Outside authorized Stage I",
+      "next_required_action": "Carry forward into the next authorized gate",
+      "owner_decision_reference": null,
+      "roadmap_reference": "docs/roadmap/AIOA_HSEA_ANB_MASTER_ROADMAP_20261213.md#LIVE47-09"
+    },
+    "HSCE-Q1-ORIGINAL-FIELDS": {
+      "description": "Retain the seven rejected Q1 proposals as historical UNKNOWN at field level",
+      "source": "LIVE40-HSCE.run/QUALIFICATION/CLOSURE/Q1-ASSESSMENT.md",
+      "status": "HELD",
+      "dependencies": [
+        "HSCE-02"
+      ],
+      "target_mission": "LIVE43-09",
+      "responsible_component": "HSCE",
+      "acceptance_criteria": [
+        "Any attribution of exact original fields requires genuine authorized preimages. New LIVE validation must use structured diagnostics."
+      ],
+      "requires_live": false,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE40-HSCE.run/QUALIFICATION/CLOSURE/Q1-ASSESSMENT.md",
+          "sha256": "49652fbf7b405592a82f8c242d7e2743c0a53bb339642cdb185d489924881ee6",
+          "checkpoint": "c98a479266cb41d65b6856d4a9a3bb9ce383cda0"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/STORAGE-HISTORY.md",
+          "sha256": "d9dbd692aac2ac438fb7ba7b3b400b30e68807fab8b35e79a789d84e9bdc5644",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        }
+      ],
+      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
+      "exact_blocker": "Historical FAIL remains; seven exact proposal preimages unavailable in retained records.",
+      "next_required_action": "Record the irreversible evidence limit for owner and Muse while grading new diagnostics separately.",
+      "owner_decision_reference": null
+    },
+    "LSC_DATA3-READ_ONLY": {
+      "description": "Qualify LSC_DATA3 as writable for large artifacts",
+      "source": "LIVE43-STAGE-II.run/HOST-PREFLIGHT.txt",
+      "status": "BLOCKED",
+      "dependencies": [],
+      "target_mission": "LIVE47-01",
+      "responsible_component": "Host Storage",
+      "acceptance_criteria": [
+        "Owner-authorized writable mount and a verified large artifact readback"
+      ],
+      "requires_live": true,
+      "evidence": [
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-STAGE-II.run/HOST-PREFLIGHT.txt",
+          "sha256": "46b2fdb3b6707bd1de5cae235a77769ffe0d3b33689a35c5c2e31cf3646b0bf7",
+          "checkpoint": "c98a479266cb41d65b6856d4a9a3bb9ce383cda0"
+        },
+        {
+          "grade": "OFFLINE",
+          "reference": "LIVE43-10R.run/STORAGE-HISTORY.md",
+          "sha256": "d9dbd692aac2ac438fb7ba7b3b400b30e68807fab8b35e79a789d84e9bdc5644",
+          "checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd"
+        }
+      ],
+      "last_verified_checkpoint": "f41928c984e6cd4c441854f5899a3a8a1c4ab0bd",
+      "exact_blocker": "VFS ro, superblock rw, historic ext4_lookup. Hardware health and backup availability unverified.",
+      "next_required_action": "Separate backup and storage authorization before further diagnostics, any repair, and writable artifact qualification.",
+      "owner_decision_reference": null
+    }
+  }
+}

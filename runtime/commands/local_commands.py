@@ -291,7 +291,7 @@ def cmd_setup(_args: str, runtime) -> CommandResult:
         "  Create private secrets directory:",
         "    mkdir -p ~/.config/aoia/secrets",
         "    chmod 700 ~/.config/aoia/secrets",
-        "  OpenRouter Gemma: set OPENROUTER_API_KEY in your environment or private ~/.config/aoia/secrets/openrouter.env",
+        "  OpenRouter Gemma: protected ~/.config/sparkhat/secrets/openrouter-shell.key with matching private ~/.config/aoia/secrets/openrouter.env",
         "  Gemini: set GEMINI_API_KEY in your environment or private ~/.config/aoia/secrets/gemini.env",
         "  Grok/xAI: set XAI_API_KEY in your environment or private ~/.config/aoia/secrets/xai.env. Do not commit API keys.",
         "  DeepSeek: set DEEPSEEK_API_KEY in your environment or private ~/.config/aoia/secrets/deepseek.env",

@@ -31,7 +31,8 @@ KIND = 'aioa-effect-intent-v1'
 LOCAL_ZERO_KIND = 'aioa-effect-intent-local-zero-v2'
 REMOTE_ZERO_KIND = 'aioa-effect-intent-github-zero-v1'
 WORKER_KIND = 'aioa-effect-intent-paid-worker-v1'
-INTENT_KINDS = (KIND, LOCAL_ZERO_KIND, REMOTE_ZERO_KIND, WORKER_KIND)
+NATIVE_CPL_KIND = 'aioa-effect-intent-native-openrouter-cpl-v1'
+INTENT_KINDS = (KIND, LOCAL_ZERO_KIND, REMOTE_ZERO_KIND, WORKER_KIND, NATIVE_CPL_KIND)
 
 
 def _worker_no_post(tx, warrant, intent, resolution, signer):
@@ -76,6 +77,25 @@ class CoreIntentJournal:
         return self.ledger.runner.run(TransactionContext(principal, purpose), callback)
 
     def _load(self, tx, warrant):
+        return self._verify_intent(tx, warrant)
+
+    def _read_snapshot(self, tx, warrants):
+        """Verify a bounded READ batch with a single complete history in this transaction."""
+        require(self.governor.policy.deployment_id == 'question-read'
+                and self.ledger.scope == tx.context.scope and 0 <= len(warrants) <= 3,
+                'INVALID_INTENT_BINDINGS')
+        self.ledger.core.require(tx.context.principal, tx.context.purpose, scope=self.ledger.scope)
+        state = self.governor._load(tx)
+        records = []
+        for warrant in warrants:
+            require(warrant.operation_class == 'READ', 'INVALID_INTENT_WARRANT')
+            self.ledger.require_active_in_transaction(tx, warrant, consumed=True)
+            _, item = self._verify_intent(tx, warrant, state)
+            require(item is not None and item['schema'] == LOCAL_ZERO_KIND, 'INTENT_BINDING')
+            records.append(item)
+        return state, records
+
+    def _verify_intent(self, tx, warrant, snapshot=None):
         row = tx.get(RecordKind.OPERATION, self._key(warrant))
         if row is None:
             return None, None
@@ -109,7 +129,9 @@ class CoreIntentJournal:
         _, approval, active = self.ledger._load(tx, warrant)
         require(active == warrant and approval['consumption'] == self.ledger._receipt(warrant),
                 'INTENT_WARRANT_INTEGRITY')
-        reservation = self.governor._load(tx)['reservations'].get(
+        if snapshot is None:
+            snapshot = self.governor._load(tx)
+        reservation = snapshot['reservations'].get(
             warrant.risk_reservation_id if state['schema'] in (LOCAL_ZERO_KIND,REMOTE_ZERO_KIND) else warrant.money_reservation_id)
         require(reservation is not None and reservation['binding_digest'] == state['reservation']
                 and reservation['request_digest'] == canonical_sha256(state['operation'])
@@ -180,7 +202,8 @@ class CoreIntentJournal:
             self._start_in_transaction(tx, warrant, operation, reservation, local_zero=False, worker=True))
 
     def _start_in_transaction(self, tx, warrant, operation, reservation, *, local_zero, remote_zero=False,
-                              worker=False):
+                              worker=False, managed_effect=None, native_cpl=None, read_producer=None, read_review=None,
+                              session_search=None):
         require(type(local_zero) is bool and type(remote_zero) is bool and not (local_zero and remote_zero),'INVALID_INTENT_VARIANT')
         zero=local_zero or remote_zero
         schema=REMOTE_ZERO_KIND if remote_zero else LOCAL_ZERO_KIND if local_zero else KIND
@@ -188,6 +211,13 @@ class CoreIntentJournal:
         if worker:
             require(not zero, 'INVALID_INTENT_VARIANT')
             schema, marker_key = WORKER_KIND, 'worker_step_now'
+        if native_cpl is not None:
+            from runtime.mission.openrouter_cpl import OpenRouterCodingCPL
+
+            require(not zero and not worker and managed_effect is None
+                    and type(native_cpl) is OpenRouterCodingCPL, 'INVALID_INTENT_VARIANT')
+            native_cpl.require_start(self, warrant, operation, reservation)
+            schema, marker_key = NATIVE_CPL_KIND, 'native_cpl_step_now'
         principal = tx.context.principal
         require(tx.context.purpose is Capability.COMMIT, 'INVALID_INTENT_CONTEXT')
         self.ledger.core.require(principal, Capability.COMMIT, scope=self.ledger.scope)
@@ -207,24 +237,58 @@ class CoreIntentJournal:
                 and reservation.task_id == warrant.task_id
                 and reservation.request_digest == canonical_sha256(operation)
                 and reservation.risk_units > 0, 'RESERVATION_BINDING')
+        read_snapshot = None
+        if read_producer is not None or (type(operation['payload']) is dict
+                                         and operation['payload'].get('producer') == 'aioa.question.read.v1'):
+            from runtime.mission.modular_read import ReadHost, Review, SCHEMA
+            require(local_zero and managed_effect is None and warrant.operation_class == 'READ'
+                    and type(read_producer) is ReadHost and read_producer.journal is self
+                    and getattr(self, '_read_producer', None) is read_producer
+                    and operation['payload']['producer'] == SCHEMA and type(read_review) is Review
+                    and read_review.warrant == warrant and read_review.reservation == reservation
+                    and read_review.operation == canonical_json_bytes(operation), 'READ_PRODUCER_REQUIRED')
+            # This verified the same immutable transaction snapshot. Between
+            # here and the epoch check only the validated READ data is inspected.
+            checked = read_producer._verify(tx, read_review)
+            if session_search is not None:
+                read_snapshot = checked
         if worker:
             from runtime.mission.qualified_worker import verify_worker_operation
             verify_worker_operation(operation, warrant, reservation, principal)
         if zero:
-            classes=('GITHUB_CREATE_COMMIT_PR_V1',) if remote_zero else ('READ', 'WORKSPACE_WRITE', 'SANDBOX_EXEC',
-                    'DEPENDENCY_INSTALL', 'GIT_COMMIT', 'GIT_PUSH', 'GITHUB_DRAFT_PR', 'PORTABLE_RELEASE_ELASTIC_IP',
-                     'PORTABLE_REARM_DEMO_V1')
+            collaboration_remote = False
+            if remote_zero:
+                from runtime.mission.git_publish import (
+                    ARTIFACT_OPERATION_SCHEMA, COLLABORATION_OPERATION_CLASS, COLLABORATION_OPERATION_SCHEMA,
+                )
+
+                from runtime.mission.selected_publication import (
+                    OPERATION_CLASS as selected_class, QUALIFICATION_REQUIRED, require_review_operation,
+                )
+
+                if warrant.operation_class == selected_class:
+                    require_review_operation(operation, session_id=principal.actor_session_id, epoch=warrant.lease_epoch)
+                    # Qualification is a distinct source/host-bound actuator admission. A review payload grants none.
+                    require(False, QUALIFICATION_REQUIRED)
+                classes = ('GITHUB_CREATE_COMMIT_PR_V1', COLLABORATION_OPERATION_CLASS)
+                collaboration_remote = warrant.operation_class == COLLABORATION_OPERATION_CLASS
+            else:
+                classes = ('READ', 'WORKSPACE_WRITE', 'SANDBOX_EXEC', 'DEPENDENCY_INSTALL', 'GIT_COMMIT',
+                           'GIT_PUSH', 'GITHUB_DRAFT_PR', 'PORTABLE_RELEASE_ELASTIC_IP', 'PORTABLE_REARM_DEMO_V1')
             require(warrant.operation_class in classes
                     and warrant.money_reservation_id == 'NONE'
                     and warrant.authority_scope.monetary_ceiling.amount == 0
                     and reservation.money_nano == 0, 'LOCAL_ZERO_CONTRACT')
             payload = operation['payload']
             portable = not remote_zero and warrant.operation_class in ('PORTABLE_RELEASE_ELASTIC_IP', 'PORTABLE_REARM_DEMO_V1')
-            if portable:
+            if portable or collaboration_remote:
                 require(warrant.authority_scope.monetary_ceiling.currency == 'USD', 'LOCAL_ZERO_USD_REQUIRED')
             native_v3 = (not remote_zero and not portable
                          and payload.get('schema') == 'aioa.local-operation.v3')
-            expected_schema = ('aioa.github-remote-operation.v1' if remote_zero else
+            artifact_remote = remote_zero and payload.get('schema') == ARTIFACT_OPERATION_SCHEMA
+            expected_schema = (COLLABORATION_OPERATION_SCHEMA if collaboration_remote else
+                               ARTIFACT_OPERATION_SCHEMA if artifact_remote else
+                               'aioa.github-remote-operation.v1' if remote_zero else
                                'aioa.portable-rearm-operation.v1' if warrant.operation_class == 'PORTABLE_REARM_DEMO_V1' else
                                'aioa.portable-operation.v1' if portable else
                                'aioa.local-operation.v3' if native_v3 else 'aioa.local-operation.v2')
@@ -247,9 +311,41 @@ class CoreIntentJournal:
                         and re.fullmatch(r'[a-f0-9]{40}', payload['new_oid'])
                         and payload.get('new_oid') == payload.get('commit_sha'),
                         'LOCAL_ZERO_PHYSICAL_BINDING')
-            if remote_zero:
-                require(type(payload.get('repository_id')) is int and payload['repository_id']==1445911975,
-                    'GITHUB_REPOSITORY_DENIED')
+            if collaboration_remote:
+                from runtime.mission.github_collaboration import validate_collaboration_operation
+
+                validate_collaboration_operation(operation, principal.actor_session_id, warrant.lease_epoch)
+                require(reservation.risk_units == 1, 'GITHUB_RESOURCE_BINDING')
+            elif remote_zero:
+                from runtime.mission.git_publish import (
+                    AIOA_GITHUB_APP_ID, AIOA_GITHUB_INSTALLATION_ID, AIOA_REPOSITORY_ID, REPOSITORY,
+                    ARTIFACT_FIXTURE_REPOSITORY, ARTIFACT_FIXTURE_REPOSITORY_ID, DEMO_REPOSITORY_ID,
+                )
+
+                repository_id = ARTIFACT_FIXTURE_REPOSITORY_ID if artifact_remote else DEMO_REPOSITORY_ID
+                if not artifact_remote and payload.get('repository_id') == AIOA_REPOSITORY_ID:
+                    plan = payload.get('plan')
+                    require(payload.get('mode') == 'LIVE' and type(plan) is dict
+                            and plan.get('repository') == REPOSITORY
+                            and plan.get('repository_id') == AIOA_REPOSITORY_ID
+                            and plan.get('app_id') == AIOA_GITHUB_APP_ID
+                            and plan.get('installation_id') == AIOA_GITHUB_INSTALLATION_ID
+                            and type(plan.get('operation_id')) is str
+                            and re.fullmatch('[a-f0-9]{32}', plan['operation_id'])
+                            and plan.get('branch') == 'aioa/demo-' + plan['operation_id']
+                            and plan.get('base_ref') == 'main'
+                            and plan.get('draft') is True and plan.get('force') is False
+                            and plan.get('merge') is False, 'GITHUB_REPOSITORY_DENIED')
+                    repository_id = AIOA_REPOSITORY_ID
+                require(type(payload.get('repository_id')) is int and payload['repository_id'] == repository_id,
+                        'GITHUB_REPOSITORY_DENIED')
+                if artifact_remote:
+                    plan = payload.get('plan')
+                    require(payload.get('mode') == 'OFFLINE_FIXTURE' and type(plan) is dict
+                            and plan.get('schema') == 'aioa.github-artifact-plan.v1' and plan.get('scope') == 'TEST'
+                            and plan.get('repository') == ARTIFACT_FIXTURE_REPOSITORY
+                            and plan.get('repository_id') == repository_id,
+                            'GITHUB_ARTIFACT_FIXTURE_REQUIRED')
         else:
             require(reservation.request_id == warrant.money_reservation_id
                     and 0 < reservation.money_nano <= warrant.authority_scope.monetary_ceiling.amount * 10**9,
@@ -258,9 +354,9 @@ class CoreIntentJournal:
         gov._require(principal, Capability.COMMIT)
         require(reservation.model_id in principal.model_binding_ids, 'MODEL_BINDING_DENIED')
         now = gov._now()
-        before = gov._load(tx)
+        before = gov._load(tx) if read_snapshot is None else read_snapshot
         gov._epoch(before, warrant.lease_epoch)
-        row, existing = self._load(tx, warrant)
+        row, existing = self._verify_intent(tx, warrant, read_snapshot)
         if row is not None:
             require(existing['operation'] == operation
                     and existing['reservation'] == canonical_sha256(reservation), 'INTENT_BINDING')
@@ -273,33 +369,52 @@ class CoreIntentJournal:
         # resolution marker is malformed. No new START until reconciliation.
         require(not any(entry['state'] == 'UNKNOWN'
                         for entry in before['reservations'].values()), 'UNRESOLVED_INTENT')
-        rows = tx.scan(RecordKind.OPERATION, limit=1024)
+        if session_search is not None and payload.get('brave_month') is None:
+            from runtime.mission.owner_session_risk import pending_operations
+            rows = pending_operations(gov, tx)
+        else:
+            rows = tx.scan(RecordKind.OPERATION, limit=1024)
         require(len(rows) < 1024, 'INTENT_HISTORY_QUOTA')
         require(not any(r.payload.get('schema') in INTENT_KINDS and r.payload.get('resolution') is None
                         for r in rows), 'UNRESOLVED_INTENT')
-        if zero or worker:
+        if read_producer is not None and payload['brave_month'] is not None:
+            # START is the durable monthly debit. Include unresolved reservations after restart.
+            prior = (r.payload['operation']['payload'] for r in rows if r.payload.get('schema') == LOCAL_ZERO_KIND)
+            used = sum(p.get('producer') == SCHEMA and p.get('brave_month') == payload['brave_month']
+                       for p in prior)
+            require(type(payload['brave_limit']) is int and used < payload['brave_limit'], 'MOD_AGENT_SEARCH_QUOTA')
+        if zero or worker or native_cpl is not None:
             stored, approval = self.ledger.require_active_in_transaction(tx, warrant)
         else:
             stored, approval, active = self.ledger._load_unrevoked(tx, warrant)
             require(active == warrant and approval['consumption'] is None, 'WARRANT_INACTIVE')
         state = json.loads(canonical_json_bytes(before))
         gov._clock(state, now)
-        entry, _ = gov._reserve_state(state, reservation, warrant.lease_epoch, now)
+        window = None
+        if session_search is not None or (type(operation['payload']) is dict
+                                          and 'owner_session_read_v2' in operation['payload']):
+            require(local_zero and not worker and not remote_zero and read_producer is not None
+                    and read_review is not None and session_search is not None, 'INVALID_INTENT_BINDINGS')
+            window = (self, read_producer, read_review, session_search, operation)
+        entry, _ = gov._reserve_state(state, reservation, warrant.lease_epoch, now, read_window=window)
         require(entry['state'] == 'RESERVED', 'RESERVATION_INACTIVE')
         marker, _ = gov._dispatch_state(state, reservation.request_id, warrant.lease_epoch, now)
         require(marker['dispatch_now'], 'RESERVATION_INACTIVE')
         liability_id = 'intent-' + self._key(warrant)
         gov._unknown_state(state, reservation.request_id, warrant.lease_epoch,
                            canonical_sha256(liability_id), now)
-        approval['consumption'] = self.ledger._receipt(warrant)
-        self.ledger._save(tx, warrant, approval, stored)
+        if read_producer is not None:
+            self.ledger.consume_in_transaction(tx, warrant)
+        else:
+            approval['consumption'] = self.ledger._receipt(warrant)
+            self.ledger._save(tx, warrant, approval, stored)
         intent = {'schema': schema,
                   'warrant_digest': warrant.digest(), 'operation': operation,
                   'reservation': canonical_sha256(reservation), 'epoch': warrant.lease_epoch,
                   'outcome': Unknown(liability_id).to_dict(), 'liability_id': liability_id,
                   'resolution': None}
         self._save(tx, warrant, intent)
-        gov._write(tx, before, state, now)
+        gov._write(tx, before, state, now, managed_effect=managed_effect)
         return {marker_key: True, **self._public(intent)}
 
     def inspect(self, principal, warrant):
@@ -330,7 +445,7 @@ class CoreIntentJournal:
         return self._run(principal, Capability.COMMIT,
                          lambda tx: self.apply_resolution_in_transaction(tx, warrant, epoch, resolution))
 
-    def apply_resolution_in_transaction(self, tx, warrant, epoch, resolution):
+    def apply_resolution_in_transaction(self, tx, warrant, epoch, resolution, *, managed=None, read_review=None):
         """Apply independently verified truth inside the caller's existing tx."""
         require(tx.context.purpose is Capability.COMMIT, 'INVALID_INTENT_CONTEXT')
         self.ledger.core.require(tx.context.principal, Capability.COMMIT, scope=self.ledger.scope)
@@ -338,8 +453,23 @@ class CoreIntentJournal:
                 and resolution.operation_digest == warrant.operation_hash, 'UNRESOLVED_READBACK')
         gov = self.governor
         now = gov._now()
-        before = gov._load(tx); gov._epoch(before, epoch)
-        row, intent = self._load(tx, warrant)
+        if read_review is None:
+            before = gov._load(tx)
+            gov._epoch(before, epoch)
+            row, intent = self._load(tx, warrant)
+        else:
+            from threading import get_ident
+            from runtime.mission.modular_read import ReadHost, Review
+            producer = getattr(self, '_read_producer', None)
+            require(type(read_review) is Review and read_review.warrant == warrant and managed is None
+                    and type(producer) is ReadHost and producer.journal is self
+                    and producer._releasing == (read_review.key, get_ident())
+                    and 'owner_session_read_v2' in json.loads(read_review.operation)['payload'],
+                    'READ_PRODUCER_REQUIRED')
+            # Derive the snapshot here. A caller can never supply an older state.
+            before = producer._verify(tx, read_review)
+            gov._epoch(before, epoch)
+            row, intent = self._verify_intent(tx, warrant, before)
         if intent['resolution'] is not None:
             require(intent['resolution'] == resolution.to_dict(), 'RESOLUTION_CONFLICT')
             return self._public(intent)
@@ -354,9 +484,34 @@ class CoreIntentJournal:
             gov._release_state(state, entry, epoch)
             entry['evidence_digest'] = evidence_digest
         else:
-            gov._settle_state(state, reservation_id, epoch, evidence_digest)
+            entry, changed = gov._settle_state(state, reservation_id, epoch, evidence_digest)
+            if changed and 'owner_session_read_v2' in entry:
+                # A synchronous V2 Applied readback accounts for the provisional
+                # UNKNOWN of this exact START. No timeout/reconciliation refunds
+                # risk or erases a failure from another effect.
+                from threading import get_ident
+                from runtime.mission.modular_read import SCHEMA
+                producer = getattr(self, '_read_producer', None)
+                circuit = state['circuits'][entry['provider_id']]
+                key = canonical_sha256([SCHEMA, warrant.nonce])
+                if (intent['schema'] == LOCAL_ZERO_KIND and resolution.outcome.to_dict()['contract_type'] == 'Applied'
+                        and producer is not None and producer._releasing == (key, get_ident())
+                        and circuit['state'] == 'CLOSED' and circuit['failures'] == 1
+                        and before['reservations'][reservation_id]['state'] == 'UNKNOWN'):
+                    circuit['failures'] -= 1
         intent.update(outcome=resolution.outcome.to_dict(), resolution=resolution.to_dict())
-        self._save(tx, warrant, intent, row); gov._write(tx, before, state, now)
+        self._save(tx, warrant, intent, row)
+        managed_effect = None
+        if managed is not None:
+            from runtime.mission._guardian_sandbox import settlement_facts
+            from runtime.mission.jobs import _finish_offline_host_in_transaction, write_job
+
+            route, job, observation = managed
+            managed_effect = settlement_facts(tx, route, warrant, before, state, observation)
+            finished = json.loads(canonical_json_bytes(job))
+            _finish_offline_host_in_transaction(gov, tx, state, finished, now)
+            write_job(gov, tx, job, finished, now)
+        gov._write(tx, before, state, now, managed_effect=managed_effect)
         return self._public(intent)
 
     def delivery(self, principal, warrant):

@@ -1,0 +1,48 @@
+{
+  "schema": "aioa.ph-rapid-02.nosana-preparation.v1",
+  "work_recipe": {
+    "commit": "a666cace751febe208add6ea858e452e41f844bd",
+    "tree": "4a41db47eb70646c613cfc5630f559c5b8009301",
+    "profile": "BOUNDED_OFFLINE_INSPECTION"
+  },
+  "deployment": {
+    "name": "aioa-rapid-alpha-offline-canary",
+    "market": "__APPROVED_MARKET_ID__",
+    "autostart": false,
+    "replicas": 1,
+    "timeout": 30,
+    "strategy": "SIMPLE",
+    "job_definition": {
+      "version": "0.1",
+      "ops": [
+        {
+          "type": "container/run",
+          "id": "aioa-offline-qualification",
+          "args": {
+            "image": "__APPROVED_OCI_IMAGE_BY_DIGEST__",
+            "gpu": false
+          }
+        }
+      ]
+    }
+  },
+  "observer": {
+    "startup_deadline_seconds": 120,
+    "terminal_readback_required": true,
+    "settlement_readback_required": true
+  },
+  "budget_usd": {
+    "purchased": "10.00",
+    "invitation_excluded": "70.00",
+    "settled_net": "0.01",
+    "planning_available": "9.99",
+    "qualification": "2.00",
+    "infrastructure": "3.00",
+    "pilot_missions": "2.00",
+    "emergency_reserve": "2.99",
+    "canary_ceiling": "2.00",
+    "aggregate_hourly_ceiling": "1.00",
+    "soft_admission_fraction": "0.80"
+  },
+  "authorization": "HELD"
+}

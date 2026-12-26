@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Inert review material. No implicit authorizations for any subject. -->
+<policyconfig>
+  <action id="org.aioa.sparkhat.live44-h2-once">
+    <description>Authenticate the owner for a single isolated AIOA LIVE44 H2 test</description>
+    <message>Authenticate as the enrolled local owner for the exact LIVE44 H2 offer displayed by the protected agent</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>no</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

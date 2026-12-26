@@ -1,0 +1,17 @@
+[Unit]
+Description=AIOA spArkHAT Unified Private Runtime
+After=network.target
+
+[Service]
+Type=exec
+Environment=PYTHONNOUSERSITE=1
+ExecStart=/bin/sh "%h/.local/share/aioa-unified/releases/@TREE@/deploy/unified-aioa/launch.sh" "%h/.local/state/aioa-unified" @TREE@
+UMask=0077
+NoNewPrivileges=yes
+KillSignal=SIGINT
+TimeoutStopSec=45
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

@@ -4,16 +4,19 @@ The one-use OS-delivered bootstrap exists only on stdin and the anonymous pipe.
 No debug TCP port, HTML credential, query parameter, shell interpolation of a
 secret, browser extension or alternate frontend is involved. TLS stays enabled.
 """
+import errno
 import json
 import os
 import re
 import select
+import shutil
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -37,7 +40,7 @@ def launch(data,runtime_dir):
     ready=False
     try:
         child.stdin.write(json.dumps(data).encode()+b'\n');child.stdin.close()
-        if not select.select([child.stdout],[],[],30)[0]:raise ValueError('CONSOLE_OPEN_UNKNOWN_NO_RETRY')
+        if not select.select([child.stdout],[],[],120)[0]:raise ValueError('CONSOLE_OPEN_UNKNOWN_NO_RETRY')  # R12: launch wait must exceed the 45s startup handshake
         raw=child.stdout.readline(1025)
         if json.loads(raw).get('status')!='AIOA_CHROME_CONSOLE_OPENED':raise ValueError('CONSOLE_OPEN_UNKNOWN_NO_RETRY')
         ready=True
@@ -55,19 +58,58 @@ def cleanup_owned(process,*,group=False,timeout=5):
         else:process.kill()
         process.wait(timeout=timeout)
 
+
+@contextmanager
+def owned_chrome_profile(directory, *, prefix):
+    """Dispose only this session’s new profile without masking the original failure."""
+    profile = Path(tempfile.mkdtemp(prefix=prefix, dir=directory))
+    original = profile.lstat()
+
+    def remove():
+        for delay in (0.02, 0.1, 0.3, None):
+            try:
+                current = profile.lstat()
+                if (not stat.S_ISDIR(current.st_mode) or current.st_uid != os.getuid()
+                        or (current.st_dev, current.st_ino) != (original.st_dev, original.st_ino)):
+                    raise OSError("CHROME_PROFILE_OWNERSHIP_CHANGED")
+                if not shutil.rmtree.avoids_symlink_attacks:
+                    raise OSError("CHROME_PROFILE_REMOVAL_UNAVAILABLE")
+                shutil.rmtree(profile)
+                return
+            except FileNotFoundError:
+                if not profile.exists() and not profile.is_symlink():
+                    return
+                raise
+            except OSError as error:
+                if error.errno != errno.ENOTEMPTY or delay is None:
+                    raise
+                time.sleep(delay)
+
+    try:
+        yield str(profile)
+    except BaseException as error:
+        try:
+            remove()
+        except OSError:
+            error.add_note("CHROME_PROFILE_CLEANUP_FAILED")
+        raise
+    else:
+        remove()
+
+
 class Pipe:
     def __init__(self, write_fd, read_fd, *, on_event=None):
         if on_event is not None and not callable(on_event):
             raise ValueError('CHROME_EVENT_HANDLER')
         self.writer, self.reader, self.sequence, self.buffer = write_fd, read_fd, 0, b''
         self.on_event = on_event
-    def call(self,method,params=None,session=None):
+    def call(self,method,params=None,session=None,*,timeout=15):
         self.sequence+=1;identity=self.sequence
         command={'id':identity,'method':method,'params':params or {}}
         if session is not None:command['sessionId']=session
         raw=json.dumps(command).encode()+b'\0';sent=0
         while sent<len(raw):sent+=os.write(self.writer,raw[sent:])
-        deadline=time.monotonic()+15
+        deadline=time.monotonic()+timeout
         while True:
             # A ready pipe can be read just before the deadline, then this
             # process can be descheduled. Parse that reply before timing out;
@@ -104,9 +146,12 @@ def wait_for_document(pipe,session,url):
         time.sleep(.2)
     raise ValueError('CONSOLE_DOCUMENT_NOT_READY_NO_DELIVERY')
 
-def open_document(pipe,url):
+def open_document(pipe,url,*,startup_timeout=15):
     """Separate browser startup from private HTTPS navigation; never retry it."""
-    pipe.call('Browser.getVersion')
+    if startup_timeout == 15:
+        pipe.call('Browser.getVersion')
+    else:
+        pipe.call('Browser.getVersion',timeout=startup_timeout)
     target=pipe.call('Target.createTarget',{'url':'about:blank'})['targetId']
     session=pipe.call('Target.attachToTarget',{'targetId':target,'flatten':True})['sessionId']
     result=pipe.call('Page.navigate',{'url':url},session)
@@ -137,7 +182,7 @@ def run(data):
     state.mkdir(parents=True,mode=0o700,exist_ok=True);info=state.lstat()
     if not stat.S_ISDIR(info.st_mode) or state.is_symlink() or info.st_uid!=os.getuid() or info.st_mode&0o077:
         raise ValueError('PRIVATE_CHROME_PROFILE_REQUIRED')
-    with tempfile.TemporaryDirectory(prefix='chrome-',dir=state) as profile:
+    with owned_chrome_profile(state, prefix='chrome-') as profile:
         browser_read,parent_write=os.pipe();parent_read,browser_write=os.pipe()
         args=[str(executable),'--user-data-dir='+profile,'--remote-debugging-pipe','--no-first-run',
             '--no-default-browser-check','--disable-background-networking',
