@@ -32,8 +32,7 @@ GENERAL_PLAN_SCHEMA = {
     'properties': {
         'decision': {'type': 'string', 'enum': list(DECISIONS)},
         'message': {'type': 'string', 'enum': ['current', 'previous']},
-        'start': {'type': 'integer', 'minimum': 0, 'maximum': 4096},
-        'end': {'type': 'integer', 'minimum': 0, 'maximum': 4096},
+        'subject': {'type': 'string', 'maxLength': 200},
         'read_sources': {'type': 'boolean'},
         'metadata': {'type': 'array', 'maxItems': len(_METADATA_FIELDS),
                      'items': {'type': 'string', 'enum': list(_METADATA_FIELDS)}},
@@ -54,7 +53,7 @@ GENERAL_PLAN_SCHEMA = {
                          'items': {'type': 'string', 'enum': list(REQUIREMENTS)}},
         'language': {'type': 'string', 'enum': ['pl', 'en', 'other']},
     },
-    'required': ['decision', 'message', 'start', 'end', 'read_sources', 'metadata',
+    'required': ['decision', 'message', 'subject', 'read_sources', 'metadata',
                  'steps', 'constraints', 'requirements', 'language'],
     'additionalProperties': False,
 }
@@ -226,17 +225,19 @@ def admit_general_plan_diagnosed(proposal, current, previous=None,
     or proposal, so an invalid plan is distinguishable from a genuine
     clarification question (Codex orchestration audit 2026-12-12).
 
-    The search subject stays bound to a verbatim span of an owner message
-    (current, or the pending clarification's previous message), every step
+    The model formulates the query. Only historical offset proposals require
+    a literal owner span. For either representation, every step
     tool must be inside the turn grant, and owner constraints are unioned
     in by Core. The planner proposes; this admission plus Guardian/PEP at
     each tool call decide.
     """
     proposal = _legacy_to_general(proposal) or proposal
-    if type(proposal) is not dict or set(proposal) != set(GENERAL_PLAN_SCHEMA['required']):
+    required = set(GENERAL_PLAN_SCHEMA['required'])
+    if type(proposal) is not dict or set(proposal) not in (required, required - {'subject'} | {'start', 'end'}):
         return None, 'PLAN_INVALID_SCHEMA'
     decision, message = proposal['decision'], proposal['message']
-    start, end = proposal['start'], proposal['end']
+    generated = 'subject' in proposal
+    start, end = proposal.get('start', 0), proposal.get('end', 0)
     read, metadata = proposal['read_sources'], proposal['metadata']
     steps, constraints = proposal['steps'], proposal['constraints']
     requirements, language = proposal['requirements'], proposal['language']
@@ -280,26 +281,26 @@ def admit_general_plan_diagnosed(proposal, current, previous=None,
     merged = frozenset(name for name, value in constraints.items() if value) \
         | owner_constraints(owner_text)
     if decision in ('CHAT', 'NEEDS_SCOPE', 'PROTECTED_HELD'):
+        if generated and proposal['subject'] != '':
+            return None, 'PLAN_INVALID_SCHEMA'
         if (message, start, end, read, metadata, parsed_steps) != \
                 ('current', 0, 0, False, [], []):
             return None, 'PLAN_INVALID_SCHEMA'
         return GeneralPlan(decision, None, False, (), (), merged,
                            tuple(requirements), language), None
     text = current if message == 'current' else previous
-    if text is None or not 0 <= start < end <= len(text):
+    if text is None or not generated and not 0 <= start < end <= len(text):
         return None, 'PLAN_INVALID_RANGE'
     if not permits_public_planning(text) or conversation_only(text):
         if diagnostics is not None:
             diagnostics['subject_reason'] = 'PUBLIC_PLANNING_SCOPE'
         return None, 'PLAN_INVALID_SUBJECT'
-    # Tolerate a Unicode span that includes surrounding whitespace: the
-    # subject is the stripped verbatim span, still owner-bound.
-    subject = _bound_subject(text, start, end)
-    if (not subject or not subject.isprintable()
+    subject = proposal['subject'] if generated else _bound_subject(text, start, end)
+    if (type(subject) is not str or not subject.strip() or not subject.isprintable()
             or len(subject.encode()) > 200
-            or not any(char.isalnum() for char in subject)
-            or _ZENODO_SCOPE.search(_mask_quoted(subject, zenodo=True))
-            or _PROTECTED_TAIL.search(linguistic(_mask_quoted(subject, zenodo=True)))):
+            or not generated and (not any(char.isalnum() for char in subject)
+                                  or _ZENODO_SCOPE.search(_mask_quoted(subject, zenodo=True))
+                                  or _PROTECTED_TAIL.search(linguistic(_mask_quoted(subject, zenodo=True))))):
         if diagnostics is not None:
             diagnostics['subject_reason'] = 'UNBOUND_SPAN' if not subject else 'SUBJECT_NOT_ADMISSIBLE'
         return None, 'PLAN_INVALID_SUBJECT'
@@ -312,19 +313,14 @@ def admit_general_plan_diagnosed(proposal, current, previous=None,
                        result_limit=owner_result_limit(owner_text)), None
 
 def plan_invalid_reply(language, reason):
-    """Invalid plan is not a clarification question; say so, with the code."""
+    """Validator diagnostics belong to the local audit record only."""
     if language == 'pl':
-        return (f'Plan wyszukiwania był wadliwy ({reason}), więc nic nie '
-                'wykonałem i nie odczytałem żadnych źródeł. Spróbuj jeszcze '
-                'raz albo doprecyzuj temat jednym hasłem.')
-    return (f'The search plan was invalid ({reason}), so I executed nothing '
-            'and read no sources. Please retry or give one search term.')
+        return 'Nie udało mi się przygotować bezpiecznego wyszukiwania. Nie odczytałem żadnych źródeł.'
+    return 'I could not prepare a safe search. No sources were read.'
 
 
 def clarification_reply(language):
-    """Clarification is a normal conversation message, in the owner's language."""
+    """Ask about missing information without imposing a query format."""
     if language == 'pl':
-        return ('Doprecyzuj proszę temat wyszukiwania na Zenodo — jeden tytuł albo '
-                'hasło. Resztę polecenia mam zapisaną i dokończę je po twojej odpowiedzi.')
-    return ('Please specify one title or search term for Zenodo. I kept the rest of '
-            'your request and will finish it after your answer.')
+        return 'Doprecyzuj proszę, czego chcesz się dowiedzieć. Zachowałem pozostałą część pytania.'
+    return 'What would you like to find out? I kept the rest of your question.'

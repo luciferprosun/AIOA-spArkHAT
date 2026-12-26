@@ -308,11 +308,12 @@ def test_reloading_during_slot_acquisition_preserves_only_stop(hub, monkeypatch)
     statuses = []
 
     @contextmanager
-    def pause(*args):
+    def pause(*args, defer_claim=False):
+        assert defer_claim is False
         assert hub.ports.used.is_set() and not hub.q.modular.pending
         _, status = submit(hub, READ)
         statuses.append((status['state'], status['stop_available'], 'scope_digest' in status))
-        with original(*args) as op:
+        with original(*args, defer_claim=defer_claim) as op:
             yield op
 
     monkeypatch.setattr(profile, '_operation', pause)

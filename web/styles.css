@@ -1498,6 +1498,109 @@ html:has(body.mission-control) { scrollbar-color: #303b56 var(--cosmic-backgroun
   font-size: .94rem;
 }
 
+.direct-home .direct-internet {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: .25rem 1.15rem;
+}
+
+.direct-home .direct-internet label {
+  display: inline-flex;
+  align-items: center;
+  gap: .6rem;
+  min-height: 44px;
+  font-size: .94rem;
+  font-weight: 650;
+  color: var(--cosmic-text);
+  cursor: pointer;
+}
+
+.direct-home .direct-internet input {
+  flex: none;
+  width: 1.2rem;
+  height: 1.2rem;
+  margin: 0;
+  accent-color: var(--cosmic-primary);
+}
+
+.direct-home .direct-internet input:focus-visible {
+  outline: 2px solid var(--cosmic-primary);
+  outline-offset: 4px;
+}
+
+.direct-home .direct-internet p {
+  margin: 0;
+  font-size: .83rem;
+  line-height: 1.5;
+  color: var(--cosmic-muted);
+}
+
+.direct-home #direct-internet-state {
+  grid-column: 1 / -1;
+  color: var(--cosmic-warning);
+}
+
+.direct-home #direct-internet-state:empty {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .direct-home .direct-internet { grid-template-columns: minmax(0, 1fr); }
+}
+
+.modular-console.session-read {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .75rem;
+  padding: clamp(1rem, 3vw, 1.65rem);
+}
+.session-read > h1 { margin: 0; }
+.session-read > [role="status"] { line-height: 1.5; font-size: .92rem; }
+.session-read .composer-actions {
+  flex-flow: row wrap;
+  justify-content: flex-end;
+  gap: .65rem;
+}
+.session-read .composer-actions .hint { margin-right: auto; flex: 1 1 17rem; }
+.session-read .composer-actions button { min-width: 6rem; font-weight: 650; }
+.session-read button.button-danger {
+  color: #ffb6c1;
+  background: #371927;
+  border: 1px solid var(--cosmic-danger);
+}
+.session-read #assistant-submit:enabled {
+  background: var(--cosmic-primary);
+  border-color: var(--cosmic-primary);
+  color: var(--cosmic-background);
+}
+.session-read button:enabled { cursor: pointer; }
+.session-read .owner-actions button { border: 1px solid #6ba3cf; background: #172a46; }
+.session-read .owner-actions button:last-child { background: #194654; border-color: var(--cosmic-primary); }
+.session-read .direct-internet { border-top: 1px solid #31415b; padding-top: .55rem; }
+.session-read #read-funds {
+  margin: 0;
+  color: var(--cosmic-muted);
+  font-size: .88rem;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 640px) {
+  .modular-console.session-read { width: calc(100% - 1rem); margin-block: .5rem; gap: .6rem; }
+  .session-read .composer-actions .hint { flex-basis: 100%; }
+  .session-read .composer-actions button { flex: 1 1 5rem; min-width: 0; }
+  .session-read .chat-log, .session-read .message { padding: .65rem; }
+}
+.session-read .message details { margin-top: .75rem; }
+.session-read pre {
+  max-height: 18rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: .8rem;
+}
+.session-read .chat-log:empty { display: none; }
+.session-read .message a { color: var(--cosmic-primary); }
+
 .direct-home .modular-model-controls label {
   flex: 1 1 18rem;
   min-width: 0;

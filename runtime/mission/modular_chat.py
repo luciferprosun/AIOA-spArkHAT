@@ -27,7 +27,7 @@ from runtime.mission.agent_identity import InvocationRole
 from runtime.mission.model_entrypoint import InvocationPhase, ModelEntrypoint, release_identity
 from runtime.mission.modular_agent_policy import PROMPT_BYTES as AUTO_PROMPT_BYTES
 from runtime.mission.modular_agent_policy import (
-    SESSION_EXCHANGES, PublicReadScope, context_window, github_url,
+    SESSION_EXCHANGES, PublicReadScope, answer_language, context_window, github_url,
 )
 from runtime.mission.modular_agent_usage import AgentUsage
 from runtime.mission.modular_hsce import Outcome, Relation, TaskFrame
@@ -1352,17 +1352,17 @@ class ModularChat:
                 transport = ModelEntrypoint.prepare(
                     ExactRequest('openrouter', model, (
                         ChatMessage('system', 'Plan a read-only public search for a compound natural-language '
-                                    'request in Polish or English. Compound instructions are normal: extract '
-                                    'one exact search subject as a code-point range in the decoded current or '
-                                    'previous message (exclusive end), list ordered steps using only '
+                                    'request in Polish or English. Interpret the current question and any '
+                                    'pending clarification. Formulate your own concise public query in subject '
+                                    '(up to 200 UTF-8 bytes). List ordered steps using only '
                                     'zenodo_search, web_search, web_fetch and synthesize, record owner '
                                     'constraints (no files, no GitHub, no download) and answer requirements '
                                     '(title, year, DOI, link, abstract summary, latest version, assumptions, '
                                     'findings, status if the read fails). Reading the record or abstract means '
                                     'read_sources true with a web_fetch read_record step. Use NEEDS_SCOPE only '
-                                    'when no single subject can be identified, PROTECTED_HELD when the request '
+                                    'when essential information is missing, PROTECTED_HELD when the request '
                                     'asks for a protected effect, and CHAT for ordinary discussion. For CHAT, '
-                                    'NEEDS_SCOPE or PROTECTED_HELD use current, zero offsets, false, empty '
+                                    'NEEDS_SCOPE or PROTECTED_HELD use current, empty subject, false, empty '
                                     'metadata and no steps. Never propose effects.'),
                         ChatMessage('user', json.dumps(search_input, ensure_ascii=False)),
                     ), 256, max_input_tokens=16384, max_response_bytes=8192, timeout_seconds=8,
@@ -1537,7 +1537,7 @@ class ModularChat:
                     search_metadata = plan.metadata if plan else ()
                     if plan and 'year' in plan.requirements and 'publication_date' not in search_metadata:
                         search_metadata = (*search_metadata, 'publication_date')
-                    if zenodo_query and not preceding_search:
+                    if zenodo_query and not preceding_search and 'subject' not in proposal:
                         from runtime.mission.intent_planner import qualified_subject
 
                         zenodo_query, agent_turn.topic_terms = qualified_subject(prompt, zenodo_query)
@@ -1588,8 +1588,9 @@ class ModularChat:
                                      'That request carries a protected effect, so it is '
                                      'HELD pending your explicit consent.')
                         else:
-                            agent_state = 'PLAN_INVALID'
-                            reply = plan_invalid_reply(language, plan_reason or 'PLAN_INVALID_SCHEMA')
+                            agent_state = ('PLAN_FAILED' if plan_reason == 'PLAN_INVALID_SUBJECT'
+                                           or type(proposal) is dict and 'subject' in proposal else 'PLAN_INVALID')
+                            reply = plan_invalid_reply(answer_language(prompt), plan_reason)
                     elif preceding_search:
                         owner_request = json.dumps({'previous': preceding_search.message, 'current': prompt},
                                                    ensure_ascii=False)
@@ -1933,6 +1934,8 @@ class ModularChat:
                     elif not (download_scope or pdf_followup):
                         self.verified_sources.pop(session, None)
                 response = {**record, 'reply': reply, 'history_turns': len(history)}
+                if planned_search and outcome == 'PLAN_FAILED':
+                    response['read_plan'] = {'decision': 'INVALID', 'reason': 'PLAN_FAILED'}
                 if planned_search and outcome == 'NEEDS_SCOPE':
                     response['reason'] = 'ZENODO_QUERY_SELECTION_REQUIRED'
                     if clarify_search:

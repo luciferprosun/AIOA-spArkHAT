@@ -10407,8 +10407,8 @@
     },
     "runtime/webapp.py": {
       "path": "runtime/webapp.py",
-      "git_blob": "11488c22f44d3809e3bcef3bb0ea928a658e5ef2",
-      "sha256": "377ab9137e18612e73df1123ebb1d675b40eccaeb5bf85d93a1c5de6c331ad35",
+      "git_blob": "47b31f65b23e8d7da14a3f43fdcb3376a44f1ec5",
+      "sha256": "e71a54414c9b21a99a4c36e782bc4d35c4acd2aae62e56fbe6801aa93b832c50",
       "definitions": [
         {
           "name": "_coding_mission_purpose",
@@ -11064,8 +11064,8 @@
         "worker.start",
         "write_json"
       ],
-      "call_site_count": 1183,
-      "call_sites_sha256": "ea89a99080383caf2b402a9053a512649b0c372bfdcc1dc34c9abb0dad953adb"
+      "call_site_count": 1182,
+      "call_sites_sha256": "f2ef8752239630e288319953ce1124d8e4a9c86a43a9796f23a66ed4caac6dce"
     },
     "runtime/mission/patch_capsule.py": {
       "path": "runtime/mission/patch_capsule.py",
@@ -11389,8 +11389,8 @@
     },
     "runtime/mission/intent.py": {
       "path": "runtime/mission/intent.py",
-      "git_blob": "a5e25d4a7d30399a8d24cf54f2edae3c20020a2b",
-      "sha256": "e71f5fd91e8ff9fc762d4ea7efa8a8c08bffd9afb859dcee9745638279c5b5ee",
+      "git_blob": "076722f4a1a2fc36aba15d68db071081b90dba51",
+      "sha256": "fb2825fe7d9f1cf3c4b25ad20391829d9e5ca5978c4172461d58e89fc8a79369",
       "definitions": [
         {
           "name": "_worker_no_post",
@@ -11417,72 +11417,80 @@
           "line": 79
         },
         {
+          "name": "_read_snapshot",
+          "line": 82
+        },
+        {
+          "name": "_verify_intent",
+          "line": 98
+        },
+        {
           "name": "_save",
-          "line": 125
+          "line": 146
         },
         {
           "name": "_public",
-          "line": 141
+          "line": 162
         },
         {
           "name": "start",
-          "line": 145
+          "line": 166
         },
         {
           "name": "start_in_transaction",
-          "line": 149
+          "line": 170
         },
         {
           "name": "start_local_zero",
-          "line": 160
+          "line": 181
         },
         {
           "name": "start_remote_zero",
-          "line": 169
+          "line": 190
         },
         {
           "name": "start_paid_worker",
-          "line": 178
+          "line": 199
         },
         {
           "name": "_start_in_transaction",
-          "line": 183
+          "line": 204
         },
         {
           "name": "inspect",
-          "line": 383
+          "line": 420
         },
         {
           "name": "reconcile",
-          "line": 390
+          "line": 427
         },
         {
           "name": "apply_resolution_in_transaction",
-          "line": 411
+          "line": 448
         },
         {
           "name": "delivery",
-          "line": 451
+          "line": 517
         },
         {
           "name": "acknowledge_delivery",
-          "line": 461
+          "line": 527
         },
         {
           "name": "read",
-          "line": 384
+          "line": 421
         },
         {
           "name": "read",
-          "line": 399
+          "line": 436
         },
         {
           "name": "read",
-          "line": 453
+          "line": 519
         },
         {
           "name": "change",
-          "line": 462
+          "line": 528
         }
       ],
       "symbolic_callees": [
@@ -11500,6 +11508,7 @@
         "callable",
         "canonical_json_bytes",
         "canonical_sha256",
+        "get_ident",
         "getattr",
         "gov._clock",
         "gov._dispatch_state",
@@ -11520,10 +11529,13 @@
         "p.get",
         "payload.get",
         "payload[data].endswith",
+        "pending_operations",
         "plan.get",
+        "producer._verify",
         "r.payload.get",
         "re.fullmatch",
         "read_producer._verify",
+        "records.append",
         "require",
         "require_review_operation",
         "resolution.outcome.to_dict",
@@ -11535,10 +11547,10 @@
         "self._run",
         "self._save",
         "self._start_in_transaction",
+        "self._verify_intent",
         "self.apply_resolution_in_transaction",
         "self.governor._epoch",
         "self.governor._load",
-        "self.governor._load()[data].get",
         "self.ledger._check",
         "self.ledger._load",
         "self.ledger._load_unrevoked",
@@ -11552,6 +11564,7 @@
         "self.verifier",
         "set",
         "settlement_facts",
+        "snapshot[data].get",
         "state[data].get",
         "sum",
         "tx.get",
@@ -11565,8 +11578,8 @@
         "warrant.digest",
         "write_job"
       ],
-      "call_site_count": 275,
-      "call_sites_sha256": "d206496b20dac7191a3d273b3df4b5e871b534beefafdd29a9346da6d5536542"
+      "call_site_count": 302,
+      "call_sites_sha256": "a506a6a2fb9e3ec9894974459c472123e7e944fcbf0e39eb39b392a096244b9e"
     },
     "runtime/mcp_bridge/github_remote.py": {
       "path": "runtime/mcp_bridge/github_remote.py",
@@ -17350,8 +17363,8 @@
     },
     "runtime/meta_hackathon/runtime_adapter.py": {
       "path": "runtime/meta_hackathon/runtime_adapter.py",
-      "git_blob": "b3792b12535f94f17b24a7726007bf09ddce12e2",
-      "sha256": "443c5a46040537eb694dce73513900c7bafa6c1ba3d8699095b577a58d3f6d5b",
+      "git_blob": "c80628c1c61d393528c97ad4ce9f4553d10822e2",
+      "sha256": "41ba769707edaaabd4a6ef84e684d5481f3179f67ee8576e0d4075955917b46d",
       "definitions": [
         {
           "name": "__getattr__",
@@ -17359,131 +17372,131 @@
         },
         {
           "name": "sealed_source_path",
-          "line": 286
+          "line": 289
         },
         {
           "name": "current_source",
-          "line": 300
+          "line": 312
         },
         {
           "name": "OfflineMetaComposition",
-          "line": 328
+          "line": 340
         },
         {
           "name": "_desktop_operator_uid",
-          "line": 415
+          "line": 427
         },
         {
           "name": "NativeMobileComposition",
-          "line": 445
+          "line": 457
         },
         {
           "name": "__init__",
-          "line": 329
+          "line": 341
         },
         {
           "name": "enable_unified",
-          "line": 370
+          "line": 382
         },
         {
           "name": "close",
-          "line": 406
+          "line": 418
         },
         {
           "name": "__init__",
-          "line": 452
+          "line": 464
         },
         {
           "name": "_initialize",
-          "line": 565
+          "line": 577
         },
         {
           "name": "_record_initial_admission",
-          "line": 693
+          "line": 705
         },
         {
           "name": "readiness",
-          "line": 704
+          "line": 716
         },
         {
           "name": "operator_principal",
-          "line": 708
+          "line": 720
         },
         {
           "name": "_chat_authority",
-          "line": 723
+          "line": 735
         },
         {
           "name": "_chat_credit_authority",
-          "line": 743
+          "line": 755
         },
         {
           "name": "qualify_tls",
-          "line": 765
+          "line": 777
         },
         {
           "name": "_require_qualified_operator",
-          "line": 812
-        },
-        {
-          "name": "public_settings",
-          "line": 818
-        },
-        {
-          "name": "model_calls",
           "line": 824
         },
         {
-          "name": "operator_auth_status",
+          "name": "public_settings",
           "line": 830
         },
         {
+          "name": "model_calls",
+          "line": 836
+        },
+        {
+          "name": "operator_auth_status",
+          "line": 842
+        },
+        {
           "name": "renew_operator",
-          "line": 845
+          "line": 857
         },
         {
           "name": "_renew_foundation",
-          "line": 918
+          "line": 930
         },
         {
           "name": "operator_request",
-          "line": 994
+          "line": 1006
         },
         {
           "name": "_operator_request",
-          "line": 1003
+          "line": 1015
         },
         {
           "name": "_close_native",
-          "line": 1079
+          "line": 1091
         },
         {
           "name": "close",
-          "line": 1137
+          "line": 1149
         },
         {
           "name": "fixture",
-          "line": 351
+          "line": 363
         },
         {
           "name": "record",
-          "line": 696
+          "line": 708
         },
         {
           "name": "inspect",
-          "line": 1066
+          "line": 1078
         },
         {
           "name": "record",
-          "line": 968
+          "line": 980
         },
         {
           "name": "revoke",
-          "line": 1058
+          "line": 1070
         },
         {
           "name": "record",
-          "line": 892
+          "line": 904
         }
       ],
       "symbolic_callees": [
@@ -17517,7 +17530,6 @@
         "Pairing().owner",
         "Path",
         "Path().absolute",
-        "Path().is_absolute",
         "Path().lstat",
         "Path().read_text",
         "Path().resolve",
@@ -17530,7 +17542,6 @@
         "advisory_dispatch",
         "any",
         "authentication.get",
-        "base.is_symlink",
         "base64.b64encode",
         "base64.b64encode().decode",
         "bind_native_coding",
@@ -17591,15 +17602,20 @@
         "models.add",
         "models.discard",
         "models.update",
+        "name.split",
+        "name.startswith",
         "object",
         "op.startswith",
         "os.close",
         "os.fdopen",
+        "os.fspath",
         "os.fstat",
         "os.fsync",
         "os.getpid",
         "os.getuid",
+        "os.lstat",
         "os.open",
+        "os.path.join",
         "os.read",
         "partial",
         "path.exists",
@@ -17687,6 +17703,7 @@
         "ssl.create_default_context",
         "startup_observation",
         "stat.S_ISDIR",
+        "stat.S_ISLNK",
         "stat.S_ISREG",
         "state.exists",
         "state.is_symlink",
@@ -17722,8 +17739,8 @@
         "worker.is_alive",
         "x509.load_der_x509_certificate"
       ],
-      "call_site_count": 573,
-      "call_sites_sha256": "656b65f5ff9e1f2e160011a84223ae4cb44e669a7684147b6ad6f391ba8609e5"
+      "call_site_count": 577,
+      "call_sites_sha256": "2ac26c12c8959cb02b5566fbe07f1ba75bd59de4537e66e0455ec5d6c75b560e"
     },
     "runtime/mission/dependency_lock.py": {
       "path": "runtime/mission/dependency_lock.py",
@@ -21938,6 +21955,6 @@
     "DUPLICATE_VERIFIED": 16,
     "EXCLUDED_UNSAFE": 2
   },
-  "current_target_binding_note": "NZ13 explicit local REARM current blob/AST identities only: closed policy5 uses the same Core write port, durable executor ACK and independent full readback. Focused 98-case Core/SQLite/guard/ACK controls passed sequentially on Python3.12 and3.11 on working map fabb74f9dd88c81610bb769abad533798aaca5b8d249708bf487377ac61bc979. These current identities do not qualify product physical INIT, policy5 STARTED no-release, source-hidden installed artifacts, Native, model/provider inference or full69 parity. Historical69 assessments/source/MIT remain unchanged; final exact-SHA qualification and owner publication gates are separate. G08 Task2 refreshes only runtime_adapter current blob/AST identity after extending the existing source fence with the recomputed finite F11 physical/Core closure. File equality, focused tests and this metadata do not activate Native/Portable factories or qualify full/product/installed/model gates; historical69 assessments, original source SHA and MIT attribution remain unchanged. Native coding admission Task1 refreshes only the two existing Native modules current blob/AST identities: explicit closed host configV2 retains a same-composition registry and derives model eligibility at the original Core constructor. V1 and the chat/host exclusion remain; eligibility supplies no selection, approval, spending, model call or LIVE certification. Shared S2, S3-S5, physical Native and final Master qualification remain separate. All69 historical source/blob/MIT assessments and source_modules are unchanged. Integrated B704 and bounded mobile denial correction: updated exact target blobs and static call sites. Behavioral scope retains each recorded evidence boundary. Core redaction imports use the shared dependency-free policy. Target blobs and static call sites are current for that import-only change. Final repair_validation import ordering within the same module dependencies. E18 updates the exact CodingTasks and Native authority target identities for the staged START and CONTROL fixes. E18 corrective qualification defers Native host configuration import until explicit Native use. LIVE-32 reconciles target identities against integration base a7c54b326299dfb407fe46fd3253edbeb1b749a7 and the final coding-contract validation change. The historical source identities and dispositions retain their original scope. See NZ12_TARGET_BINDINGS_LIVE32.md for reviewed target anchors and boundaries. LIVE-33 updates runtime_adapter for the expanded finite source closure and ProviderManager for the strict legacy generation check before request access. The historical mapping and its disposition remain unchanged. See LIVE33_MODEL_BOUNDARY.md. LIVE44 S3-09 refreshes the runtime/main.py and runtime/meta_hackathon/runtime_adapter.py target identities, definitions and call sites after Spark integration. The 69 original source modules, historical assessments and MIT attribution remain unchanged. These identities grant no LIVE permission. LIVE44 S3-18 refreshes runtime/main.py and runtime/webapp.py target blobs, definitions and calls for the private Chromium chat. Source provenance, assessments and authorization are unchanged. LIVE44 Stage III release fix records the guarded owner READ entry, loopback and profile checks, and five additions to the existing source seal. The original 69 assessments, source and MIT attribution remain unchanged. No execution or release authority is granted. Stage III 13C adds owner_private_search.py to the source seal. Only the current runtime_adapter.py Git blob and SHA-256 change. All call sites, historical assessments and source attribution remain unchanged. No execution rights are added.",
+  "current_target_binding_note": "NZ13 explicit local REARM current blob/AST identities only: closed policy5 uses the same Core write port, durable executor ACK and independent full readback. Focused 98-case Core/SQLite/guard/ACK controls passed sequentially on Python3.12 and3.11 on working map fabb74f9dd88c81610bb769abad533798aaca5b8d249708bf487377ac61bc979. These current identities do not qualify product physical INIT, policy5 STARTED no-release, source-hidden installed artifacts, Native, model/provider inference or full69 parity. Historical69 assessments/source/MIT remain unchanged; final exact-SHA qualification and owner publication gates are separate. G08 Task2 refreshes only runtime_adapter current blob/AST identity after extending the existing source fence with the recomputed finite F11 physical/Core closure. File equality, focused tests and this metadata do not activate Native/Portable factories or qualify full/product/installed/model gates; historical69 assessments, original source SHA and MIT attribution remain unchanged. Native coding admission Task1 refreshes only the two existing Native modules current blob/AST identities: explicit closed host configV2 retains a same-composition registry and derives model eligibility at the original Core constructor. V1 and the chat/host exclusion remain; eligibility supplies no selection, approval, spending, model call or LIVE certification. Shared S2, S3-S5, physical Native and final Master qualification remain separate. All69 historical source/blob/MIT assessments and source_modules are unchanged. Integrated B704 and bounded mobile denial correction: updated exact target blobs and static call sites. Behavioral scope retains each recorded evidence boundary. Core redaction imports use the shared dependency-free policy. Target blobs and static call sites are current for that import-only change. Final repair_validation import ordering within the same module dependencies. E18 updates the exact CodingTasks and Native authority target identities for the staged START and CONTROL fixes. E18 corrective qualification defers Native host configuration import until explicit Native use. LIVE-32 reconciles target identities against integration base a7c54b326299dfb407fe46fd3253edbeb1b749a7 and the final coding-contract validation change. The historical source identities and dispositions retain their original scope. See NZ12_TARGET_BINDINGS_LIVE32.md for reviewed target anchors and boundaries. LIVE-33 updates runtime_adapter for the expanded finite source closure and ProviderManager for the strict legacy generation check before request access. The historical mapping and its disposition remain unchanged. See LIVE33_MODEL_BOUNDARY.md. LIVE44 S3-09 refreshes the runtime/main.py and runtime/meta_hackathon/runtime_adapter.py target identities, definitions and call sites after Spark integration. The 69 original source modules, historical assessments and MIT attribution remain unchanged. These identities grant no LIVE permission. LIVE44 S3-18 refreshes runtime/main.py and runtime/webapp.py target blobs, definitions and calls for the private Chromium chat. Source provenance, assessments and authorization are unchanged. LIVE44 Stage III release fix records the guarded owner READ entry, loopback and profile checks, and five additions to the existing source seal. The original 69 assessments, source and MIT attribution remain unchanged. No execution or release authority is granted. Stage III 13C adds owner_private_search.py to the source seal. Only the current runtime_adapter.py Git blob and SHA-256 change. All call sites, historical assessments and source attribution remain unchanged. No execution rights are added. S3-SOLO-14E refreshes the current runtime_adapter.py source seal and the intent.py CoreIntentJournal bindings for successive authorized READs. All 69 source assessments, attribution and execution permissions remain unchanged. The 14E path check inspects the actual file type of every component on each use. The bound 14E session policy ships with its runtime module under the existing read-only browser mount. 14E closes the existing READ capture before readiness response delivery. This refreshes webapp.py identity without changing module permissions. 14E S3-PLANNER-FINAL includes the native session tool contract in the runtime source set. All module permissions are unchanged.",
   "nz12_binding_before_nz13_sha256": "cfca6195089170934076cd15ac80a5b26786e947338b089dd75926d545b971b2"
 }

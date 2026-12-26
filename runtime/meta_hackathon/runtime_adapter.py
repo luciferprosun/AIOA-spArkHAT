@@ -155,6 +155,9 @@ SOURCE_FILES += ('runtime/browser_agent/public_navigation.py', 'runtime/tools/pu
                  'runtime/mission/owner_public_read.py',
                  'runtime/mission/owner_public_search.py', 'runtime/mission/owner_search_live.py',
                  'runtime/mission/owner_search_scope.py', 'runtime/mission/owner_private_search.py',
+                 'runtime/mission/owner_session_ledger.py', 'runtime/mission/owner_session_search.py',
+                 'runtime/mission/owner_session_risk.py', 'runtime/mission/owner_session_tools.py',
+                 'runtime/mission/OPR-PRIVATE-001-v2.md',
                  'runtime/providers/openrouter_catalog.py',
                  'runtime/mission/modular_connect.py', 'runtime/mission/question.py',
                  'runtime/mission/modular_capabilities.py', 'runtime/mission/modular_intent.py',
@@ -284,17 +287,26 @@ SOURCE_FILES += ('runtime/browser_agent/sparkhat_browser/__init__.py',
                  'runtime/browser_agent/sparkhat_browser/session_urls.py')
 
 def sealed_source_path(relative, *, root=None):
-    """Fixed source list only; reject links before any source content read."""
-    base = Path(root or ROOT).absolute()
-    parts = Path(relative).parts
-    if base.is_symlink() or Path(relative).is_absolute() or any(p in ('.','..') for p in parts):
+    """Check the root and every component on each use, including the final file."""
+    base = ROOT if root is None else Path(root).absolute()
+    name = os.fspath(relative)
+    parts = name.split(os.sep)
+    if name.startswith(os.sep) or '..' in parts:
         raise ValueError('META_SOURCE_PATH_DENIED')
-    path = base
+    path = os.fspath(base)
+    mode = os.lstat(path).st_mode
+    if stat.S_ISLNK(mode):
+        raise ValueError('META_SOURCE_PATH_DENIED')
     for piece in parts:
-        path = path/piece
-        if path.is_symlink():raise ValueError('META_SOURCE_SYMLINK_DENIED')
-    if not stat.S_ISREG(path.lstat().st_mode):raise ValueError('META_SOURCE_TYPE_DENIED')
-    return path
+        if piece in ('', '.'):
+            continue
+        path = os.path.join(path, piece)
+        mode = os.lstat(path).st_mode
+        if stat.S_ISLNK(mode):
+            raise ValueError('META_SOURCE_SYMLINK_DENIED')
+    if not stat.S_ISREG(mode):
+        raise ValueError('META_SOURCE_TYPE_DENIED')
+    return Path(path)
 
 
 def current_source(*, openrouter_coding=False, expected_files=None):

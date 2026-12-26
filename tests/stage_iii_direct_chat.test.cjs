@@ -22,6 +22,11 @@ class Element {
     this.fields = {};
   }
   append(...items) { this.children.push(...items); }
+  insertBefore(child, reference) {
+    const i = this.children.indexOf(reference);
+    assert.ok(i >= 0);
+    this.children.splice(i, 0, child);
+  }
   replaceChildren(...items) { this.children = items; }
   add(item) { this.append(item); }
   addEventListener(type, fn) { this.handlers[type] = fn; }
@@ -120,6 +125,94 @@ test('standard home only loads local status until the owner requests the catalog
   assert.equal(t.promptInput.value, '');
 });
 
+test('Internet is a local choice, never permission to send a held prompt through Direct Chat', async () => {
+  const t = await page();
+  const box = t.nodes().find(el => el.id === 'direct-internet');
+  assert.equal(t.nodes().filter(el => el.type === 'checkbox').length, 1);
+  assert.equal(box.checked, false);
+  assert.equal(box.disabled, false);
+  assert.equal(box.autocomplete, 'off');
+  assert.ok(t.find('Internet w czacie'));
+  assert.ok(t.nodes().some(el => el.id === 'direct-internet-terms'
+    && el.textContent.includes('OpenRouter') && el.textContent.includes('0,0336896 USD')));
+  await t.choose();
+  t.promptInput.value = 'Jak powstają zorze polarne?';
+  t.promptInput.fire('input');
+  assert.equal(t.send.disabled, false);
+  const routes = () => t.calls.map(([url]) => url);
+  for (let i = 0; i < 2; i++) {
+    box.checked = true;
+    box.fire('change');
+    assert.equal(t.send.disabled, true);
+    assert.equal(t.refresh.disabled, true);
+    assert.equal(t.select.disabled, true);
+    assert.ok(t.nodes().some(el => el.id === 'direct-internet-state' && /wstrzymany/.test(el.textContent)));
+    await t.refresh.fire('click');
+    t.send.disabled = false;
+    await t.composer.fire('submit');
+    assert.equal(t.send.disabled, true);
+    assert.equal(t.promptInput.value, 'Jak powstają zorze polarne?');
+    assert.equal(t.messages.length, 0);
+    box.checked = false;
+    box.fire('change', false);
+    assert.equal(box.checked, true);
+    box.checked = false;
+    box.fire('change');
+    assert.equal(t.send.disabled, false);
+    assert.equal(t.refresh.disabled, false);
+    assert.equal(t.promptInput.value, 'Jak powstają zorze polarne?');
+    assert.deepEqual(routes(), ['/api/mod/status', '/api/mod/models']);
+  }
+  await t.composer.fire('submit');
+  assert.deepEqual(routes(), ['/api/mod/status', '/api/mod/models', '/api/mod/chat']);
+  assert.deepEqual(t.calls.at(-1)[1], {mode:'DIRECT_CHAT', id, model, prompt:'Jak powstają zorze polarne?'});
+});
+
+test('no inherited checkbox, restricted profile, URL, STOP or synthetic change can authorize a search', async () => {
+  const t = await page({pathname: '/index.html'});
+  const box = t.nodes().find(el => el.id === 'direct-internet');
+  box.checked = true;
+  box.fire('change', false);
+  assert.equal(box.checked, false);
+  box.checked = true;
+  box.fire('change');
+  t.promptInput.value = 'https://example.org';
+  t.promptInput.fire('input');
+  await t.composer.fire('submit');
+  await t.find('STOP').fire('click');
+  await t.composer.fire('submit');
+  assert.deepEqual(t.calls.map(([url]) => url), ['/api/mod/status', '/api/mod/stop']);
+  assert.equal(box.checked, true);
+  assert.equal(t.send.disabled, true);
+  assert.equal(t.promptInput.value, 'https://example.org');
+  const fresh = await page();
+  assert.equal(fresh.nodes().find(el => el.id === 'direct-internet').checked, false);
+  for (const opts of [{pathname: '/console'}, {profile: 'UNKNOWN'}, {profile: 'OWNER_PRIVATE_SEARCH_V1'}]) {
+    const other = await page(opts);
+    assert.equal(other.nodes().some(el => el.id === 'direct-internet'), false);
+  }
+  const unavailable = await page({ready: 'HELD'});
+  assert.equal(unavailable.nodes().find(el => el.id === 'direct-internet').disabled, true);
+});
+
+test('changing the choice cannot relabel a paid operation already in flight', async () => {
+  let finish;
+  const t = await page({reply: () => new Promise(resolve => { finish = resolve; })});
+  const box = t.nodes().find(el => el.id === 'direct-internet');
+  await t.choose();
+  t.promptInput.value = 'Ordinary turn';
+  const turn = t.composer.fire('submit');
+  assert.equal(box.disabled, true);
+  box.checked = true;
+  box.fire('change');
+  assert.equal(box.checked, false);
+  finish({model, reply: 'OK', state: 'LIVE', cost_usd: '0'});
+  await turn;
+  assert.equal(box.disabled, false);
+  assert.equal(box.checked, false);
+  assert.deepEqual(t.calls.map(([url]) => url), ['/api/mod/status', '/api/mod/models', '/api/mod/chat']);
+});
+
 test('missing readiness or unknown profile cannot dispatch a model request', async () => {
   for (const overrides of [{ready: 'HELD'}, {ready: null}, {profile: 'UNKNOWN'}]) {
     const t = await page(overrides);
@@ -133,7 +226,7 @@ test('missing readiness or unknown profile cannot dispatch a model request', asy
 });
 
 test('the dedicated READ host retains its own admission path', async () => {
-  for (const profile of ['OWNER_PUBLIC_SEARCH_V1', 'OWNER_PUBLIC_READ_V1']) {
+  for (const profile of ['OWNER_PUBLIC_SEARCH_V1', 'OWNER_PUBLIC_READ_V1', 'OWNER_PRIVATE_SEARCH_V1']) {
     const t = await page({profile});
     assert.deepEqual(t.mounts, [profile]);
     assert.equal(t.calls.length, 1);

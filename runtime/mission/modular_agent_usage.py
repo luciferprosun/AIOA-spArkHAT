@@ -1,6 +1,6 @@
 """Reserve native AUTO usage in the existing durable turn claim."""
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, Inexact, localcontext
 from itertools import chain
 import json
 import os
@@ -9,6 +9,9 @@ import stat
 from threading import RLock
 
 from providers.exact import ExactCallError
+
+SESSION_SEARCH = 'OWNER_SESSION_SEARCH_V2'
+SEARCH_PROFILES = ('OWNER_PUBLIC_SEARCH_V1', 'OWNER_PRIVATE_SEARCH_V1', SESSION_SEARCH)
 
 
 def _limit(name, *, integer=False):
@@ -21,6 +24,14 @@ def _limit(name, *, integer=False):
 
 def _month():
     return datetime.now(timezone.utc).strftime('%Y-%m')
+
+
+def _amount(raw):
+    """Match the persisted, nonnegative decimal amounts before summing turns."""
+    if type(raw) not in (str, int) or not re.fullmatch(
+            r'[0-9]{1,6}(?:\.[0-9]{1,64})?(?:[eE][+-]?[0-9]{1,2})?', str(raw)):
+        raise ValueError
+    return Decimal(raw)
 
 
 class AgentUsage:
@@ -55,7 +66,6 @@ class AgentUsage:
             raise ExactCallError('MOD_AGENT_BUDGET_PERIOD_ENDED')
         self.prior_cost = Decimal(0)
         self.prior_brave = 0
-        start = datetime.fromisoformat(self.month + '-01').replace(tzinfo=timezone.utc).timestamp()
         try:
             # Owner searches keep their usage in the exclusive connect claim.
             # Do not treat other connection profiles as an extra charge.
@@ -64,31 +74,44 @@ class AgentUsage:
                 if path == self.claim:
                     continue
                 info = path.lstat()
-                if info.st_mtime < start:
-                    continue
                 if not stat.S_ISREG(info.st_mode) or info.st_size > 512 * 1024:
                     raise ValueError
                 with path.open() as handle:
                     record = json.load(handle)
                 prior = record.get('agent_usage')
-                if path.name.startswith('connect-'):
-                    if record.get('profile') not in ('OWNER_PUBLIC_SEARCH_V1', 'OWNER_PRIVATE_SEARCH_V1'):
+                search = path.name.startswith('connect-')
+                if search:
+                    if record.get('profile') not in SEARCH_PROFILES:
                         continue
                     if record.get('id') != path.stem[len('connect-'):]:
                         raise ValueError
                     if prior is None and record.get('state') == 'CLAIMED':
                         continue  # The initial claim precedes the first POST reservation.
-                    if prior['brave'] != 0 or type(prior['model']) is not list:
-                        raise ValueError
+                elif prior is None:
+                    continue
+                # A restored file can have an arbitrary mtime. The persisted UTC
+                # month is the same input for preflight, display and reservation.
+                if (not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])', prior['month'])
+                        or type(prior['brave']) is not int or prior['brave'] < 0
+                        or (search and prior['brave'] != 0 and
+                            (record['profile'] != SESSION_SEARCH or record.get('index') != 'api.search.brave.com'
+                             or prior['brave'] != sum(a.get('provider') == 'api.search.brave.com'
+                                                       for a in record['attempts'])))
+                        or type(prior['model']) is not list):
+                    raise ValueError
+                with localcontext(prec=192) as context:
+                    context.traps[Inexact] = True
+                    charge = Decimal(0)
                     for row in prior['model']:
-                        amount = Decimal(row['charged_usd'])
-                        if not amount.is_finite() or amount < 0:
+                        amount = _amount(row['charged_usd'])
+                        state = row['state'] if search else row.get('state')
+                        if (state in ('POST_INTENT', 'UNKNOWN', 'UNKNOWN_HELD')
+                                and amount < _amount(row['reserved_usd'])):
                             raise ValueError
-                        if row['state'] in ('POST_INTENT', 'UNKNOWN', 'UNKNOWN_HELD') and amount < Decimal(row['reserved_usd']):
-                            raise ValueError
-                if prior is not None and prior['month'] == self.month:
-                    self.prior_cost += self._charged(prior['model'])
-                    self.prior_brave += prior['brave']
+                        charge += amount
+                    if prior['month'] == self.month:
+                        self.prior_cost += charge
+                        self.prior_brave += prior['brave']
             if (not self.prior_cost.is_finite() or self.prior_cost < 0
                     or type(self.prior_brave) is not int or self.prior_brave < 0):
                 raise ValueError
@@ -98,9 +121,14 @@ class AgentUsage:
     def reserve_model(self, ceiling, receipt):
         with self.lock:
             self._read_usage()
-            new_total = self._charged(self.model) + ceiling
-            if new_total > self.turn_cap or self.prior_cost + new_total > self.month_cap:
-                raise ExactCallError('MOD_AGENT_COST_LIMIT')
+            try:
+                with localcontext(prec=192) as context:
+                    context.traps[Inexact] = True
+                    new_total = self._charged(self.model) + ceiling
+                    if ceiling < 0 or new_total > self.turn_cap or self.prior_cost + new_total > self.month_cap:
+                        raise ExactCallError('MOD_AGENT_COST_LIMIT')
+            except ArithmeticError:
+                raise ExactCallError('MOD_AGENT_BUDGET_UNAVAILABLE') from None
             self.model.append({**receipt, 'state': 'POST_INTENT', 'reserved_usd': str(ceiling),
                                'charged_usd': str(ceiling), 'cost_usd': None, 'automatic_retry': False})
             self.persist()

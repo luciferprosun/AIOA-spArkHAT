@@ -81,7 +81,7 @@ class _SearchConnection(http.client.HTTPSConnection):
         search.require_credential(key)
         if post:
             check(search.request_hash == hashlib.sha256(body).hexdigest(), ROUTE)
-        self.name = ('plan', 'select', 'synthesize')[len(search.m.budget.model) - 1] if post else destinations[path]
+        self.name = (search.model_event(len(search.m.budget.model)) if post else destinations[path])
         self.path, self.body, self.search, self.started, self.sent = path, body, search, False, False
         self.until = min(deadline, search.m.native.session_expires)
         self.token = search.m.cancel
@@ -304,9 +304,14 @@ class ModularOpenRouter:
             key = read_openrouter_api_key()
             check(type(key) is str and key and key.isascii() and key.isprintable(), ROUTE)
 
+            if search.m.profile.session_search:
+                search.ports.require_key(key)
+
             # Bind every GET and POST to the first validated key, even if both
             # credential stores rotate together. The turn drops the verifier in finally.
             def require_credential(candidate):
+                if search.m.profile.session_search:
+                    search.ports.require_key(candidate)
                 check(type(candidate) is str and candidate.isascii() and hmac.compare_digest(key, candidate), ROUTE)
 
             search.require_credential = require_credential
@@ -331,9 +336,30 @@ class ModularOpenRouter:
             route, = exact
             affordable(route)
             check('max_completion_tokens' in route['supported_parameters'], ROUTE)
+            if search.m.profile.session_search:
+                check(self.supports_agent(route) and {'tool_choice', 'tools'} <= set(route['supported_parameters'])
+                      and ModelCapabilities.from_catalog('openrouter', route).supports_choice('none'), ROUTE)
             self._catalog = {MODEL: model}
             self._coding_routes = {route['route_sha256']: (search.m.native.session_expires, route)}
             return route
+
+    def close_search(self, search):
+        """Retire only this completed turn's route. Never reuse stale account metadata."""
+        from runtime.mission.owner_search_live import MODEL, ROUTE, LiveTurn
+        from runtime.mission.modular_read import check
+
+        check(type(search) is LiveTurn and search.provider is self and search.m.profile.session_search
+              and search.m.profile.ports is search.ports and search.thread == threading.get_ident(), ROUTE)
+        with self._refresh:
+            if search.route is None:
+                check(not self._catalog and not self._coding_routes, ROUTE)
+                return
+            key = search.route['route_sha256']
+            check(set(self._catalog) == {MODEL} and set(self._coding_routes) == {key}
+                  and self._coding_routes[key][1] is search.route, ROUTE)
+            self._coding_routes.clear()
+            self._catalog.clear()
+            search.route = None
 
     def generate_search(self, request, search, stage, rows):
         """Reserve the exact CPL invocation before any DNS, even if the outcome is lost."""
@@ -342,12 +368,29 @@ class ModularOpenRouter:
         from runtime.mission.owner_search_live import MODEL, RESERVES, ROUTE, check_rows, LiveTurn
         from runtime.mission.owner_search_scope import instruction
 
-        check(type(search) is LiveTurn and search.provider is self and stage in (0, 1, 2), ROUTE)
+        from runtime.mission import owner_session_tools as native
+        check(type(search) is LiveTurn and search.provider is self, ROUTE)
         m = search.m
         receipt = None
         route = self.coding_route(MODEL, m.claim['route_sha256'])
         prices = route['pricing_usd']
-        check(len(m.budget.model) == stage and not request.invocation.grant.names
+        session = m.profile.session_search
+        reserve_usd = native.RESERVE if session else RESERVES[stage]
+        check(len(m.budget.model) == stage, ROUTE)
+        if session:
+            check(stage < native.MAX_MODEL_ROUNDS, ROUTE)
+            final = m.final_reason is not None
+            expected = native.request(m, final)
+            check(request.messages == expected.messages and request.invocation.grant == expected.invocation.grant
+                  and request.invocation.phase == expected.invocation.phase
+                  and request.invocation.role == expected.invocation.role
+                  and request.invocation.instructions == native.INSTRUCTION and not request.invocation.inventory
+                  and not request.invocation.skill and request.invocation.limits == expected.invocation.limits
+                  and request.invocation.turn_id_sha256 == expected.invocation.turn_id_sha256
+                  and request.invocation.session_sha256 == expected.invocation.session_sha256
+                  and rows == native.model_rows(m), ROUTE)
+        else:
+            check(stage in (0, 1, 2) and not request.invocation.grant.names
               and request.invocation.turn_id_sha256 == hashlib.sha256(m.turn.turn.encode()).hexdigest()
               and request.invocation.session_sha256 == hashlib.sha256(m.turn.session.encode()).hexdigest()
               and request.max_input_tokens == 24576 and request.max_output_tokens == (192, 384, 2048)[stage]
@@ -358,8 +401,15 @@ class ModularOpenRouter:
         def reserve(body):
             nonlocal receipt
             search.model_fence()
-            check_rows(m, stage, rows)
+            if session:
+                check(rows == native.model_rows(m), ROUTE)
+            else:
+                check_rows(m, stage, rows)
             data = json.loads(body)
+            if session:
+                check(data.pop('tools') == native.definitions()
+                      and data.pop('tool_choice') == request.invocation.grant.choice
+                      and data.pop('parallel_tool_calls', False) is False, ROUTE)
             check(receipt is None and set(data) == {'model', 'messages', 'max_completion_tokens', 'provider',
                                                    'stream', 'n', 'plugins'}
                   and data['model'] == MODEL and data['n'] == 1 and data['stream'] is False
@@ -368,40 +418,54 @@ class ModularOpenRouter:
                                                allow_fallbacks=False, max_price=_routing_ceiling(prices))
                   and data['plugins'] == [{'id': name, 'enabled': False} for name in
                                           ('web', 'file-parser', 'response-healing')]
-                  and len(data['messages']) == 2 and data['messages'][0]['role'] == 'system'
+                  and data['messages'][0]['role'] == 'system', ROUTE)
+            if not session:
+                check(len(data['messages']) == 2
                   and (not m.natural or (request.invocation.instructions == instruction(stage)
                        and not request.invocation.inventory and not request.invocation.skill))
                   and data['messages'][1] == dict(role='user', content=json.dumps(dict(
                       question=search.ports.bound['question'], limit=2, untrusted_web_data=rows), ensure_ascii=False))
                   and not re.search(rb'https?://', body, re.I), ROUTE)
             search.request_hash = hashlib.sha256(body).hexdigest()
-            receipt = dict(ModelEntrypoint.wire(request, body), route_sha256=route['route_sha256'],
-                           authorization_sha256=search.binding)
-            check(not receipt['operations'] and receipt['transport_scope'] == 'LIVE', ROUTE)
-            m.budget.reserve_model(RESERVES[stage], receipt)
+            receipt = dict(ModelEntrypoint.wire(request, body, observations=rows if session else ()),
+                           route_sha256=route['route_sha256'], authorization_sha256=search.binding)
+            check(receipt['transport_scope'] == 'LIVE'
+                  and receipt['operations'] == (list(native.NAMES) if session else []), ROUTE)
+            if session:
+                receipt.update(after_reads=len(m.attempts), observations_sha256=canonical_sha256(rows))
+            m.budget.reserve_model(reserve_usd, receipt)
 
         try:
             result = self.generate_cpl(request, m.cancel, m.native.session_expires, model_id=MODEL,
                                        prices=prices, route_sha256=route['route_sha256'],
                                        before_send=reserve, search=search)
             search.model_fence()
+            if session:
+                result, message = result
             usage = result.usage
             check(receipt is not None and result.transport_scope == 'LIVE' and result.reported_model == MODEL
-                  and result.request_id and result.finish_reason == 'stop' and type(usage) is dict
+                  and result.request_id and (session or result.finish_reason == 'stop') and type(usage) is dict
                   and 0 < usage.get('prompt_tokens', 0) <= request.max_input_tokens
                   and 0 < usage.get('completion_tokens', 0) <= request.max_output_tokens
                   and usage.get('total_tokens') == usage['prompt_tokens'] + usage['completion_tokens']
                   and result.cost_usd is not None and Decimal(result.cost_usd) >= 0, 'OWNER_SEARCH_MODEL_ACK_UNKNOWN')
             quoted = (Decimal(prices['prompt']) * usage['prompt_tokens']
                       + Decimal(prices['completion']) * usage['completion_tokens'])
-            if Decimal(result.cost_usd) > RESERVES[stage]:
+            if Decimal(result.cost_usd) > reserve_usd:
                 # Retain even an unexpected reported overrun instead of losing it on rejection.
                 m.budget.settle_model(receipt, 'UNKNOWN', cost=result.cost_usd, usage=usage)
             check(Decimal(result.cost_usd) <= quoted, 'MOD_AGENT_COST_UNEXPECTED')
             m.agent._observe(result.request_id, result.cost_usd, usage)
             check(m.agent._native_model_ack(stage), 'OWNER_SEARCH_MODEL_ACK_UNKNOWN')
-            m.budget.model[stage]['generation_sha256'] = m.agent.generations[stage]['generation_sha256']
+            generation = m.agent.generations[stage]['generation_sha256']
+            if session:
+                check(generation not in search.ports.intake.journal.generations, 'OWNER_SEARCH_MODEL_ACK_UNKNOWN')
+                m.budget.model[stage].update(finish=result.finish_reason, response_sha256=canonical_sha256(message))
+            m.budget.model[stage]['generation_sha256'] = generation
             m.budget.settle_model(receipt, 'OBSERVED', cost=result.cost_usd, usage=usage)
+            if session:
+                # The cost is final even when the subsequent semantic proposal is invalid.
+                return _session_proposal(message, result.finish_reason, m.protected)
             return result
         except Exception as error:
             reason = error.code if isinstance(error, ExactCallError) else 'OWNER_SEARCH_MODEL_UNKNOWN'
@@ -425,13 +489,19 @@ class ModularOpenRouter:
         deadline = min(deadline, time.monotonic() + request.timeout_seconds)
         cancel.check(deadline)
         payload = self._body(request, model)
-        self._bound_output(payload, request, model)
+        session = search is not None and search.m.profile.session_search
+        observations = []
+        if session:
+            from runtime.mission import owner_session_tools as native
+            observations = native.model_rows(search.m)
+            _attach_tools(payload, observations, native.definitions(), request.invocation.grant.choice, model)
+        self._bound_output(payload, request, model, payload.get('tools', []), observations)
         payload['provider']['max_price'] = _routing_ceiling(prices)
         body = json.dumps(payload, allow_nan=False, ensure_ascii=False).encode()
         key = read_openrouter_api_key()
         if len(body) > 32768 or key.encode() in body or contains_sensitive_material(body.decode()):
             raise ExactCallError('MOD_PROTECTED_VALUE')
-        receipt = ModelEntrypoint.wire(request, body)
+        receipt = ModelEntrypoint.wire(request, body, observations=observations)
         if search is not None:
             search.require_credential(key)
             before_send(body)  # Durable POST_INTENT before the search transport can resolve.
@@ -448,6 +518,18 @@ class ModularOpenRouter:
             if (response.get('provider') not in ('OpenAI', 'openai') or type(usage) is not dict
                     or usage.get('is_byok') is not False):
                 raise ExactCallError('OWNER_SEARCH_PROVIDER_UNKNOWN')
+            if session:
+                message, finish, _ = _completion_payload(response, request)
+                if cost is None or finish not in ('stop', 'tool_calls', 'length'):
+                    raise ExactCallError('OWNER_SEARCH_MODEL_ACK_UNKNOWN')
+                encoded = json.dumps(message, ensure_ascii=False)
+                if key in encoded or contains_sensitive_material(encoded):
+                    message = {'role': 'assistant', 'blocked': True}
+                value = ProviderResult('', 'openrouter', model_id, model_id, 'EXACT_MATCH',
+                                       diagnostics.get('request_id'), diagnostics.get('usage'), finish,
+                                       'LIVE', cost_usd=cost)
+                ModelEntrypoint.observe(request, receipt, usage=value.usage, cost=cost)
+                return value, message
         else:
             raw = _complete(body, key, request.max_response_bytes, cancel, deadline,
                             before_send=lambda: before_send(body))
@@ -592,13 +674,7 @@ class ModularOpenRouter:
             prices = _agent_prices(model)
             payload['provider']['max_price'] = _routing_ceiling(prices)
         observations = [turn.to_wire() for turn in turns]
-        payload['messages'].extend(observations)
-        if tools:
-            payload.update(tools=tools, tool_choice=choice)
-            # With require_parameters, sending an unadvertised parameter can
-            # eliminate every route. The response check still enforces one call.
-            if 'parallel_tool_calls' in model['supported_parameters']:
-                payload['parallel_tool_calls'] = False
+        _attach_tools(payload, observations, tools, choice, model)
         self._bound_output(payload, request, model, tools, observations)
         body = json.dumps(payload, allow_nan=False, ensure_ascii=False).encode('utf-8')
         if len(body) > 32768:
@@ -677,6 +753,31 @@ class ModularOpenRouter:
             if budget is not None and budget.model and budget.model[-1]['state'] == 'POST_INTENT':
                 budget.settle_model(receipt, 'UNKNOWN', reason='INVALID_PROVIDER_RESPONSE')
             raise ExactCallError('INVALID_PROVIDER_RESPONSE') from None
+
+
+def _attach_tools(payload, observations, tools, choice, model):
+    """Use one native wire format for the agent and the owner-authorized route."""
+    payload['messages'].extend(observations)
+    if tools:
+        payload.update(tools=tools, tool_choice=choice)
+        if 'parallel_tool_calls' in model['supported_parameters']:
+            payload['parallel_tool_calls'] = False
+
+
+def _session_proposal(message, finish, protected):
+    # A bad proposal is repairable, an unsafe proposal is terminal. Neither creates a READ.
+    if message.get('blocked') or protected(json.dumps(message, ensure_ascii=False)):
+        raise ExactCallError('MOD_PROTECTED_VALUE')
+    calls = message.get('tool_calls')
+    if not message.get('function_call'):
+        if finish == 'stop' and not calls and type(message.get('content')) is str:
+            return message['content'], None
+        if finish == 'tool_calls' and type(calls) is list and len(calls) == 1:
+            try:
+                return None, _tool_call(calls[0])
+            except (ValueError, TypeError, RecursionError, ExactCallError):
+                pass
+    return None, None
 
 
 def _agent_prices(model):

@@ -77,11 +77,13 @@ def modular_read_question(state_root, *, spark_p1_site_sha256=None, owner_public
         from runtime.mission.owner_public_search import OfflineSearch, OwnerSearchProfile
         from runtime.mission.owner_search_live import LiveSearch, QuestionIntake
         from runtime.mission.owner_private_search import PrivateIntake
-        if (type(owner_search) not in (OfflineSearch, LiveSearch, QuestionIntake, PrivateIntake) or owner_public_read
+        from runtime.mission.owner_session_search import SessionIntake
+        host_types = (LiveSearch, QuestionIntake, PrivateIntake, SessionIntake)
+        if (type(owner_search) not in (OfflineSearch, *host_types) or owner_public_read
                 or spark_p1_site_sha256 is not None):
             raise ExactCallError('OWNER_SEARCH_PROFILE_DENIED')
         owner_search.validate()
-        if type(owner_search) in (LiveSearch, QuestionIntake, PrivateIntake) and owner_search.root != Path(state_root):
+        if type(owner_search) in host_types and owner_search.root != Path(state_root):
             raise ExactCallError('OWNER_SEARCH_LIVE_DENIED')
         if type(owner_search) is LiveSearch and (owner_search.question is not None or owner_search.used.is_set()):
             raise ExactCallError('OWNER_SEARCH_LIVE_DENIED')
@@ -140,6 +142,9 @@ def modular_read_question(state_root, *, spark_p1_site_sha256=None, owner_public
             host.current()
             if broker._source != (host.source['head'], host.source['seal']):
                 raise ExactCallError('READ_SOURCE_CHANGED')
+            if owner_search is not None and type(owner_search) in (LiveSearch, QuestionIntake, PrivateIntake):
+                from runtime.mission.owner_session_ledger import require_legacy_available
+                require_legacy_available(root)
             # The ModularChat state writer is already held. Preserve a stopped governor.
             with gate.hold():
                 if governor.inspect(core.local_operator(Capability.READ))['kill']:
@@ -1100,10 +1105,13 @@ class QuestionMission:
         # traffic() takes chat.lock. The normal admission and revoke path
         # below still runs in full. No other request can use this signal.
         profile = self.owner_public_read
-        if (method == 'POST' and path == '/api/mod/read-approval'
-                and getattr(profile, 'live_search', False) and type(payload) is dict
-                and profile.name in ('OWNER_PUBLIC_SEARCH_V1', 'OWNER_PRIVATE_SEARCH_V1')
-                and payload == {'action': 'revoke', 'profile': profile.name}):
+        recurring = getattr(profile, 'session_search', False)
+        revoke = (path == '/api/mod/read-approval' and profile is not None
+                  and payload == {'action': 'revoke', 'profile': profile.name})
+        if (method == 'POST' and type(payload) is dict and (
+                recurring and (revoke or path == '/api/mod/stop' and payload == {})
+                or revoke and getattr(profile, 'live_search', False)
+                and profile.name in ('OWNER_PUBLIC_SEARCH_V1', 'OWNER_PRIVATE_SEARCH_V1'))):
             with self._lock:
                 session = self._sessions.get(token)
                 if self._closed or session is None or session.expires <= time.monotonic():
@@ -1111,7 +1119,11 @@ class QuestionMission:
                 principal = self.core.local_operator(Capability.OWNER_APPROVAL)
                 self.core.require(principal, Capability.OWNER_APPROVAL, scope=self.scope)
                 self.modular.connect.interlock.guard()
-                if session.identity_sha256 == profile.session:
+                if recurring:
+                    if profile.session not in (None, session.identity_sha256):
+                        raise ExactCallError('OWNER_READ_SESSION_HELD')
+                    profile.intake.interrupt(profile)
+                elif session.identity_sha256 == profile.session:
                     profile.ports.interrupt(profile)
         with self.modular.connect.interlock.traffic(method,path):
             return self._request(token,method,path,payload)
@@ -1247,6 +1259,13 @@ class QuestionMission:
                         check_document()
                         return 200, profile.status(session.identity_sha256)
                     return 200, profile.status()
+                if getattr(profile, 'session_search', False) and method == 'POST' and (
+                        path == '/api/mod/stop' and payload == {}
+                        or path == READ_APPROVAL and payload == {'action': 'revoke', 'profile': profile.name}):
+                    check_connection()
+                    profile.intake.interrupt(profile)
+                    revoked = profile.revoke()
+                    return 200, revoked if path == READ_APPROVAL else {'state': 'STOP_REQUESTED'}
                 if path == '/api/mod/stop' and method == 'POST' and payload == {}:
                     if getattr(profile, 'live_search', False):
                         profile.ports.stop(profile)
@@ -1262,6 +1281,10 @@ class QuestionMission:
                 if path in (READ_APPROVAL, CHAT):
                     check_document()
                     profile.current()
+                if (path == READ_APPROVAL and method == 'POST' and getattr(profile, 'session_search', False)
+                        and type(payload) is dict and payload.get('action') == 'prepare-turn'):
+                    from runtime.mission.owner_session_search import prepare
+                    return prepare(profile, session, principal, payload, check_document, profile.protected(token))
                 if (path == READ_APPROVAL and method == 'POST' and getattr(profile, 'live_search', False)
                         and type(payload) is dict and payload.get('action') == 'authorize-search'):
                     return profile.ports.authorize(profile, session.identity_sha256, principal, payload)
@@ -1270,6 +1293,10 @@ class QuestionMission:
                         self, token, session, payload, check_document)
             if path == READ_APPROVAL:
                 check_connection()
+                if method == 'POST' and getattr(profile, 'session_search', False):
+                    from runtime.mission.owner_session_risk import review_turn
+                    with review_turn(profile, session.identity_sha256, payload):
+                        return self.modular.read_host.request(session.identity_sha256, principal, method, payload)
                 return self.modular.read_host.request(session.identity_sha256, principal, method, payload)
             def dispatch(document):
                 return self.modular.request(session.identity_sha256,path,payload,session_token=token,

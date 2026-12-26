@@ -115,8 +115,20 @@ class GeneralPlanAdmissionTests(unittest.TestCase):
         self.assertEqual(owner_constraints(PL), frozenset({'no_files', 'no_github'}))
         self.assertFalse(GENERAL_PLAN_SCHEMA['additionalProperties'])
         self.assertEqual(set(GENERAL_PLAN_SCHEMA['required']),
-                         {'decision', 'message', 'start', 'end', 'read_sources',
+                         {'decision', 'message', 'subject', 'read_sources',
                           'metadata', 'steps', 'constraints', 'requirements', 'language'})
+
+
+    def test_model_formulates_subject_without_owner_offsets(self):
+        plan = proposal(PL, 'odbudowie łąk trawy morskiej', language='pl', requirements=['doi'])
+        plan.pop('start')
+        plan.pop('end')
+        plan['subject'] = 'seagrass restoration — published experiments'
+        result = admit_general_plan(plan, PL)
+        self.assertEqual(result.subject, plan['subject'])
+        self.assertEqual(result.constraints, frozenset({'no_files', 'no_github'}))
+        for bad in (None, '', '  ', 'a\nb', 'a\x00b', 'ł' * 101):
+            self.assertIsNone(admit_general_plan(dict(plan, subject=bad), PL))
 
 
 class GeneralPlannerIntegrationTests(unittest.TestCase):

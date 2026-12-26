@@ -337,8 +337,28 @@ def test_managed_question_https_readiness_after_capacity(tmp_path, monkeypatch):
         session = json.loads(body)
         headers = {"Sec-Fetch-Site": "same-origin", "X-AIOA-Session-Token": session["csrf_token"]}
         route = "/api/native-operator/readiness"
-        status, body = request("GET", route, headers=headers)
-        assert status == 200, json.loads(body).get("error")
+        # The client can finish reading before a request handler returns.
+        # Check the capture at the response boundary, including the denied path.
+        from runtime.webapp import AOIAWebHandler
+
+        writes = []
+        write_json = AOIAWebHandler._write_json
+
+        def observe_write(handler, code, payload, **kwargs):
+            if handler.path == route:
+                writes.append((int(code), len(host.foundation.access._originals)))
+            return write_json(handler, code, payload, **kwargs)
+
+        def unavailable(_host, capture):
+            assert id(capture) in host.foundation.access._originals
+            raise ValueError("fixture observation unavailable")
+
+        with monkeypatch.context() as delivery:
+            delivery.setattr(AOIAWebHandler, "_write_json", observe_write)
+            status, body = request("GET", route, headers=headers)
+            assert status == 200, json.loads(body).get("error")
+            assert writes == [(200, 0)]
+
         packet = json.loads(body)
         observation = packet["observation"]
         wire.verify(host.identity.spki, packet["signature"], observation)
@@ -349,6 +369,13 @@ def test_managed_question_https_readiness_after_capacity(tmp_path, monkeypatch):
         assert observation["composition_digest"] == host.foundation.spec.digest
         assert service.native_access is host.foundation.access
         assert not host.foundation.access._originals
+        with monkeypatch.context() as failed:
+            failed.setattr(AOIAWebHandler, "_write_json", observe_write)
+            failed.setattr(type(host), "readiness", unavailable)
+            denied_status, denied_body = request("GET", route, headers=headers)
+            assert denied_status == 403
+            assert json.loads(denied_body)["diagnostic"] == "READ_OBSERVATION"
+            assert writes == [(200, 0), (403, 0)]
         # This managed UI uses the modular coding enrollment.
         assert not service.native_coding
         assert request("GET", "/api/agent/coding/runtime", headers=headers)[0] in (403, 404)

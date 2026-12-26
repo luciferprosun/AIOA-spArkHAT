@@ -64,11 +64,15 @@ class Wire(OwnerWire):
 
         def respond(mode):
             header, _, body = bytes(data).partition(b'\r\n\r\n')
-            assert mode == 'rb' and self.sni and self.sni[-1] in ('openrouter.ai', 'wiby.me',
-                                                               'alpha.example.org', 'beta.example.net')
+            native = getattr(self, 'native_session', False)
+            allowed = ('openrouter.ai', 'wiby.me', 'alpha.example.org', 'beta.example.net')
+            if native:
+                allowed += ('zenodo.org', 'api.search.brave.com')
+            assert mode == 'rb' and self.sni and self.sni[-1] in allowed
             self.calls.append((self.sni[-1], header.split(b'\r\n')[0]))
             n = len(self.calls)
-            assert n <= 9 and b'Cookie:' not in header and b'Referer:' not in header
+            assert n <= (21 if native else 9) and b'Cookie:' not in header and b'Referer:' not in header
+            assert (b'X-Subscription-Token:' in header) == (self.sni[-1] == 'api.search.brave.com')
             assert (b'Authorization: Bearer ' + LABEL.encode() in header) == (self.sni[-1] == 'openrouter.ai')
             assert SECRET.encode() not in data and LABEL.encode() not in body
             frame = self.reply(n, body)

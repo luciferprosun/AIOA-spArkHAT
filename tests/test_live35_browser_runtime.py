@@ -113,6 +113,21 @@ class SharedPlannerTests(unittest.TestCase):
         self.wire.assert_not_called()
         self.provider.generate.assert_not_called()
 
+    def test_invalid_finish_is_recorded_but_not_quoted_to_owner(self):
+        self.provider.generate.side_effect = None
+        self.provider.generate.return_value = ProviderResult(
+            '{"decision":', 'openrouter', MODEL, MODEL, 'EXACT', 'fixture-truncated-plan',
+            {'total_tokens': 10}, 'length', 'LIVE', cost_usd='0.001')
+        result = self.submit(1, ASK)
+        self.assertEqual(result['read_plan']['reason'], 'PLAN_INVALID_FINISH')
+        self.assertEqual(result['read_plan']['decision'], 'INVALID')
+        self.assertEqual(result['cost_usd'], '0.001')
+        self.assertNotIn('PLAN_INVALID', result['reply'])
+        self.assertIn('No sources were read.', result['reply'])
+        self.assertNotIn('read_clarification', result)
+        self.provider.generate.assert_called_once()
+        self.wire.assert_not_called()
+
     def test_invalid_span_and_unknown_plan_do_not_dispatch_or_retry(self):
         wrong = plan('PUBLIC_SEARCH', ASK)
         wrong['end'] = len(ASK) + 1

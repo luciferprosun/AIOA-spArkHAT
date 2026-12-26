@@ -220,6 +220,66 @@ class TransactionView:
         origin = adapter._guardian if type(adapter) is LocalCoreTransaction else None
         return origin if origin is not None and origin.binding.managed else None
 
+    def _question_read_pin(self, governor, *, keys=None):
+        """Re-read every actual scoped byte in the caller's current SQL snapshot.
+
+        Only the local question governor can compare a closed prefix. No SQL
+        handle, stored payload, configuration or approval leaves this port.
+        The suffix includes all new operations, regardless of record schema.
+        """
+        import hashlib
+        import sqlite3
+
+        self._check(RecordKind.OPERATION)
+        adapter = self._adapter
+        allowed = {Capability.READ} if keys is None else {
+            Capability.READ, Capability.PROPOSE, Capability.COMMIT, Capability.OWNER_APPROVAL}
+        if (type(self) is not TransactionView or type(adapter) is not LocalCoreTransaction
+                or self.context is not adapter.context or self.context.purpose not in allowed
+                or not _IN_TRANSACTION.get() or governor.policy.deployment_id != 'question-read'
+                or governor.policy.scope != self.context.scope or adapter._guardian is not None
+                or keys is not None and type(keys) is not frozenset):
+            raise MemoryPatchError(ErrorCode.ADMISSION_DENIED)
+        factory = adapter.factory
+        if (type(factory) is not LocalCoreRecordFactory or factory._guardian_store is not None
+                or factory._native_history_binding is not None or governor.core is not factory.core
+                or governor.runner._factory is not factory or governor.core.has_deployment_store
+                or type(factory.db) is not sqlite3.Connection or not factory.db.in_transaction
+                or adapter.scope_key != canonical_json_bytes(self.context.scope.binding()).decode()):
+            raise MemoryPatchError(ErrorCode.ADMISSION_DENIED)
+        adapter._check(RecordKind.OPERATION)
+        db = factory.db
+        prefix = hashlib.sha256(canonical_json_bytes([adapter.scope_key, factory._identity, governor.policy.digest]))
+        suffix = hashlib.sha256()
+        stamp = db.total_changes
+        existing, added = set(), []
+        rows = db.execute('SELECT kind, record_id, revision, record_json, record_digest '
+                          'FROM core_records_v1 WHERE scope_key=? ORDER BY kind,record_id', (adapter.scope_key,))
+        for row in rows:
+            if type(row[2]) is not int or any(type(row[i]) is not str for i in (0, 1, 3, 4)):
+                raise MemoryPatchError(ErrorCode.INTEGRITY_FAILED)
+            key = row[0], row[1]
+            if keys is None or key in keys:
+                if key in existing:
+                    raise MemoryPatchError(ErrorCode.INTEGRITY_FAILED)
+                existing.add(key)
+                fingerprint = prefix
+            else:
+                fingerprint = suffix
+                if row[0] == RecordKind.OPERATION.value:
+                    added.append(row[1])
+            for column in row:
+                raw = str(column).encode('utf-8')
+                fingerprint.update(len(raw).to_bytes(8, 'big'))
+                fingerprint.update(raw)
+        adapter._check(RecordKind.OPERATION)
+        if (not db.in_transaction or db.total_changes != stamp or factory.db is not db
+                or keys is not None and keys != existing or len(set(added)) != len(added)):
+            raise MemoryPatchError(ErrorCode.INTEGRITY_FAILED)
+        if keys is None:
+            return prefix.digest(), frozenset(existing)
+        return prefix.digest(), suffix.digest(), tuple(added)
+
     def _history_read(self, domain, *, governor=None):
         if type(domain) is not str or domain not in _HISTORY_SPECS:
             raise MemoryPatchError(ErrorCode.INVALID_REQUEST)

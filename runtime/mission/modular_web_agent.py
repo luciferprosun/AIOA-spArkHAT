@@ -146,6 +146,8 @@ class WebAgentTurn:
         if self.read_turn.owner_search is not mission or self.native.registry():
             raise ExactCallError('OWNER_SEARCH_SCOPE_DENIED')
         self.execution = {}
+        if mission.profile.session_search:
+            return self._run_owner_native(mission)
         prompt = self.native.prompt
         binding = dict(relation='NEW_TASK', authority='PUBLIC_READ', instruction=prompt,
                        outcomes=[dict(scope=prompt, via='web_search', evidence='READ')])
@@ -157,6 +159,80 @@ class WebAgentTurn:
             for item in mission.selection:
                 mission.read('web_fetch', {'url': item['url']})
         return mission.answer()
+
+    def _run_owner_native(self, m):
+        """One native turn, one proposal at a time. Only SearchMission.read can execute it."""
+        from runtime.mission import owner_session_tools as tools
+
+        m.live.start()
+        for stage in range(MAX_MODEL_ROUNDS):
+            m.check_current()
+            if time.monotonic() + 1 >= m.native.session_expires:
+                return tools.result(m, 'PARTIAL', 'TIME_LIMIT')
+            if len(m.attempts) == m.capacity['total']:
+                m.final_reason = 'READ_LIMIT'
+            elif stage == MAX_MODEL_ROUNDS - 1:
+                m.final_reason = 'MODEL_LIMIT'
+            req = tools.request(m, m.final_reason is not None)
+            m.progress('MODEL_LIVE', req.invocation.role.value)
+            try:
+                content, call = m.live.model(stage, req, tools.model_rows(m))
+            except ExactCallError as error:
+                # A limit before a new reservation may return the evidence already collected.
+                limits = {'MOD_AGENT_COST_LIMIT': 'COST_LIMIT', 'INPUT_LIMIT_EXCEEDED': 'CONTEXT_LIMIT',
+                          'MOD_MODEL_CONTEXT_LIMIT': 'CONTEXT_LIMIT'}
+                if len(m.budget.model) == stage and error.code in limits:
+                    return tools.result(m, 'PARTIAL', limits[error.code])
+                raise
+            row = m.budget.model[stage]
+            m.diagnostic = None
+            if call is not None and m.final_reason:
+                return tools.result(m, 'PARTIAL', m.final_reason)
+            if content is not None and m.attempts:
+                try:
+                    findings = tools.claims(m, content)
+                except ExactCallError as error:
+                    if error.code != tools.INVALID:
+                        raise
+                else:
+                    if findings:
+                        return tools.result(m, 'WEB_USED', findings=findings)
+                    return tools.result(m, 'PARTIAL' if m.offered else 'NO_VERIFIED_SOURCES',
+                                        m.final_reason or 'INSUFFICIENT_EVIDENCE')
+            if call is not None:
+                try:
+                    tool, args = tools.propose(m, call)
+                except ExactCallError as error:
+                    if error.code in (tools.DENIED, 'WEB_URL_DENIED', 'CONNECT_NO_REPLAY'):
+                        return tools.result(m, 'DENIED', 'READ_SCOPE_DENIED')
+                    if error.code != tools.INVALID:
+                        raise
+                else:
+                    limit = tools.capacity(m, tool)
+                    if limit:
+                        return tools.result(m, 'PARTIAL', limit)
+                    m.repairs = 0
+                    row.update(proposal_sha256=canonical_sha256(call.to_wire()))
+                    m.tool, m.args, m.call, m.index_claimed = tool, args, call, False
+                    if not m.attempts:
+                        self._bind_native(tools.binding(m, tool), m.persist,
+                                          allowed=m.native.permits_effect, tool=tool, number=1)
+                    if tool == 'web_fetch':
+                        m.selection += (m.offered[args['url']],)
+                        m.claim['selection_sha256'] = canonical_sha256(m.selection)
+                    else:
+                        m.query = args['query']
+                    m.persist()
+                    # Never catch an effect failure in the reformulation branch.
+                    m.read(tool, args)
+                    tools.observe(m)
+                    continue
+            if m.final_reason:
+                return tools.result(m, 'PARTIAL', m.final_reason)
+            code = 'ANSWER_INVALID' if content is not None and m.attempts else 'PROPOSAL_INVALID'
+            if not tools.repair(m, call, code):
+                return tools.result(m, 'PLAN_FAILED', 'PLAN_FAILED')
+        return tools.result(m, 'PARTIAL', 'MODEL_LIMIT')
 
     def run_public_read(self, cancel, protected_values, progress):
         scope, _ = self.bound_document

@@ -158,7 +158,7 @@ class OwnerReadProfile:
             return self.status()
 
     @contextmanager
-    def _operation(self, identity, request_id, claim, cancel, expires):
+    def _operation(self, identity, request_id, claim, cancel, expires, *, defer_claim=False):
         chat = self.chat
         with chat.lock:
             cancel.check(expires)
@@ -174,7 +174,13 @@ class OwnerReadProfile:
             initial_swap = _checked_swap()
             check(_browser_slot.acquire(blocking=False), 'MOD_BROWSER_BUSY')
             try:
-                path = chat.connect._claim(request_id, claim)
+                if defer_claim:
+                    from runtime.mission.owner_public_search import OwnerSearchProfile
+                    check(type(self) is OwnerSearchProfile and self.session_search
+                          and self.ports.used.is_set() and not self.ports.issued.is_set(), 'CONNECT_NO_REPLAY')
+                    path = chat.connect._claim_path(request_id)
+                else:
+                    path = chat.connect._claim(request_id, claim)
             except BaseException:
                 _browser_slot.release()
                 raise

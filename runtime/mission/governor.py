@@ -28,7 +28,7 @@ from runtime.memory_patch.persistence.ports import (
     TransactionView,
     _register_history_reader,
 )
-from runtime.mission import execution_capacity as capacity
+from runtime.mission import execution_capacity as capacity, owner_session_risk as session_risk
 from runtime.mission.execution_capacity import (
     CapacityTransitionReceipt,
     ExecutionCapacityReview,
@@ -153,8 +153,15 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
         return self._load_history(tx)
 
     def _load_history(self, tx):
-        records = tx.scan(RecordKind.OPERATION, limit=1024, operation_kind=KIND)
-        _deny(len(records) < 1024, 'HISTORY_QUOTA')
+        partition = session_risk.read_image(self, tx) if self.policy.deployment_id == 'question-read' else None
+        if partition is None:
+            current, verify = self._initial(), None
+            records = tx.scan(RecordKind.OPERATION, limit=1024, operation_kind=KIND)
+            _deny(len(records) < 1024, 'HISTORY_QUOTA')
+        else:
+            current, records, verify = partition
+            if verify is None:
+                return current
         selected=[]
         for record in records:
             if record.payload.get('operation_kind') != KIND:
@@ -175,7 +182,7 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
             _deny(type(state['version']) is int and 1 <= state['version'] <= 1023, 'GOVERNOR_INTEGRITY')
             _deny(record.record_id == self._key(state['version']) and record.revision == 1, 'GOVERNOR_INTEGRITY')
             selected.append((state['version'],outcome))
-        current=self._initial();money_requests=set();capacity_requests=set()
+        money_requests=set();capacity_requests=set()
         for index,outcome in sorted(selected):
             _deny(index == current['version']+1 and outcome['prior_digest'] == canonical_sha256(current), 'GOVERNOR_INTEGRITY')
             proposed=_plain(outcome['state']);transition=outcome.get('policy_transition')
@@ -195,8 +202,15 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
                 self._validate_capacity_event(tx,index,outcome)
             else:_deny(retained is None,'GOVERNOR_INTEGRITY')
             self._validate(proposed)
+            if self.policy.deployment_id == 'question-read':
+                session_risk.validate_history(tx, self.policy.scope, current, proposed)
             self._validate_direct_history(current, proposed)
             current=proposed
+        if verify is not None:
+            images, pin = verify()
+            if images is not None:
+                images.clear()
+                images[pin] = current['version']
         return current
 
     def _validate(self, state):
@@ -208,9 +222,9 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
         _deny(type(state['reservations']) is dict and len(state['reservations']) <= 128
               and type(state['circuits']) is dict and len(state['circuits']) <= 32, 'HISTORY_QUOTA')
         for identity,entry in state['reservations'].items():
-            _deny(set(entry) == {'request_id','task_id','provider_id','model_id','request_digest',
-                  'money_nano','risk_units','binding_digest','epoch','state','evidence_digest','no_dispatch_proof'},
-                  'GOVERNOR_INTEGRITY')
+            keys = {'request_id','task_id','provider_id','model_id','request_digest',
+                    'money_nano','risk_units','binding_digest','epoch','state','evidence_digest','no_dispatch_proof'}
+            _deny(set(entry) in (keys, keys | {session_risk.WINDOW}), 'GOVERNOR_INTEGRITY')
             request=ReservationRequest(**{k:entry[k] for k in ReservationRequest.__dataclass_fields__})
             _deny(identity == request.request_id and entry['binding_digest'] == canonical_sha256(request)
                   and entry['state'] in _STATES and type(entry['epoch']) is int
@@ -236,7 +250,18 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
             self._validate_direct_record(state)
 
     def _budgets(self, state):
-        exposure=_exposure(state['reservations'])
+        reservations = state['reservations']
+        if any(session_risk.WINDOW in r for r in reservations.values()):
+            permanent, windows = session_risk.groups(self.policy, reservations)
+            # V2 READs have no governor money charge. Each exact question
+            # carries its own non-transferable operational risk allowance.
+            # Lifetime exposure remains visible in full via inspect().
+            for rows in windows.values():
+                self._enforce_limits(state, _exposure(permanent | rows))
+        else:
+            self._enforce_limits(state, _exposure(reservations))
+
+    def _enforce_limits(self, state, exposure):
         override=state.get('money_policy',{}).get('limits',{})
         risk=state.get('execution_capacity',{}).get('capacity',{}).get('risk_limits',{})
         for name,limits,buckets in (('global_limit',self.policy.global_limit,(exposure['global'],)),
@@ -257,6 +282,8 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
                managed_effect=None):
         state['version']=before['version']+1;state['last_now']=now
         self._validate(state)
+        if self.policy.deployment_id == 'question-read':
+            session_risk.validate_history(tx, self.policy.scope, before, state)
         self._validate_direct_history(before, state)
         outcome={'state':state,'prior_digest':canonical_sha256(before)}
         if policy_transition is not None:
@@ -749,7 +776,7 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
             return {'kill':active},changed
         return self._change(principal,Capability.MANAGE,change,check_clock=not active)
 
-    def _reserve_state(self,state,request,epoch,now):
+    def _reserve_state(self,state,request,epoch,now,*,read_window=None):
         binding=canonical_sha256(request)
         self._epoch(state,epoch)
         existing=state['reservations'].get(request.request_id)
@@ -770,7 +797,17 @@ commit or refund it. A lost marker ACK never gives send permission on replay.
             circuit['probe']=request.request_id
         entry={**asdict(request),'binding_digest':binding,'epoch':epoch,'state':'RESERVED',
                'evidence_digest':None,'no_dispatch_proof':None}
+        if read_window is not None:
+            _deny(self.policy.deployment_id == 'question-read' and not any(
+                r['state'] in ('UNKNOWN', 'DISPATCHED', 'RESERVED') for r in state['reservations'].values()),
+                'POLICY_BINDING')
+            _deny(type(read_window) is tuple and len(read_window) == 5, 'POLICY_BINDING')
+            entry[session_risk.WINDOW] = session_risk.authorize(
+                *read_window, governor=self, reservation=request, epoch=epoch)
         state['reservations'][request.request_id]=entry
+        if read_window is None:
+            # No other producer may borrow a V2 question's allowance.
+            self._enforce_limits(state, _exposure(state['reservations']))
         self._budgets(state)
         return entry,True
 

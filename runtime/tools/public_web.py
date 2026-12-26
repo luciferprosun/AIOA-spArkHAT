@@ -261,7 +261,15 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
             parsed = (origin_page_url(url, origin, exact_query=url == query_url)
                       if pinned is not None else page_url(url, search=search))
         if strict_index and parsed.hostname != _WIBY_HOST:
-            raise ExactCallError('OWNER_READ_SCOPE_DENIED')
+            from runtime.mission.owner_public_search import SearchMission
+            from runtime.mission import owner_session_tools
+            mission = getattr(request_admission, '__self__', None)
+            if (type(mission) is not SearchMission or not mission.profile.session_search
+                    or request_admission != mission.admit_index or offline_wire is not None
+                    or send_fence is not mission.profile.chat.lock or mission.cancel is not cancel
+                    or parsed.hostname not in (_SEARCH_HOST, _ZENODO_HOST)
+                    or url != owner_session_tools.endpoint(mission)):
+                raise ExactCallError('OWNER_READ_SCOPE_DENIED')
         if protected(unquote(url)):
             raise ExactCallError('WEB_PROTECTED_VALUE')
         lookup = {} if offline_wire is None else {'lookup_host': offline_wire.resolve}
@@ -341,6 +349,8 @@ def _get(url, cancel: CancellationToken, deadline, *, search=False, protected, o
                     check()
                     if request_admission is not None:
                         request_admission('GET', url)
+                    if strict_index and parsed.hostname == _SEARCH_HOST:
+                        mission.profile.intake.require_index_key(headers['X-Subscription-Token'])
                     connection.request('GET', target, headers=headers)
                 with connection.getresponse() as response:
                     check()
@@ -792,7 +802,11 @@ def search_pages(query, cancel, deadline, *, protected, rank_only=False, expecte
     transport = {}
     if owner_search is not None:
         from runtime.mission.owner_public_search import SearchMission
-        if type(owner_search) is not SearchMission or expected_provider is not WIBY or not rank_only:
+        if (type(owner_search) is not SearchMission or not rank_only
+                or expected_provider is not owner_search.native.backend
+                or owner_search.profile.session_search and owner_search.tool != 'web_search'
+                or expected_provider is not WIBY and
+                (expected_provider is not BRAVE or not owner_search.profile.session_search)):
             raise ExactCallError('OWNER_SEARCH_PROFILE_DENIED')
         transport = owner_search.index_transport(query, cancel, deadline)
     provider = search_provider()
@@ -865,16 +879,25 @@ def search_pages(query, cancel, deadline, *, protected, rank_only=False, expecte
         raise ExactCallError('WEB_SEARCH_RESPONSE_INVALID') from None
 
 
-def search_zenodo(query, cancel, deadline, *, protected, rank_only=False, evidence=None):
+def search_zenodo(query, cancel, deadline, *, protected, rank_only=False, evidence=None, owner_search=None):
     """Read published Zenodo metadata, without sending cookies or credentials."""
     if (type(query) is not str or not query.strip() or not query.isprintable()
             or len(query.encode('utf-8')) > 200 or protected(query) or protected(unquote(query))):
         raise ExactCallError('WEB_PROTECTED_VALUE')
+    transport = {}
+    if owner_search is not None:
+        from runtime.mission.owner_public_search import SearchMission
+        if (type(owner_search) is not SearchMission or not owner_search.profile.session_search
+                or owner_search.tool != 'zenodo_search' or not rank_only or evidence is None):
+            raise ExactCallError('OWNER_SEARCH_PROFILE_DENIED')
+        transport = owner_search.index_transport(query, cancel, deadline)
     size = 6 if rank_only else 3
     observed_url, _, body, truncated = _get(ZENODO.endpoint({'q': query, 'size': size}), cancel, deadline,
-                                 search=True, protected=protected)
+                                           search=True, protected=protected, **transport)
     try:
-        records = json.loads(body)['hits']['hits']
+        from providers.tool_calling import strict_json
+        payload = strict_json(body.decode('utf-8')) if owner_search is not None else json.loads(body)
+        records = payload['hits']['hits']
         if truncated or type(records) is not list or len(records) > size:
             raise ValueError
         results = []
@@ -883,7 +906,8 @@ def search_zenodo(query, cancel, deadline, *, protected, rank_only=False, eviden
             if observed is not None:
                 results.append(observed)
         if rank_only:
-            results = relevant_results(query, results, rank_only=True)[:3]
+            ranked = relevant_results(query, results, rank_only=True)
+            results = ranked[:3] if owner_search is None else owner_search.filter_candidates(ranked)
         if evidence is not None:
             if observed_url != ZENODO.endpoint({'q': query, 'size': size}):
                 raise ExactCallError('READ_OBSERVATION_MISMATCH')

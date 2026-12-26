@@ -126,9 +126,17 @@ class PlannerAuditTests(unittest.TestCase):
 
     def test_invalid_reply_differs_from_clarification(self):
         from runtime.mission.intent_planner import clarification_reply, plan_invalid_reply
-        invalid = plan_invalid_reply('pl', 'PLAN_INVALID_FINISH')
-        self.assertIn('PLAN_INVALID_FINISH', invalid)
-        self.assertNotEqual(invalid, clarification_reply('pl'))
+        for language, explanation in (('pl', 'Nie odczytałem żadnych źródeł.'),
+                                      ('en', 'No sources were read.')):
+            for reason in ('PLAN_INVALID_FINISH', 'PLAN_INVALID_SUBJECT'):
+                with self.subTest(language=language, reason=reason):
+                    invalid = plan_invalid_reply(language, reason)
+                    clarify = clarification_reply(language)
+                    self.assertIn(explanation, invalid)
+                    self.assertNotEqual(invalid, clarify)
+                    for text in (invalid, clarify):
+                        self.assertNotIn('PLAN_INVALID', text)
+                        self.assertNotRegex(text.casefold(), r'search term|jednym hasłem|jedno hasło')
 
     def test_spark_transport_names_have_no_dot(self):
         from runtime.mission.spark_tool_contract import (

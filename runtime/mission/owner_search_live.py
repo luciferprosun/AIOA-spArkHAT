@@ -7,7 +7,7 @@ does not authenticate reviewers. A pin is only a binding to that host check.
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from decimal import Decimal
+from decimal import Decimal, localcontext
 import hashlib
 import os
 from pathlib import Path
@@ -24,7 +24,7 @@ from runtime.browser_agent.public_navigation import PublicNavigationBroker
 from runtime.core_admission import Capability
 from runtime.memory_patch.contracts.serialization import canonical_sha256 as digest
 from runtime.mission import owner_search_scope as scoped
-from runtime.mission.modular_agent_usage import _limit
+from runtime.mission.modular_agent_usage import SEARCH_PROFILES, _limit
 from runtime.mission.modular_read import check
 from runtime.tools import public_web
 
@@ -48,9 +48,16 @@ def _require_finalized(profile):
 
 
 def _identity(path, kind):
+    """Require the exact absolute Linux path, rechecking all parents on each read."""
+    parts = path.parts
+    check(path.is_absolute() and parts[0] == '/' and '..' not in parts, REVIEW)
+    parent = ''
+    for piece in parts[1:-1]:
+        parent += '/' + piece
+        check(stat.S_ISDIR(os.lstat(parent).st_mode), REVIEW)
     info = path.lstat()
-    check(path.is_absolute() and path.resolve(strict=True) == path and info.st_uid == os.geteuid()
-          and not info.st_mode & 0o077 and kind(info.st_mode), REVIEW)
+    check(info.st_uid == os.geteuid() and not info.st_mode & 0o077
+          and not stat.S_ISLNK(info.st_mode) and kind(info.st_mode), REVIEW)
     return [info.st_dev, info.st_ino]
 
 
@@ -110,13 +117,15 @@ class QuestionIntake:
     root: Path
     broker: PublicNavigationBroker = field(default_factory=PublicNavigationBroker, init=False)
 
+    def _index_valid(self):
+        return os.environ.get('AIOA_SEARCH_PROVIDER') == 'wiby' and public_web.search_provider() is public_web.WIBY
+
     def validate(self):
         _identity(self.root, stat.S_ISDIR)
         check(type(self.broker) is PublicNavigationBroker and self.broker._wire is None
               and self.broker._offline_fixture is None and not self.broker.chromium_enabled
               and self.broker._spark is None and self.broker._egress is None
-              and os.environ.get('AIOA_SEARCH_PROVIDER') == 'wiby'
-              and public_web.search_provider() is public_web.WIBY
+              and self._index_valid()
               and not any(os.path.lexists(self.root / stop) for stop in
                           ('STOP', 'REVOKE', 'STOP_REQUESTED', 'STOP.json', 'stop.json')), REVIEW)
 
@@ -190,12 +199,12 @@ def _operator_dialog(title, text, poll):
                     dialog.kill()
 
 
-def _verified_packet(directory, role, decision, bound, prior, poll):
+def _verified_packet(directory, role, decision, bound, prior, poll, *, overview=""):
     """Authenticate out of band first. Never bootstrap trust from a document or its sidecar."""
     from runtime.memory_patch.contracts.serialization import canonical_json_bytes
 
     scope = digest(bound)
-    _operator_dialog(role, f'{role} · {decision}\nPrzedmiot SHA-256 {scope}\n\n'
+    _operator_dialog(role, overview + f'{role} · {decision}\nPrzedmiot SHA-256 {scope}\n\n'
                      + canonical_json_bytes(bound).decode() + '\n\nprior = '
                      + canonical_json_bytes(prior).decode()
                      + '\n\nWymagany jest odrębny, uwierzytelniony kanał wystawcy i dokładny plik '
@@ -427,10 +436,12 @@ class LiveSearch:
         # cancellation before CHAT, before the first billable action.
         return digest(['owner-search-consent', self.turn])[:32]
 
+    def consent_record(self, state, scope):
+        return dict(id=self.decision_id(), action='owner-search-consent', state=state,
+                    scope_sha256=scope, authorization_sha256=self.binding, automatic_retry=False)
+
     def _consume(self, profile, state, scope):
-        profile.chat.connect._claim(self.decision_id(), dict(
-            id=self.decision_id(), action='owner-search-consent', state=state,
-            scope_sha256=scope, authorization_sha256=self.binding, automatic_retry=False))
+        profile.chat.connect._claim(self.decision_id(), self.consent_record(state, scope))
 
     def interrupt(self, profile):
         # Signal before waiting for a send fence. A blocked sendall must not
@@ -586,7 +597,7 @@ def check_rows(m, stage, rows):
 def ensure_budget(m):
     """Keep the original whole-turn ceiling and any lower project limit."""
     usage = m.budget
-    with usage.lock:
+    with usage.lock, localcontext(prec=192):
         usage._read_usage()
         check(min(usage.turn_cap, _limit('AIOA_AGENT_TURN_USD')) >= CAP
               and min(usage.month_cap, _limit('AIOA_AGENT_MONTHLY_USD')) - usage.prior_cost >= CAP
@@ -598,6 +609,9 @@ def preflight(m, state):
     exp = state['exposure']
     risk = state.get('execution_capacity', {}).get('capacity', {}).get('risk_limits', {})
     policy = m.profile.host.journal.governor.policy
+    if getattr(m.profile, 'session_search', False):
+        from runtime.mission.owner_session_risk import preflight as risk_preflight
+        exp = risk_preflight(policy, state)
     for name, bucket, needed in (
             ('global_limit', exp['global'], 3),
             ('task_limit', exp['tasks'].get(m.agent.task.task_id, {}), 3),
@@ -609,14 +623,14 @@ def preflight(m, state):
 
 
 def _require_reconciled(journal, *, current=None, private_admission=False):
-    """Check both profiles before egress and before taking a private one-shot admission."""
+    """Check existing and recurring profiles before egress and before taking a private one-shot admission."""
     for path in journal.glob('connect-' + '[0-9a-f]' * 32 + '.json'):
         if path == current:
             continue
         check(not path.is_symlink() and path.is_file() and path.stat().st_size <= 512 * 1024, DENY)
         record = strict_json(path.read_text())
         check(type(record) is dict, DENY)
-        if record.get('profile') in (PROFILE, 'OWNER_PRIVATE_SEARCH_V1') and record.get('offline') is not True:
+        if record.get('profile') in SEARCH_PROFILES and record.get('offline') is not True:
             # A private result without its start/consent records still cannot be reissued.
             check(not private_admission or record['profile'] != 'OWNER_PRIVATE_SEARCH_V1', 'CONNECT_NO_REPLAY')
             metadata = record.get('metadata', [])
@@ -647,7 +661,10 @@ class LiveTurn:
 
     def capture_dom(self, receipt, selected, full):
         check(self._passage is None and self.thread == threading.get_ident(), DENY)
-        if self.m.natural:
+        if self.m.profile.session_search:
+            from runtime.mission.owner_session_tools import passages
+            spans = passages(self.m, selected, full, receipt['dom_codepoints'])
+        elif self.m.natural:
             spans = scoped.checked_passages(selected, full, receipt['dom_codepoints'], self.m.query, self.m.protected)
         else:
             spans = distance_passage(selected, full, receipt['dom_codepoints'])
@@ -686,7 +703,12 @@ class LiveTurn:
 
     def guard(self):
         m = self.m
-        self.readback(match=True)
+        deferred = m.profile.session_search and not self.ports.issued.is_set()
+        if deferred:
+            check(not self.events and not m.attempts and not m.budget.model
+                  and not os.path.lexists(m.path), 'CONNECT_NO_REPLAY')
+        else:
+            self.readback(match=True)
         check(_state(self.ports.root) == self.ports.bound['state_sha256'], REVIEW)
         state = m.check_current()
         if m.natural:
@@ -699,10 +721,11 @@ class LiveTurn:
               and p.host.source == {k: self.ports.bound['release'][k] for k in ('head', 'seal')}, DENY)
         p.host.core.require(p.approver, Capability.OWNER_APPROVAL, scope=p.host.ledger.scope)
         path = p.chat.connect._claim_path(self.ports.decision_id())
-        check(not path.is_symlink() and path.is_file() and path.stat().st_size <= 1024
-              and strict_json(path.read_text()) == dict(id=self.ports.decision_id(),
-                  action='owner-search-consent', state='USED', scope_sha256=m.claim['scope_digest'],
-                  authorization_sha256=self.binding, automatic_retry=False), DENY)
+        if deferred:
+            check(not os.path.lexists(path), 'CONNECT_NO_REPLAY')
+        else:
+            check(not path.is_symlink() and path.is_file() and path.stat().st_size <= 1024
+                  and strict_json(path.read_text()) == self.ports.consent_record('USED', m.claim['scope_digest']), DENY)
         # Core creates the current READ's liability atomically at START. Only
         # that fresh, consumed warrant may still be unsettled on this thread.
         pending = [row for row in state['reservations'].values() if row['state'] == 'UNKNOWN']
@@ -723,11 +746,41 @@ class LiveTurn:
         m.cancel.check(m.native.session_expires)
         return state
 
+    def model_event(self, number):
+        if self.m.profile.session_search:
+            return f'model-{number}'
+        return ('plan', 'select', 'synthesize')[number - 1]
+
+    def _issue(self):
+        """First outbound DNS intent. An abandoned local proposal spends no admission."""
+        m, ports = self.m, self.ports
+        with m.profile.chat.lock:
+            self.guard()
+            check(not ports.issued.is_set() and ports.intake.journal.verify()['covered'], DENY)
+            m.cancel.check(m.native.session_expires)
+            ports.issued.set()
+            try:
+                ports._consume(m.profile, 'USED', m.claim['scope_digest'])
+                check(m.profile.chat.connect._claim(ports.turn, m.claim) == m.path, DENY)
+                self.durable = digest(m.claim)
+            except BaseException:
+                ports.intake.interrupt(m.profile)
+                raise ExactCallError('BROWSER_RECEIPT_WRITE_UNKNOWN') from None
+
     def begin(self, name):
         order = ('account', 'catalog', 'route', 'plan', 'index', 'select', 'source1', 'source2', 'synthesize')
         n = len(self.events)
+        if self.m.profile.session_search and n >= 3:
+            from runtime.mission.owner_session_tools import events
+            order = events(self.m.budget.model, self.m.attempts)
+            check(n + 1 == len(order) and self.events == order[:n], 'CONNECT_NO_REPLAY')
         check(n < len(order) and order[n] == name, 'CONNECT_NO_REPLAY')
         self.guard()
+        if self.m.profile.session_search:
+            self.ports.intake.check_operator()
+            if n == 0:
+                self._issue()
+            self.ports.intake.journal.verify_before_dispatch(self.ports.turn, self.ports.decision_id())
         check(all(r['state'] == 'OBSERVED' for r in self.metadata), 'OWNER_SEARCH_METADATA_UNKNOWN')
         self.events.append(name)
         if n < 3:
@@ -746,6 +799,9 @@ class LiveTurn:
         m = self.m
         self.guard()
         m.verify_chain()
+        if m.profile.session_search:
+            from runtime.mission.owner_session_tools import model_fence
+            return model_fence(self)
         check(m.review is None and len(m.pages) == max(0, len(m.attempts) - 1), DENY)
         # One outstanding POST_INTENT is legal solely for its own transport.
         settled = len(m.agent.generations)
@@ -768,7 +824,12 @@ class LiveTurn:
         from dataclasses import replace
         from runtime.mission.modular_agent_policy import TURN_SECONDS
         m = self.m
-        preflight(m, self.guard())
+        state = self.guard()
+        preflight(m, state)
+        if m.profile.session_search:
+            from runtime.mission.owner_session_risk import allowance
+            limits = allowance(m.profile.host.journal.governor.policy, state)
+            check(limits == self.ports.bound['capacity'] and m.capacity == limits, DENY)
         self.model_fence()
         self.route = self.provider.search_route(self)
         m.claim['route_sha256'] = self.route['route_sha256']
@@ -786,12 +847,16 @@ class LiveTurn:
             if self.m.profile.private_search:
                 from runtime.mission.owner_private_search import evidence_fields
                 fields.update(evidence_fields(self.ports.intake))
+            elif self.m.profile.session_search:
+                from runtime.mission.owner_session_tools import MAX_HTTPS
+                fields.update(self.ports.intake.evidence(), max_https=MAX_HTTPS)
         return fields
 
     def model(self, stage, request, rows):
         m = self.m
         self.model_fence()
-        check_rows(m, stage, rows)
+        if not m.profile.session_search:
+            check_rows(m, stage, rows)
         return self.provider.generate_search(request, self, stage, rows)
 
     def finalize(self):
@@ -820,6 +885,9 @@ class LiveTurn:
     def result(self, result):
         m = self.m
         self.model_fence()
+        if m.profile.session_search:
+            from runtime.mission.owner_session_tools import verified_result
+            return verified_result(self, result)
         check(len(self.metadata) == 3 and all(r['state'] == 'OBSERVED' for r in self.metadata)
               and len(self.events) == 9 and len(m.attempts) == 3 and len(m.pages) == 2
               and len(m.budget.model) == len(m.agent.generations) == 3
@@ -838,6 +906,9 @@ class LiveTurn:
             from runtime.mission.owner_private_search import evidence_fields
             result.update(evidence_fields(self.ports.intake))
             qualification = 'PENDING_PERSONAL_ACCEPTANCE'
+        elif m.profile.session_search:
+            result.update(self.ports.intake.evidence())
+            qualification = 'SESSION_READ_OBSERVED'
         return dict(result, offline=False, transport_scope='LIVE', cost_usd=m.agent.total_cost(),
                     authorization_sha256=self.binding, route_sha256=m.claim['route_sha256'],
                     https_requests=len(self.events), qualification=qualification)

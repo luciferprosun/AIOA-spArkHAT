@@ -77,6 +77,25 @@ class CoreIntentJournal:
         return self.ledger.runner.run(TransactionContext(principal, purpose), callback)
 
     def _load(self, tx, warrant):
+        return self._verify_intent(tx, warrant)
+
+    def _read_snapshot(self, tx, warrants):
+        """Verify a bounded READ batch with a single complete history in this transaction."""
+        require(self.governor.policy.deployment_id == 'question-read'
+                and self.ledger.scope == tx.context.scope and 0 <= len(warrants) <= 3,
+                'INVALID_INTENT_BINDINGS')
+        self.ledger.core.require(tx.context.principal, tx.context.purpose, scope=self.ledger.scope)
+        state = self.governor._load(tx)
+        records = []
+        for warrant in warrants:
+            require(warrant.operation_class == 'READ', 'INVALID_INTENT_WARRANT')
+            self.ledger.require_active_in_transaction(tx, warrant, consumed=True)
+            _, item = self._verify_intent(tx, warrant, state)
+            require(item is not None and item['schema'] == LOCAL_ZERO_KIND, 'INTENT_BINDING')
+            records.append(item)
+        return state, records
+
+    def _verify_intent(self, tx, warrant, snapshot=None):
         row = tx.get(RecordKind.OPERATION, self._key(warrant))
         if row is None:
             return None, None
@@ -110,7 +129,9 @@ class CoreIntentJournal:
         _, approval, active = self.ledger._load(tx, warrant)
         require(active == warrant and approval['consumption'] == self.ledger._receipt(warrant),
                 'INTENT_WARRANT_INTEGRITY')
-        reservation = self.governor._load(tx)['reservations'].get(
+        if snapshot is None:
+            snapshot = self.governor._load(tx)
+        reservation = snapshot['reservations'].get(
             warrant.risk_reservation_id if state['schema'] in (LOCAL_ZERO_KIND,REMOTE_ZERO_KIND) else warrant.money_reservation_id)
         require(reservation is not None and reservation['binding_digest'] == state['reservation']
                 and reservation['request_digest'] == canonical_sha256(state['operation'])
@@ -181,7 +202,8 @@ class CoreIntentJournal:
             self._start_in_transaction(tx, warrant, operation, reservation, local_zero=False, worker=True))
 
     def _start_in_transaction(self, tx, warrant, operation, reservation, *, local_zero, remote_zero=False,
-                              worker=False, managed_effect=None, native_cpl=None, read_producer=None, read_review=None):
+                              worker=False, managed_effect=None, native_cpl=None, read_producer=None, read_review=None,
+                              session_search=None):
         require(type(local_zero) is bool and type(remote_zero) is bool and not (local_zero and remote_zero),'INVALID_INTENT_VARIANT')
         zero=local_zero or remote_zero
         schema=REMOTE_ZERO_KIND if remote_zero else LOCAL_ZERO_KIND if local_zero else KIND
@@ -215,6 +237,7 @@ class CoreIntentJournal:
                 and reservation.task_id == warrant.task_id
                 and reservation.request_digest == canonical_sha256(operation)
                 and reservation.risk_units > 0, 'RESERVATION_BINDING')
+        read_snapshot = None
         if read_producer is not None or (type(operation['payload']) is dict
                                          and operation['payload'].get('producer') == 'aioa.question.read.v1'):
             from runtime.mission.modular_read import ReadHost, Review, SCHEMA
@@ -224,7 +247,11 @@ class CoreIntentJournal:
                     and operation['payload']['producer'] == SCHEMA and type(read_review) is Review
                     and read_review.warrant == warrant and read_review.reservation == reservation
                     and read_review.operation == canonical_json_bytes(operation), 'READ_PRODUCER_REQUIRED')
-            read_producer._verify(tx, read_review)
+            # This verified the same immutable transaction snapshot. Between
+            # here and the epoch check only the validated READ data is inspected.
+            checked = read_producer._verify(tx, read_review)
+            if session_search is not None:
+                read_snapshot = checked
         if worker:
             from runtime.mission.qualified_worker import verify_worker_operation
             verify_worker_operation(operation, warrant, reservation, principal)
@@ -327,9 +354,9 @@ class CoreIntentJournal:
         gov._require(principal, Capability.COMMIT)
         require(reservation.model_id in principal.model_binding_ids, 'MODEL_BINDING_DENIED')
         now = gov._now()
-        before = gov._load(tx)
+        before = gov._load(tx) if read_snapshot is None else read_snapshot
         gov._epoch(before, warrant.lease_epoch)
-        row, existing = self._load(tx, warrant)
+        row, existing = self._verify_intent(tx, warrant, read_snapshot)
         if row is not None:
             require(existing['operation'] == operation
                     and existing['reservation'] == canonical_sha256(reservation), 'INTENT_BINDING')
@@ -342,7 +369,11 @@ class CoreIntentJournal:
         # resolution marker is malformed. No new START until reconciliation.
         require(not any(entry['state'] == 'UNKNOWN'
                         for entry in before['reservations'].values()), 'UNRESOLVED_INTENT')
-        rows = tx.scan(RecordKind.OPERATION, limit=1024)
+        if session_search is not None and payload.get('brave_month') is None:
+            from runtime.mission.owner_session_risk import pending_operations
+            rows = pending_operations(gov, tx)
+        else:
+            rows = tx.scan(RecordKind.OPERATION, limit=1024)
         require(len(rows) < 1024, 'INTENT_HISTORY_QUOTA')
         require(not any(r.payload.get('schema') in INTENT_KINDS and r.payload.get('resolution') is None
                         for r in rows), 'UNRESOLVED_INTENT')
@@ -359,7 +390,13 @@ class CoreIntentJournal:
             require(active == warrant and approval['consumption'] is None, 'WARRANT_INACTIVE')
         state = json.loads(canonical_json_bytes(before))
         gov._clock(state, now)
-        entry, _ = gov._reserve_state(state, reservation, warrant.lease_epoch, now)
+        window = None
+        if session_search is not None or (type(operation['payload']) is dict
+                                          and 'owner_session_read_v2' in operation['payload']):
+            require(local_zero and not worker and not remote_zero and read_producer is not None
+                    and read_review is not None and session_search is not None, 'INVALID_INTENT_BINDINGS')
+            window = (self, read_producer, read_review, session_search, operation)
+        entry, _ = gov._reserve_state(state, reservation, warrant.lease_epoch, now, read_window=window)
         require(entry['state'] == 'RESERVED', 'RESERVATION_INACTIVE')
         marker, _ = gov._dispatch_state(state, reservation.request_id, warrant.lease_epoch, now)
         require(marker['dispatch_now'], 'RESERVATION_INACTIVE')
@@ -408,7 +445,7 @@ class CoreIntentJournal:
         return self._run(principal, Capability.COMMIT,
                          lambda tx: self.apply_resolution_in_transaction(tx, warrant, epoch, resolution))
 
-    def apply_resolution_in_transaction(self, tx, warrant, epoch, resolution, *, managed=None):
+    def apply_resolution_in_transaction(self, tx, warrant, epoch, resolution, *, managed=None, read_review=None):
         """Apply independently verified truth inside the caller's existing tx."""
         require(tx.context.purpose is Capability.COMMIT, 'INVALID_INTENT_CONTEXT')
         self.ledger.core.require(tx.context.principal, Capability.COMMIT, scope=self.ledger.scope)
@@ -416,8 +453,23 @@ class CoreIntentJournal:
                 and resolution.operation_digest == warrant.operation_hash, 'UNRESOLVED_READBACK')
         gov = self.governor
         now = gov._now()
-        before = gov._load(tx); gov._epoch(before, epoch)
-        row, intent = self._load(tx, warrant)
+        if read_review is None:
+            before = gov._load(tx)
+            gov._epoch(before, epoch)
+            row, intent = self._load(tx, warrant)
+        else:
+            from threading import get_ident
+            from runtime.mission.modular_read import ReadHost, Review
+            producer = getattr(self, '_read_producer', None)
+            require(type(read_review) is Review and read_review.warrant == warrant and managed is None
+                    and type(producer) is ReadHost and producer.journal is self
+                    and producer._releasing == (read_review.key, get_ident())
+                    and 'owner_session_read_v2' in json.loads(read_review.operation)['payload'],
+                    'READ_PRODUCER_REQUIRED')
+            # Derive the snapshot here. A caller can never supply an older state.
+            before = producer._verify(tx, read_review)
+            gov._epoch(before, epoch)
+            row, intent = self._verify_intent(tx, warrant, before)
         if intent['resolution'] is not None:
             require(intent['resolution'] == resolution.to_dict(), 'RESOLUTION_CONFLICT')
             return self._public(intent)
@@ -432,7 +484,21 @@ class CoreIntentJournal:
             gov._release_state(state, entry, epoch)
             entry['evidence_digest'] = evidence_digest
         else:
-            gov._settle_state(state, reservation_id, epoch, evidence_digest)
+            entry, changed = gov._settle_state(state, reservation_id, epoch, evidence_digest)
+            if changed and 'owner_session_read_v2' in entry:
+                # A synchronous V2 Applied readback accounts for the provisional
+                # UNKNOWN of this exact START. No timeout/reconciliation refunds
+                # risk or erases a failure from another effect.
+                from threading import get_ident
+                from runtime.mission.modular_read import SCHEMA
+                producer = getattr(self, '_read_producer', None)
+                circuit = state['circuits'][entry['provider_id']]
+                key = canonical_sha256([SCHEMA, warrant.nonce])
+                if (intent['schema'] == LOCAL_ZERO_KIND and resolution.outcome.to_dict()['contract_type'] == 'Applied'
+                        and producer is not None and producer._releasing == (key, get_ident())
+                        and circuit['state'] == 'CLOSED' and circuit['failures'] == 1
+                        and before['reservations'][reservation_id]['state'] == 'UNKNOWN'):
+                    circuit['failures'] -= 1
         intent.update(outcome=resolution.outcome.to_dict(), resolution=resolution.to_dict())
         self._save(tx, warrant, intent, row)
         managed_effect = None

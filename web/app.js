@@ -3105,23 +3105,58 @@ function mountReadReview({node, button, details, get, post, status}) {
   function searchScope(data, task) {
     const owner = task.owner, seen = owner.reviews, live = owner.live;
     const personal = live?.profile === 'OWNER_PRIVATE_SEARCH_V1';
+    const recurring = live?.profile === 'OWNER_SESSION_SEARCH_V2';
+    if (recurring && (live.schema !== 'aioa.owner.session-question.v2'
+        || ['session_sha256', 'policy_id', 'policy_sha256', 'sol_note_sha256', 'assistance', 'budget_month',
+          'monthly_usd', 'risk_scope'].some(k => !live[k] || data[k] !== live[k]))) return false;
     if (personal && (live.schema !== 'aioa.owner.private-question.v1'
         || ['policy_id', 'policy_sha256', 'adoption_sha256', 'sol_note_sha256', 'assistance']
           .some(k => !live[k] || data[k] !== live[k]))) return false;
-    if (live && (data.limit !== 2 || data.max_https !== 9 || data.upstream !== 'openai'
+    if (live && (data.limit !== (recurring ? live.max_sources : 2) || data.max_https !== (recurring ? live.max_https : 9) || data.upstream !== 'openai'
         || data.authorization_sha256 !== live.authorization_sha256 || data.source_tree !== live.source.tree
         || data.question_schema !== live.schema || data.subject_sha256 !== live.subject_sha256
         || data.source?.head !== live.source.head || data.source?.seal !== live.source.seal
         || !/^[a-f0-9]{64}$/.test(data.route_sha256)
         || (seen.length && data.route_sha256 !== seen[0].route_sha256))) return false;
     if (seen.length !== task.used.size || data.ordinal !== seen.length + 1
-        || data.lane !== (personal ? live.profile : 'OWNER_PUBLIC_SEARCH_V1') || data.route !== (live ? 'owner-public-search-live' : 'offline-search')
+        || data.lane !== (personal || recurring ? live.profile : 'OWNER_PUBLIC_SEARCH_V1') || data.route !== (live ? 'owner-public-search-live' : 'offline-search')
         || data.goal !== owner.prompt || data.model !== owner.model || data.formal_live44 !== false
         || data.transport !== (live ? 'PUBLIC_GET' : 'OFFLINE_FIXTURE') || data.method !== 'GET' || data.redirects !== 0
-        || data.nominal_usd !== '0' || data.brave_requests !== 0 || data.risk_units !== 1 || data.model_calls !== 0
-        || data.max_cost_usd !== (live ? '0.0336896' : '0') || data.max_model_calls !== 3 || data.max_gets !== data.limit + 1
+        || data.risk_units !== 1 || data.max_cost_usd !== (live ? '0.0336896' : '0')
+        || (!recurring && (data.nominal_usd !== '0' || data.brave_requests !== 0 || data.model_calls !== 0
+          || data.max_model_calls !== 3 || data.max_gets !== data.limit + 1))
         || !Number.isInteger(data.limit) || data.limit < 1 || data.limit > owner.limit || data.spark_pair
         || !data.arguments || Object.keys(data.arguments).length !== 1) return false;
+    if (recurring) {
+      const brave = data.tool === 'web_search' && live.index === 'api.search.brave.com';
+      const pin = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+      if (data.max_model_calls !== live.max_model_calls || !Number.isInteger(data.model_calls)
+          || data.model_calls <= (seen.at(-1)?.model_calls || 0) || data.model_calls > data.max_model_calls
+          || data.max_gets !== live.capacity.total || data.ordinal > data.max_gets
+          || data.max_documents !== live.capacity.providers['owner-public-read']
+          || seen.filter(r => r.provider === data.provider).length >= live.capacity.providers[data.provider]
+          || !pin(data.proposal_sha256) || !/^[a-f0-9]{32}$/.test(data.invocation_id)
+          || seen.some(r => r.invocation_id === data.invocation_id || r.proposal_sha256 === data.proposal_sha256)
+          || (brave ? data.brave_requests !== 1 || data.nominal_usd !== '0.005'
+            || data.brave_limit !== live.brave_limit || data.month !== live.budget_month
+            : data.brave_requests !== 0 || data.nominal_usd !== '0' || data.brave_limit !== null || data.month !== null)
+          || (seen.length ? !/^sha256:[0-9a-f]{64}$/.test(data.base)
+            || ['goal','task','scope','epoch','session','binding'].some(k => data[k] !== seen[0][k])
+            || seen.length > 1 && data.base !== seen[1].base : data.base !== null)) return false;
+      if (data.tool === 'web_fetch') {
+        return seen.length > 0 && data.provider === 'owner-public-read' && data.arguments.url === data.target
+          && data.adapter === 'PublicNavigationBroker.render_owner'
+          && /^https:\/\/[a-z0-9.-]+(?:\/[a-zA-Z0-9._~/-]*)?$/.test(data.target)
+          && !seen.some(r => r.target === data.target || r.candidate === data.candidate)
+          && /^[a-f0-9]{16}$/.test(data.candidate) && pin(data.index_receipt) && pin(data.selection_sha256);
+      }
+      const q = data.arguments.query;
+      return (data.tool === 'web_search' && data.provider === live.index && data.adapter === 'public_web.search_pages'
+        || data.tool === 'zenodo_search' && data.provider === 'zenodo.org' && data.adapter === 'public_web.search_zenodo')
+        && data.target === data.provider && data.index_receipt === null && data.candidate === null
+        && data.selection_sha256 === null && typeof q === 'string' && q.trim() && q.length <= 160
+        && !/[\p{C}\r\n]/u.test(q) && !seen.some(r => r.tool === data.tool && r.arguments.query === q);
+    }
     if (!seen.length) {
       return data.tool === 'web_search' && data.provider === 'wiby.me' && data.target === data.provider
         && data.base === null && data.index_receipt === null && data.candidate === null
@@ -3149,7 +3184,7 @@ function mountReadReview({node, button, details, get, post, status}) {
           || data.route !== 'networkless-chromium' || data.model !== task.owner.model
           || data.target !== task.owner.url || data.arguments?.url !== task.owner.url
           || data.transport !== (task.owner.url.startsWith('http://') ? 'HTTP_PLAINTEXT' : 'HTTPS')
-          || data.formal_live44 !== false || data.spark_pair) : ['OWNER_PUBLIC_READ_V1', 'OWNER_PUBLIC_SEARCH_V1', 'OWNER_PRIVATE_SEARCH_V1'].includes(data.lane))
+          || data.formal_live44 !== false || data.spark_pair) : ['OWNER_PUBLIC_READ_V1', 'OWNER_PUBLIC_SEARCH_V1', 'OWNER_PRIVATE_SEARCH_V1', 'OWNER_SESSION_SEARCH_V2'].includes(data.lane))
         || !/^sha256:[0-9a-f]{64}$/.test(hash) || !Number.isFinite(expires) || expires <= Date.now()
         || ![data.target, data.tool, data.provider, data.scope, data.task, data.model, data.route,
           data.nominal_usd, data.source?.head, data.source?.seal].every(s => typeof s === 'string' && s)
@@ -3195,10 +3230,16 @@ function mountReadReview({node, button, details, get, post, status}) {
     }
     if (task.owner?.search) {
       if (task.owner.live) {
-        panel.append(node('strong', data.ordinal === 1 ? 'LIVE · jedno zapytanie do Wiby'
-          : 'LIVE · dokument ' + (data.ordinal - 1) + '/2 · jeden GET przez broker'),
-        node('p', 'Sprawdź cel i niezależność wydawców. Maks. 9 żądań HTTPS i 0,0336896 USD za całą próbę.'));
-        audit.append(entry('Zgoda na próbę', data.authorization_sha256), entry('Trasa OpenRouter', data.route_sha256),
+        const session = task.owner.live.profile === 'OWNER_SESSION_SEARCH_V2';
+        const scope = session ? 'Odczyt ' + data.ordinal + '/' + data.max_gets + ' · '
+          + (data.tool === 'web_fetch' ? 'dokument przez broker' : 'zapytanie do ' + data.provider)
+          : data.ordinal === 1 ? 'LIVE · jedno zapytanie do Wiby'
+          : 'LIVE · dokument ' + (data.ordinal - 1) + '/2 · jeden GET przez broker';
+        panel.append(node('strong', scope),
+        node('p', task.owner.live.profile === 'OWNER_SESSION_SEARCH_V2'
+          ? 'Sprawdź cel odczytu i niezależność wydawców. Koszt mieści się w limicie sesji.'
+          : 'Sprawdź cel i niezależność wydawców. Maks. 9 żądań HTTPS i 0,0336896 USD za całą próbę.'));
+        audit.append(entry(task.owner.live.profile === 'OWNER_SESSION_SEARCH_V2' ? 'Upoważnienie tury' : 'Zgoda na próbę', data.authorization_sha256), entry('Trasa OpenRouter', data.route_sha256),
           entry('Drzewo wydania', data.source_tree));
       } else {
         panel.append(node('strong', data.ordinal === 1 ? 'Indeks testowy · jedno zapytanie offline'
@@ -3206,7 +3247,7 @@ function mountReadReview({node, button, details, get, post, status}) {
         panel.append(node('p', 'Cała misja · do ' + data.max_gets + ' odczytów GET i do '
           + data.max_model_calls + ' wywołań modelu testowego · maks. 0 USD.'));
       }
-      if (data.ordinal > 1) audit.append(entry('Pokwitowanie wyszukania', data.index_receipt),
+      if (data.tool === 'web_fetch') audit.append(entry('Pokwitowanie wyszukania', data.index_receipt),
         entry('Odcisk wyboru', data.selection_sha256), entry('Identyfikator strony', data.candidate));
     } else if (task.owner) {
       panel.append(node('strong', data.transport === 'HTTP_PLAINTEXT'
@@ -3412,11 +3453,13 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
   for (const child of document.body.children) if (child !== panel) child.hidden = true;
   const profile = view.profile;
   const personal = profile === 'OWNER_PRIVATE_SEARCH_V1';
-  const search = personal || profile === 'OWNER_PUBLIC_SEARCH_V1';
-  const live = search && view.offline === false && view.transport_scope === 'LIVE';
+  const recurring = profile === 'OWNER_SESSION_SEARCH_V2';
+  const search = personal || recurring || profile === 'OWNER_PUBLIC_SEARCH_V1';
+  const live = recurring || search && view.offline === false && view.transport_scope === 'LIVE';
   const bound = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
-  const schema = personal ? 'aioa.owner.private-question.v1' : 'aioa.owner.public-question.v1';
-  const terms = personal ? '0896dac08cfcd2c550c9c8ba199e87b42c4f62b85ad15bd1b7cca0e44b18a8b9'
+  const schema = recurring ? 'aioa.owner.session-question.v2' : personal ? 'aioa.owner.private-question.v1' : 'aioa.owner.public-question.v1';
+  const terms = recurring ? 'bd3bad4f8241d30a36bf025f02f90c09dc977b1ad0444d75b15f3591f1b0b1b1'
+    : personal ? '0896dac08cfcd2c550c9c8ba199e87b42c4f62b85ad15bd1b7cca0e44b18a8b9'
     : 'a98445b3fa659dedf055119e98175cc388506f6ec4bcacd6235767a91ebed7d2';
   const assistance = 'AI_ASSISTED / NOT_ORGANIZATIONALLY_INDEPENDENT';
   const matchesPolicy = v => v.policy_id === 'OPR-PRIVATE-001 v1.0' && v.assistance === assistance
@@ -3432,10 +3475,17 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
     && /^[a-f0-9]{32}$/.test(v.turn) && bound(v.subject_sha256);
   const supported = v => v.profile === profile && v.schema === schema && v.offline === false
     && (!personal || matchesPolicy(v))
-    && v.model === 'openai/gpt-4.1-mini' && v.max_model_calls === 3 && v.max_https === 9
-    && v.max_sources === 2 && v.index === 'wiby.me' && v.max_cost_usd === '0.0336896'
+    && v.model === 'openai/gpt-4.1-mini' && v.max_cost_usd === '0.0336896'
+    && (recurring ? v.max_model_calls === 10 && v.max_https === 21 && v.max_sources === 4
+        && v.max_gets === 8 && v.max_seconds === 180 && v.max_reformulations === 2
+        && ['api.search.brave.com', 'wiby.me'].includes(v.index)
+      : v.max_model_calls === 3 && v.max_https === 9 && v.max_sources === 2 && v.index === 'wiby.me')
     && v.formal_live44 === 'HELD' && v.busy === false && v.automatic_retry === false
     && v.redirects === 0 && v.methods?.length === 1 && v.methods[0] === 'GET';
+  if (recurring) {
+    return mountSessionSearch({view, node, button, details, post, panel, heading, composer, prompt,
+                               send, stop, log, status, displaySearch, supported, terms, bound});
+  }
   if (search && view.transport_scope === 'LOCAL') {
     // Same composer throughout. Submitting a question only drafts the exact scope.
     // The browser cannot supply review packets or start a search on refresh.
@@ -3614,7 +3664,122 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
   prompt.maxLength = search ? 480 : 1024;
   prompt.autocomplete = 'off';
   send.textContent = natural ? 'Zatwierdź jedno wyszukiwanie' : live ? 'Zatwierdź jedną próbę LIVE' : search ? 'Zaproponuj wyszukiwanie' : 'Sprawdź zakres odczytu';
-  function displaySearch(result, id) {
+  function validDocument(source, view, id, snap) {
+    const r = source.receipt;
+    const validHash = bound;
+    return !(r?.profile !== profile || r.request_id !== id || r.operation !== 'web_fetch'
+          || r.state !== 'OBSERVED' || r.review_sha256 !== view.review_digest || r.formal_live44 !== 'HELD'
+          || r.transport_mode !== (live ? 'PUBLIC_GET' : 'OFFLINE_FIXTURE') || r.transport !== 'MEDIATED_HTTPS_DOCUMENT'
+          || r.transport_closed !== true || r.worker_closed !== true || r.automatic_retry !== false
+          || r.method !== 'GET' || r.redirects !== 0 || typeof source.truncated !== 'boolean'
+          || typeof r.truncated !== 'boolean' || (r.truncated && !source.truncated)
+          || !validHash(r.receipt_sha256) || !validHash(r.document_sha256)
+          || (live && (r.source_sha !== snap.source.head || r.capsule_digest !== snap.source.seal
+              || typeof r.guard_truncated !== 'boolean' || (r.guard_truncated && !source.truncated)))
+          || !(r.render_mode === (live ? 'NETWORKLESS_CHROMIUM' : 'OFFLINE_NETWORKLESS_CHROMIUM')
+              && r.chromium_launched === true && r.profile_cleanup === 'VERIFIED'
+              || !live && r.render_mode === 'OFFLINE_FIXTURE'
+              && r.chromium_launched === false && r.profile_cleanup === 'SIMULATED'));
+  }
+  function displayNative(result, id, active, grant, activity, receipt) {
+    const reject = () => { throw Error('OWNER_SEARCH_RECEIPT_DENIED'); };
+    const seen = active.reviews, calls = result.calls, sources = result.sources, claims = result.synthesis;
+    const web = result.state === 'WEB_USED';
+    if (result.id !== id || result.profile !== profile || result.schema !== schema
+        || result.offline !== false || result.transport_scope !== 'LIVE' || result.automatic_retry !== false
+        || result.qualification !== (web ? 'SESSION_READ_OBSERVED' : 'SESSION_TURN_SETTLED')
+        || result.formal_live44 !== 'HELD' || result.limit !== grant.max_sources
+        || !['WEB_USED', 'PARTIAL', 'NO_VERIFIED_SOURCES', 'PLAN_FAILED', 'DENIED'].includes(result.state)
+        || ['session_sha256', 'policy_id', 'policy_sha256', 'sol_note_sha256', 'assistance', 'budget_month',
+          'monthly_usd', 'risk_scope', 'authorization_sha256', 'subject_sha256'].some(k => result[k] !== grant[k])
+        || !bound(result.route_sha256) || typeof result.injection_filtered !== 'boolean'
+        || typeof result.cost_usd !== 'string' || !/^0(?:\.\d{1,64})?$/.test(result.cost_usd)
+        || (result.cost_usd.split('.')[1] || '').padEnd(64, '0') > '0336896'.padEnd(64, '0')
+        || !Array.isArray(calls) || !Array.isArray(sources) || !Array.isArray(claims)
+        || !Number.isSafeInteger(result.model_calls) || result.model_calls > grant.max_model_calls
+        || result.model_calls < calls.length || calls.length > grant.capacity.total
+        || result.tool_calls !== calls.length || calls.length !== seen.length
+        || result.https_requests !== 3 + result.model_calls + calls.length || result.https_requests > grant.max_https
+        || (web && (!claims.length || !sources.length || !calls.length || result.model_calls <= calls.length))
+        || JSON.stringify(result.reviews) !== JSON.stringify(seen.map(r => r.review_digest))) reject();
+    const brave = seen.filter(r => r.brave_requests === 1).length;
+    if (result.brave_requests !== brave || result.brave_nominal_usd !== (0.005 * brave).toFixed(3)) reject();
+    const hashes = new Set(), pages = new Map(), indexes = new Map();
+    for (const [i, call] of calls.entries()) {
+      const review = seen[i];
+      if (call.ordinal !== i + 1 || call.tool !== review.tool || call.provider !== review.provider
+          || call.proposal_sha256 !== review.proposal_sha256 || call.review_sha256 !== review.review_digest
+          || review.route_sha256 !== result.route_sha256 || review.model_calls > result.model_calls
+          || !bound(call.receipt_sha256) || hashes.has(call.receipt_sha256) || !Array.isArray(call.citations)) reject();
+      hashes.add(call.receipt_sha256);
+      if (call.tool === 'web_fetch') {
+        if (call.status !== 'PAGE_READ_VERIFIED' || !indexes.has(review.index_receipt) || call.citations.length) reject();
+        pages.set(review.candidate, [review, call]);
+      } else {
+        if (call.status !== 'SEARCH_OBSERVED') reject();
+        indexes.set(call.receipt_sha256, call);
+      }
+    }
+    const ids = new Map(), urls = new Set();
+    for (const [i, s] of sources.entries()) {
+      const index = indexes.get(s.index_receipt);
+      if (!/^[a-f0-9]{16}$/.test(s.id) || ids.has(s.id) || urls.has(s.url)
+          || !/^https:\/\/[a-z0-9.-]+(?:\/[a-zA-Z0-9._~/-]*)?$/.test(s.url)
+          || !index?.citations.some(c => c.id === s.id && c.url === s.url && c.doi === (s.doi || null))
+          || s.doi && (index.tool !== 'zenodo_search' || !/^10\.\d{4,9}\/[-._;()/:+a-z0-9]{1,160}$/i.test(s.doi))) reject();
+      if (s.level === 'METADATA_ONLY') {
+        if (s.receipt || s.excerpt || pages.has(s.id) || s.receipt_sha256 !== s.index_receipt) reject();
+      } else {
+        const [review, call] = pages.get(s.id) || [];
+        if (!review || review.target !== s.url || review.index_receipt !== s.index_receipt
+            || s.receipt_sha256 !== call.receipt_sha256 || !validDocument(s, review, id, review)
+            || typeof s.excerpt !== 'string' || s.level !== (s.excerpt ? 'DOM_READ' : 'NOT_READ')) reject();
+        pages.delete(s.id);
+      }
+      ids.set(s.id, i);
+      urls.add(s.url);
+    }
+    if (pages.size) reject();
+    const lines = claims.map(fact => {
+      const pos = ids.get(fact.id), source = sources[pos];
+      if (!source || fact.url !== source.url || fact.level !== source.level || fact.level === 'NOT_READ'
+          || typeof fact.text !== 'string' || !fact.text.trim() || /[\p{C}<>]|https?:\/\//iu.test(fact.text)
+          || typeof fact.quote !== 'string' || !fact.quote.trim()
+          || !['excerpt','title','snippet','publication_date'].some(k => source[k]?.includes(fact.quote))) reject();
+      return fact.text + ' [' + (pos + 1) + ']' + (fact.quote === fact.text ? '' : '\n„' + fact.quote + '”');
+    });
+    const labels = {METADATA_ONLY:'tylko metadane', DOM_READ:'odczyt DOM w Chromium', NOT_READ:'brak odczytanego tekstu'};
+    const refs = sources.map((s, i) => '[' + (i + 1) + '] ' + s.title + ' · ' + labels[s.level]
+      + ' (' + s.level + ')' + (s.truncated ? ' · skrócono' : '') + '\n' + s.url
+      + (s.doi ? '\nDOI ' + s.doi : '') + (s.publication_date ? ' · ' + s.publication_date : ''));
+    const reasons = {READ_LIMIT:'liczby odczytów', DOCUMENT_LIMIT:'liczby dokumentów', PROVIDER_LIMIT:'dostawcy',
+      BRAVE_LIMIT:'zapytań Brave', MODEL_LIMIT:'liczby wywołań modelu', TIME_LIMIT:'czasu',
+      COST_LIMIT:'kosztu', CONTEXT_LIMIT:'rozmiaru kontekstu'};
+    const notice = web ? '' : result.state === 'PLAN_FAILED'
+      ? 'Nie udało mi się przygotować poprawnego planu. Nie ponowiłem żadnego odczytu.'
+      : result.state === 'DENIED' ? 'Core odrzucił niedozwolony odczyt.'
+      : result.state === 'PARTIAL' && Object.hasOwn(reasons, result.reason)
+        ? 'Wynik częściowy. Osiągnięto limit ' + reasons[result.reason] + '.'
+        : 'Zebrane dane nie wystarczyły do potwierdzenia odpowiedzi.';
+    const summary = result.state + ' · odczyty ' + calls.length + ' · wywołania modelu ' + result.model_calls
+      + ' · OpenRouter ' + result.cost_usd + ' USD'
+      + (brave ? ' · Brave nominalnie ' + result.brave_nominal_usd + ' USD' : '');
+    addMessage('You', active.prompt);
+    const answer = addMessage('AIOA spArkHAT · niezaufana treść z sieci',
+      [notice, result.injection_filtered ? 'Wykryto i pominięto próbę wpływu na agenta.' : '',
+        ...lines, ...refs, sources.length ? '' : 'Brak potwierdzonych źródeł.', summary].filter(Boolean).join('\n\n'));
+    receipt.textContent = JSON.stringify(result, null, 2);
+    receipt.id = 'sources-' + id;
+    const link = node('a', 'Zobacz źródła i pokwitowania');
+    link.href = '#' + receipt.id;
+    link.addEventListener('click', () => { activity.open = true; });
+    answer.append(link, activity);
+    activity.hidden = false;
+    status.textContent = summary;
+    prompt.value = '';
+  }
+  function displaySearch(result, id, active, view, activity, receipt) {
+    if (recurring) return displayNative(result, id, active, view, activity, receipt);
     const [index, ...reads] = active.reviews;
     const validHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
     const count = reads.length;
@@ -3623,7 +3788,10 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
     if (!index || result.id !== id || result.profile !== profile || result.state !== expected
         || result.offline !== !live || result.formal_live44 !== 'HELD' || result.automatic_retry !== false
         || (live ? count !== 2 || result.transport_scope !== 'LIVE' || result.https_requests !== 9
-          || result.qualification !== (personal ? 'PENDING_PERSONAL_ACCEPTANCE' : 'PENDING_INDEPENDENT_ACCEPTANCE')
+          || result.qualification !== (recurring ? 'SESSION_READ_OBSERVED'
+            : personal ? 'PENDING_PERSONAL_ACCEPTANCE' : 'PENDING_INDEPENDENT_ACCEPTANCE')
+          || (recurring && ['session_sha256', 'policy_id', 'policy_sha256', 'sol_note_sha256', 'assistance',
+              'budget_month', 'monthly_usd', 'risk_scope'].some(k => !view[k] || result[k] !== view[k]))
           || (personal && !matchesPolicy(result))
           || result.route_sha256 !== index.route_sha256 || result.authorization_sha256 !== view.authorization_sha256
           || typeof result.cost_usd !== 'string' || !/^0(?:\.\d{1,64})?$/.test(result.cost_usd)
@@ -3638,19 +3806,7 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
       const r = source.receipt, view = reads[i];
       if (view.target !== source.url || view.candidate !== source.id || view.index_receipt !== result.index_receipt
           || !validHash(source.receipt_sha256) || hashes.has(source.receipt_sha256)
-          || r?.profile !== profile || r.request_id !== id || r.operation !== 'web_fetch'
-          || r.state !== 'OBSERVED' || r.review_sha256 !== view.review_digest || r.formal_live44 !== 'HELD'
-          || r.transport_mode !== (live ? 'PUBLIC_GET' : 'OFFLINE_FIXTURE') || r.transport !== 'MEDIATED_HTTPS_DOCUMENT'
-          || r.transport_closed !== true || r.worker_closed !== true || r.automatic_retry !== false
-          || r.method !== 'GET' || r.redirects !== 0 || typeof source.truncated !== 'boolean'
-          || typeof r.truncated !== 'boolean' || (r.truncated && !source.truncated)
-          || !validHash(r.receipt_sha256) || !validHash(r.document_sha256)
-          || (live && (r.source_sha !== index.source.head || r.capsule_digest !== index.source.seal
-              || typeof r.guard_truncated !== 'boolean' || (r.guard_truncated && !source.truncated)))
-          || !(r.render_mode === (live ? 'NETWORKLESS_CHROMIUM' : 'OFFLINE_NETWORKLESS_CHROMIUM')
-              && r.chromium_launched === true && r.profile_cleanup === 'VERIFIED'
-              || !live && r.render_mode === 'OFFLINE_FIXTURE'
-              && r.chromium_launched === false && r.profile_cleanup === 'SIMULATED')) reject();
+          || !validDocument(source, view, id, index)) reject();
       hashes.add(source.receipt_sha256);
       urls.add(source.url);
     }
@@ -3722,6 +3878,7 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
       link.href = '#' + receipt.id;
       link.addEventListener('click', () => { activity.open = true; });
       answer.append(link);
+      if (recurring) answer.append(activity);
     }
     status.textContent = summary + (result.sources.some(s => s.truncated) ? ' · część tekstu skrócona' : '')
       + (live ? ' · ' + result.cost_usd + ' USD · sprawdź niezależność źródeł. LIVE44 wstrzymany.' : '')
@@ -3801,7 +3958,7 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
         return;
       }
       if (search) {
-        displaySearch(result, id);
+        displaySearch(result, id, active, view, activity, receipt);
         if (natural && live) mountPrivateOwnerObservation({view, result, node, button, details, panel});
         return;
       }
@@ -3858,6 +4015,226 @@ function mountOwnerPublicRead({view, node, button, details, post, panel, heading
   }
   panel.append(heading, note, log, composer, status, review.panel, activity);
   document.body.append(panel);
+}
+
+// The only enrollment path is the trusted desktop. A Send performs a local
+// preflight, then submits that exact question. Neither step can widen a grant.
+function mountSessionSearch({view, node, button, details, post, panel, heading, composer, prompt,
+                             send, stop, log, status, displaySearch, supported, terms, bound}) {
+  const profile = 'OWNER_SESSION_SEARCH_V2';
+  const schema = 'aioa.owner.session-question.v2';
+  const toggle = node('input');
+  toggle.type = 'checkbox';
+  toggle.id = 'direct-internet';
+  toggle.autocomplete = 'off';
+  toggle.checked = false;
+  toggle.setAttribute('aria-describedby', 'direct-internet-terms read-funds');
+  const label = node('label');
+  label.htmlFor = toggle.id;
+  label.append(toggle, node('span', 'Internet w czacie'));
+  const consent = node('p', 'Każde wysłane pytanie może obciążyć OpenRouter do 0,0336896 USD, także bez pełnej odpowiedzi.');
+  consent.id = 'direct-internet-terms';
+  const funds = node('p');
+  funds.id = 'read-funds';
+  const row = node('div');
+  row.className = 'direct-internet';
+  row.append(label, consent);
+  const scope = details('Zakres dostępu i rozliczenia');
+  const proof = node('pre');
+  const limits = node('p');
+  scope.append(limits, node('p', 'GPT-4.1 mini przez OpenRouter do OpenAI. Do 180 sekund, 10 generacji i 21 żądań HTTPS. '
+    + 'Model dobiera zapytania do wyszukiwarek i proponuje strony z wyników. Zatwierdzasz każdy odczyt. '
+    + 'Chromium działa bez sieci. Bez historii i automatycznych ponowień. '
+    + 'STOP kończy dostęp. Prywatna ocena z pomocą AI. AI_ASSISTED / NOT_ORGANIZATIONALLY_INDEPENDENT.'), proof);
+  const review = mountReadReview({node, button, details, get: jsonFetch, post, status});
+  let grant = null, pending = null, expiry = null, active = null, checked = false, closed = false, held = false;
+  const valid = hash => bound(hash) && hash !== '0'.repeat(64);
+  const amount = text => {
+    if (typeof text !== 'string' || !/^\d{1,6}(?:\.\d{1,64})?$/.test(text)) throw Error('MOD_AGENT_BUDGET_UNAVAILABLE');
+    const [main, fraction = ''] = text.split('.');
+    return BigInt(main + fraction.padEnd(64, '0'));
+  };
+  function controls() {
+    toggle.disabled = closed || held || !grant || Boolean(active);
+    send.disabled = toggle.disabled || !checked || !toggle.checked;
+    prompt.readOnly = closed || held || Boolean(active);
+    stop.disabled = closed;
+  }
+  function hold(reason) {
+    if (closed) return;
+    held = true;
+    clearTimeout(pending);
+    clearTimeout(expiry);
+    controls();
+    status.textContent = reason || 'Brak potwierdzenia. Wysyłka wstrzymana. Użyj STOP.';
+  }
+  function accept(v) {
+    if (closed || held) return;
+    if (!supported(v) || v.profile !== profile || v.schema !== schema || v.terms_sha256 !== terms
+        || v.policy_id !== 'OPR-PRIVATE-001 v2.0' || v.recurring !== true || v.stop_available !== true
+        || v.policy_sha256 !== '02f37a5df7ff7fa075c434e304a00dc698dd69b826d9ce3b34a672dd874643f6'
+        || v.assistance !== 'AI_ASSISTED / NOT_ORGANIZATIONALLY_INDEPENDENT') return hold();
+    if (!grant && v.state === 'SESSION_PENDING' && v.approved === false && v.transport_scope === 'LOCAL') {
+      status.textContent = 'Czekam na decyzje w oknie AIOA READ. Możesz już wpisać pytanie.';
+      pending = setTimeout(refresh, 2000);
+      controls();
+      return;
+    }
+    if (v.state === 'HELD' && v.blocker === 'OWNER_READ_HISTORY_CAPACITY') {
+      return hold('Rejestr READ nie pomieści całego pytania. Użyj STOP i zachowaj rejestr do sprawdzenia.');
+    }
+    if (v.state === 'HELD' && v.blocker === 'MOD_AGENT_COST_LIMIT') {
+      funds.textContent = 'Brak pokrycia pełnego kosztu kolejnego pytania.';
+      return hold('Osiągnięto limit. Wysyłka wstrzymana.');
+    }
+    if (v.state !== 'SESSION_READY' || v.transport_scope !== 'LIVE' || v.approved !== true || v.covered !== true
+        || v.upstream !== 'openai' || v.source?.terms_sha256 !== terms
+        || v.risk_scope !== 'NATIVE_READ_PER_QUESTION_V2'
+        || !Number.isSafeInteger(v.capacity?.total) || v.capacity.total < 1 || v.capacity.total > v.max_gets
+        || ![v.index, 'zenodo.org', 'owner-public-read'].every(host => {
+          const n = v.capacity.providers?.[host];
+          return Number.isSafeInteger(n) && n > 0 && n <= v.capacity.total && (host !== 'owner-public-read' || n <= 4);
+        })
+        || !Number.isSafeInteger(v.brave_limit) || v.brave_limit < 0
+        || (v.index === 'api.search.brave.com') !== (v.brave_limit > 0)
+        || ![v.sol_note_sha256, v.session_sha256, v.source.seal].every(valid)
+        || ![v.source.head, v.source.tree].every(s => /^[a-f0-9]{40}$/.test(s))
+        || !Number.isSafeInteger(v.expires) || v.expires * 1000 <= Date.now()
+        || v.budget_month !== new Date().toISOString().slice(0, 7)
+        || amount(v.remaining_usd) < amount(v.max_cost_usd)
+        || amount(v.charged_usd) + amount(v.remaining_usd) !== amount(v.monthly_usd)
+        || (grant && (['session_sha256', 'budget_month', 'monthly_usd', 'sol_note_sha256'].some(k => v[k] !== grant[k])
+          || ['head','tree','seal'].some(k => v.source[k] !== grant.source[k])
+          || v.index !== grant.index || v.brave_limit !== grant.brave_limit
+          || JSON.stringify(v.capacity) !== JSON.stringify(grant.capacity)
+          || v.expires > grant.expires || amount(v.charged_usd) < amount(grant.charged_usd)))) return hold();
+    grant = v;
+    const time = new Date(grant.expires * 1000);
+    limits.textContent = 'Na tym stanowisku do ' + v.capacity.total + ' odczytów, w tym do '
+      + v.capacity.providers['owner-public-read'] + ' stron na pytanie. Indeksy WWW i publikacji · '
+      + v.index + ' i zenodo.org.';
+    if (v.brave_limit) limits.textContent += ' Brave · do ' + v.brave_limit
+      + ' zapytań miesięcznie po 0,005 USD nominalnie poza OpenRouter.';
+    funds.textContent = 'Pozostało w limicie READ ' + v.remaining_usd.replace('.', ',') + ' z '
+      + v.monthly_usd.replace('.', ',') + ' USD · sesja do ' + time.toLocaleTimeString('pl-PL');
+    proof.textContent = [v.policy_id, 'Miesiąc UTC ' + v.budget_month, 'Rozliczono ' + v.charged_usd + ' USD',
+      'Ważność ' + time.toISOString(), 'Sesja ' + v.session_sha256, 'Wydanie ' + v.source.head,
+      'Drzewo ' + v.source.tree, 'Pieczęć ' + v.source.seal, 'Warunki ' + terms].join('\n');
+    clearTimeout(expiry);
+    expiry = setTimeout(() => hold('Upłynął czas sesji. Pytanie pozostało w tej karcie.'), time.getTime() - Date.now());
+    if (!checked) status.textContent = 'Sesja gotowa. Zaznacz „Internet w czacie”, aby wysłać pytanie.';
+    controls();
+  }
+  async function refresh() {
+    try { accept(await jsonFetch('/api/mod/status')); } catch { hold(); }
+  }
+  toggle.addEventListener('change', event => {
+    if (!event.isTrusted || toggle.disabled) {
+      toggle.checked = checked;
+      return;
+    }
+    checked = toggle.checked;
+    status.textContent = checked ? 'Internet włączony. Wyślij pytanie, kiedy chcesz.' : 'Internet wyłączony. Pytanie pozostaje tutaj.';
+    controls();
+  });
+  async function halt(event) {
+    if (!event.isTrusted || closed) return;
+    closed = true;
+    if (active) active.stopped = true;
+    checked = toggle.checked = false;
+    clearTimeout(pending);
+    clearTimeout(expiry);
+    review.stop();
+    controls();
+    try {
+      const ack = await post('stop', {});
+      if (ack.state !== 'STOP_REQUESTED') throw Error();
+      try {
+        if (typeof modularSessionStorage !== 'undefined') modularSessionStorage?.removeItem('aioa-modular-session');
+      } catch { /* The host acknowledgement is independent of browser storage. */ }
+      status.textContent = 'STOP przyjęty. Wysyłka wyłączona. Potwierdź zamknięcie na hoście.';
+    } catch {
+      status.textContent = 'Brak potwierdzenia STOP. Sprawdź zatrzymanie na hoście.';
+    }
+  }
+  async function submit(event) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!event.isTrusted || closed || held || active || send.disabled || !checked || !toggle.checked || !grant) return;
+    if (grant.expires * 1000 <= Date.now()) return hold('Upłynął czas sesji.');
+    const text = prompt.value.trim();
+    if (text.length < 3 || text.length > 480 || /\p{C}/u.test(text.replaceAll('\n', ' '))) {
+      status.textContent = 'Wpisz publiczne pytanie od 3 do 480 znaków.';
+      return;
+    }
+    const model = grant.model, id = crypto.randomUUID().replaceAll('-', '');
+    const task = {search: true, stopped: false, prompt: text, model, limit: grant.max_sources, reviews: []};
+    active = task;
+    controls();
+    status.textContent = 'Sprawdzam dostęp i pozostałe środki.';
+    let poll, sent = false;
+    try {
+      const prepared = await post('read-approval', {action: 'prepare-turn', prompt: text, model, profile, id,
+        session_sha256: grant.session_sha256});
+      if (closed || held) return;
+      if (prepared.state !== 'PREPARED' || prepared.profile !== profile || prepared.schema !== schema
+          || prepared.turn !== id || prepared.session_sha256 !== grant.session_sha256
+          || ![prepared.scope_digest, prepared.subject_sha256, prepared.authorization_sha256].every(valid)
+          || text !== prompt.value.trim() || !toggle.checked || grant.expires * 1000 <= Date.now()) return hold();
+      task.live = {...grant, turn: id, prompt: text, scope_digest: prepared.scope_digest,
+        subject_sha256: prepared.subject_sha256, authorization_sha256: prepared.authorization_sha256};
+      review.start(id, task);
+      poll = setInterval(review.poll, 500);
+      status.textContent = 'Szukam źródeł. Sprawdź proponowane odczyty.';
+      sent = true;
+      const result = await post('chat', {id, profile, prompt: text, limit: task.limit, model, scope_digest: prepared.scope_digest});
+      if (closed || held) return;
+      if (task.decisionUnknown) return hold();
+      const activity = details('Pokwitowania tej odpowiedzi');
+      const receipt = node('pre');
+      activity.append(receipt);
+      displaySearch(result, id, task, task.live, activity, receipt);
+      await refresh();
+    } catch (error) {
+      if (closed || held) return;
+      if (!sent && error.message === 'OWNER_SEARCH_QUESTION_DENIED') {
+        status.textContent = 'Wpisz publiczny temat bez adresów, danych prywatnych i sekretów.';
+      } else if (sent && !task.decisionUnknown && ['OWNER_SEARCH_DISTINCT_SOURCES_REQUIRED', 'OWNER_SEARCH_NOT_NEEDED',
+                 'OWNER_SEARCH_EVIDENCE_REQUIRED', 'READ_OWNER_DENIED'].includes(error.message)) {
+        status.textContent = error.message === 'READ_OWNER_DENIED' ? 'Odmowa przyjęta. Pytanie zakończone.'
+          : 'Brak dwóch potwierdzonych źródeł. Sprawdź rozliczenie przed kolejnym pytaniem.';
+        await refresh();
+      } else {
+        hold(error.message === 'MOD_AGENT_COST_LIMIT' ? 'Brak środków na pełne pytanie. Wysyłka wstrzymana.'
+          : 'Wyszukiwanie wstrzymane. Zachowano tekst. Bez ponawiania. Użyj STOP.');
+      }
+    } finally {
+      clearInterval(poll);
+      review.stop();
+      active = null;
+      controls();
+    }
+  }
+  panel.className = 'panel modular-console direct-home session-read';
+  composer.querySelector('label[for="prompt-input"]').textContent = 'Pytanie';
+  composer.querySelector('.hint').textContent = 'Tylko publiczny temat. Pomiń adresy, dane osobowe i sekrety.';
+  composer.querySelector('.composer-actions').append(stop);
+  prompt.maxLength = 480;
+  prompt.placeholder = 'Czego chcesz się dowiedzieć?';
+  prompt.spellcheck = false;
+  prompt.autocomplete = 'off';
+  send.textContent = 'Szukaj';
+  send.type = 'button';
+  composer.addEventListener('submit', event => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+  send.addEventListener('click', submit);
+  stop.addEventListener('click', halt);
+  panel.append(heading, row, funds, log, composer, status, review.panel, scope);
+  document.body.append(panel);
+  controls();
+  try { accept(view); } catch { hold(); }
 }
 
 // An unsigned observation of a completed turn. This view has no transport,
@@ -3981,7 +4358,7 @@ async function mountModularChat() {
     method: 'POST', body: JSON.stringify(data)
   });
   const view = await jsonFetch('/api/mod/status');
-  if (view.profile === 'OWNER_PUBLIC_READ_V1' || view.profile === 'OWNER_PUBLIC_SEARCH_V1' || view.profile === 'OWNER_PRIVATE_SEARCH_V1') {
+  if (view.profile === 'OWNER_PUBLIC_READ_V1' || view.profile === 'OWNER_PUBLIC_SEARCH_V1' || view.profile === 'OWNER_PRIVATE_SEARCH_V1' || view.profile === 'OWNER_SESSION_SEARCH_V2') {
     mountOwnerPublicRead({view, node, button, details, post, panel, heading, composer, prompt,
                           send, stop, log, status, activity, receipt});
     return;
@@ -4118,6 +4495,11 @@ async function mountModularChat() {
   // its existing AUTO contract. Dedicated READ profiles returned above.
   const directHome = muse && !readOnly && !readReview && !view.spark_p1_qualification;
   const directReady = view.modes.DIRECT_CHAT === 'READY' && view.profile == null;
+  // A local preference is never a READ grant. Do not send a held Internet
+  // request through the ordinary paid chat, even if a model is selected.
+  const internet = directHome && view.profile == null ? node('input') : null;
+  let internetRequested = false;
+  const internetHeld = () => internetRequested || Boolean(internet?.checked);
   const workspace = !directHome && !readOnly && view.agent_workspace ? mountAgentWorkspace(post, explain, (action, operation) => {
     const command = action + ' verified PDF ' + operation;
     if (prompt.value.trim() && prompt.value !== command) {
@@ -4498,15 +4880,16 @@ async function mountModularChat() {
     const localPrompt = view.modes.AGENT === 'READY' &&
       (capabilityPrompt || /\bzenodo\b|https:\/\/|\b(?:verified|zweryfikowany) PDF [a-f0-9]{32}/i.test(prompt.value));
     const blocked = directHome
-      ? !directReady || loading || !models.value || !catalog.some(row => row.id === models.value)
+      ? internetHeld() || !directReady || loading || !models.value || !catalog.some(row => row.id === models.value)
       : !models.value && (readOnly || (!githubPrompt && !localPrompt));
     send.disabled = sending || stopping || pairReview?.busy() || connectBusy || active || blocked;
     stop.disabled = stopping;
     approveRead.disabled = sending || connectBusy || active;
-    models.disabled = search.disabled = sending || active;
+    models.disabled = search.disabled = sending || active || internetHeld();
+    if (internet) internet.disabled = !directReady || loading || sending || stopping || connectBusy || active;
     profile.disabled = sending || active || nosanaTurn;
     prompt.readOnly = sending;
-    refresh.disabled = loading || sending || active || (directHome && !directReady);
+    refresh.disabled = loading || sending || active || (directHome && (!directReady || internetHeld()));
     workspace?.setSending(sending || active || nosanaTurn);
     commander?.setSending(sending || active || nosanaTurn,
       catalog.some(model => model.id === models.value && model.agent_supported));
@@ -4560,7 +4943,7 @@ async function mountModularChat() {
     controls();
   }
   async function loadModels(event) {
-    if (directHome && (!event?.isTrusted || !directReady || refresh.disabled)) return;
+    if (directHome && (!event?.isTrusted || !directReady || refresh.disabled || internetHeld())) return;
     loading = true;
     readiness.textContent = directHome ? 'Wczytuję katalog modeli…' : 'Loading model catalog…';
     controls();
@@ -4705,7 +5088,7 @@ async function mountModularChat() {
       NOSANA_LIVE_QUALIFICATION_REQUIRED: 'Nosana qualification requires an owner-bound provider permit.',
       MOD_EXACT_REPOSITORY_PATH_REQUIRED: 'Specify one repository as owner/repo and the exact file path if needed.',
       MOD_GITHUB_READ_SELECTION_REQUIRED: 'Name one GitHub read, or two reads for the same repository and branch.',
-      ZENODO_QUERY_SELECTION_REQUIRED: 'Enter one specific title or search term for Zenodo. Quote multi-part titles and submit other actions separately.',
+      ZENODO_QUERY_SELECTION_REQUIRED: 'What would you like to find out on Zenodo?',
       MOD_EXACT_SOURCE_REQUIRED: 'Specify the exact public HTTPS page to read.',
       DOWNLOAD_SCOPE: 'Request one exact public HTTPS file without unrelated mission, file, profile or tool selections.',
       DOWNLOAD_TYPE: 'The file did not pass the supported type checks. Download withheld.',
@@ -4789,6 +5172,38 @@ async function mountModularChat() {
   composer.querySelector('label[for="prompt-input"]').textContent = directHome ? 'Wiadomość' : 'Message';
   composer.querySelector('.hint').hidden = true;
   composer.querySelector('.composer-actions').append(stop);
+  if (internet) {
+    const row = node('div');
+    row.className = 'direct-internet';
+    const label = node('label');
+    internet.type = 'checkbox';
+    internet.id = 'direct-internet';
+    internet.autocomplete = 'off';
+    internet.checked = false;
+    internet.setAttribute('aria-describedby', 'direct-internet-terms direct-internet-state');
+    label.htmlFor = internet.id;
+    label.append(internet, node('span', 'Internet w czacie'));
+    const terms = node('p', 'Po uruchomieniu usługi zaznaczenie oznacza zgodę na koszt wyszukiwania '
+      + 'do 0,0336896 USD za pytanie z konta OpenRouter.');
+    terms.id = 'direct-internet-terms';
+    const notice = node('p');
+    notice.id = 'direct-internet-state';
+    notice.setAttribute('role', 'status');
+    row.append(label, terms, notice);
+    composer.insertBefore(row, composer.querySelector('.composer-actions'));
+    internet.addEventListener('change', event => {
+      if (!event.isTrusted || internet.disabled) {
+        internet.checked = internetRequested;
+        return;
+      }
+      internetRequested = internet.checked;
+      send.textContent = internetRequested ? 'Szukaj' : 'Wyślij';
+      notice.textContent = internetRequested
+        ? 'Internet wstrzymany. Pytanie zostaje w tej karcie. Nie pobrano opłaty.'
+        : '';
+      controls();
+    });
+  }
   for (const child of document.body.children) child.hidden = true;
   if (muse) {
     const stylesheet = node('link');
@@ -4912,7 +5327,7 @@ async function mountModularChat() {
     event.stopImmediatePropagation();
     if (directHome) {
       controls();
-      if (!event.isTrusted) return;
+      if (!event.isTrusted || internetHeld()) return;
     }
     if (send.disabled || !prompt.value.trim()) return;
     clearProposal();
@@ -5137,7 +5552,7 @@ async function bootstrap() {
       state.sessionToken = savedModularSession;
       try {
         const view = await jsonFetch('/api/mod/status');
-        if (view.modes || view.profile === 'OWNER_PUBLIC_READ_V1' || view.profile === 'OWNER_PUBLIC_SEARCH_V1' || view.profile === 'OWNER_PRIVATE_SEARCH_V1') {
+        if (view.modes || view.profile === 'OWNER_PUBLIC_READ_V1' || view.profile === 'OWNER_PUBLIC_SEARCH_V1' || view.profile === 'OWNER_PRIVATE_SEARCH_V1' || view.profile === 'OWNER_SESSION_SEARCH_V2') {
           await mountModularChat();
           return;
         }

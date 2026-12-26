@@ -26,8 +26,8 @@ from runtime.mission.modular_hsce import TaskFrame, evidence_answer
 from runtime.mission.modular_intent import IntentFrame, conversation_only, linguistic, permits_public_planning
 from runtime.mission.modular_read import ReadTurn, check
 from runtime.mission.modular_web_agent import MAX_PUBLIC_READ_DISPATCHES, WebAgentTurn
-from runtime.mission import owner_private_search as private
-from runtime.mission import owner_search_live as live, owner_search_scope as scoped
+from runtime.mission import owner_private_search as private, owner_session_search as recurring
+from runtime.mission import owner_search_live as live, owner_search_scope as scoped, owner_session_tools as tools
 from runtime.mission.owner_public_read import OwnerGrant, OwnerReadProfile, READ_SECONDS, _checked_swap
 from runtime.secret_redaction import contains_sensitive_material
 from runtime.tools import public_web
@@ -100,14 +100,22 @@ def source_limit(prompt, limit):
     return limit
 
 
+def check_question(prompt, protected):
+    scoped.safe_question(prompt, protected)
+    check(not _PRIVATE.search(prompt) and source_limit(prompt, 2) == 2, scoped.DENIED)
+
+
 class OwnerSearchProfile(OwnerReadProfile):
     name = 'OWNER_PUBLIC_SEARCH_V1'
 
     def __init__(self, question, ports):
-        check(type(ports) in (OfflineSearch, live.LiveSearch, live.QuestionIntake, private.PrivateIntake), PROFILE_DENIED)
-        self.intake = ports if type(ports) in (live.QuestionIntake, private.PrivateIntake) else None
+        intakes = (live.QuestionIntake, private.PrivateIntake, recurring.SessionIntake)
+        check(type(ports) in (OfflineSearch, live.LiveSearch, *intakes), PROFILE_DENIED)
+        self.intake = ports if type(ports) in intakes else None
         if self.private_search:
             self.name = private.PROFILE
+        elif self.session_search:
+            self.name = recurring.PROFILE
         self.proposal = self.subject_hash = None
         self.ports = ports
         self.session = self.approver = None
@@ -121,13 +129,20 @@ class OwnerSearchProfile(OwnerReadProfile):
         return type(self.intake) is private.PrivateIntake
 
     @property
+    def session_search(self):
+        return type(self.intake) is recurring.SessionIntake
+
+    @property
     def live_search(self):
+        if self.session_search:
+            return type(self.ports) is recurring.SessionSearch
         return type(self.ports) is (private.PrivateSearch if self.private_search else live.LiveSearch)
 
     def current(self):
         super().current()
-        check(self.name == (private.PROFILE if self.private_search else live.PROFILE)
-              and (self.intake is None or type(self.intake) in (live.QuestionIntake, private.PrivateIntake)), PROFILE_DENIED)
+        expected = recurring.PROFILE if self.session_search else private.PROFILE if self.private_search else live.PROFILE
+        check(self.name == expected and (self.intake is None or type(self.intake) in
+              (live.QuestionIntake, private.PrivateIntake, recurring.SessionIntake)), PROFILE_DENIED)
         check(self.ports is self.intake or self.live_search or
               (self.intake is None and type(self.ports) is OfflineSearch), PROFILE_DENIED)
         self.ports.validate()
@@ -135,7 +150,7 @@ class OwnerSearchProfile(OwnerReadProfile):
             check(self.ports.broker is self.broker and self.model == live.MODEL
                   and self.wire is self.fixture is None, PROFILE_DENIED)
             if self.live_search and self.intake is not None:
-                if self.private_search:
+                if self.private_search or self.session_search:
                     check(self.ports.intake is self.intake, PROFILE_DENIED)
                 check(self.proposal is self.ports.question and self.proposal is not None
                       and self.subject_hash == digest(self.ports.bound), PROFILE_DENIED)
@@ -156,6 +171,9 @@ class OwnerSearchProfile(OwnerReadProfile):
         check(not state['kill'] and state['epoch'] == self.epoch, 'READ_EPOCH_CHANGED')
         check(not any(r['state'] == 'UNKNOWN' for r in state['reservations'].values()),
               'OWNER_READ_RECONCILIATION_REQUIRED')
+        if self.session_search:
+            recurring.risk_preflight(self.host.journal.governor.policy, state)
+            self.intake.journal.verify_core(state)
 
     def _propose(self, body, session, protected, guard):
         # The ordinary composer can request a scope, never supply decisions,
@@ -163,8 +181,7 @@ class OwnerSearchProfile(OwnerReadProfile):
         check(type(body) is dict and set(body) == {'prompt', 'model'} and body['model'] == self.model,
               scoped.DENIED)
         prompt = body['prompt']
-        scoped.safe_question(prompt, protected)
-        check(not _PRIVATE.search(prompt) and source_limit(prompt, 2) == 2, scoped.DENIED)
+        check_question(prompt, protected)
         with self.chat.lock:
             guard()
             self._check_intake()
@@ -204,6 +221,8 @@ class OwnerSearchProfile(OwnerReadProfile):
     def status(self, session=None):
         with self.chat.lock:
             status = dict(super().status(), max_model_calls=len(_STAGES), index=INDEX.host)
+            if self.session_search:
+                return recurring.status(self, session, status)
             if self.private_search:
                 status.update(private.evidence_fields(self.intake))
             if self.live_search:
@@ -226,33 +245,58 @@ class OwnerSearchProfile(OwnerReadProfile):
                             prompt=self.proposal.text, turn=self.proposal.turn)
             return dict(status, offline=True, max_sources=MAX_SOURCES, transport_scope='TEST')
 
-    def read(self, token, session, body, guard):
+    def protected(self, token):
         def protected(value, *, detect_common=True):
             return (contains_sensitive_material(value) or PublicReadScope.private_text(value)
                     or any(v and v in value for v in (token, self.chat.operator_secret)))
+        return protected
 
+    def read(self, token, session, body, guard):
+        protected = self.protected(token)
+        if not self.session_search:
+            return self._read(session, body, guard, protected)
+        with self.chat.lock:
+            ports = recurring.consume(self, session, body, guard)
+        from runtime.mission.owner_session_risk import observe_turn
+        try:
+            with observe_turn(self, ports):
+                return self._read(session, body, guard, protected)
+        finally:
+            recurring.finish(self, ports)
+
+    def _read(self, session, body, guard, protected):
         if self.ports is self.intake:
             return self._propose(body, session, protected, guard)
-        check(type(body) is dict and set(body) == {'profile', 'id', 'model', 'prompt', 'limit'}
+        fields = {'profile', 'id', 'model', 'prompt', 'limit'}
+        if self.session_search:
+            fields.add('scope_digest')
+        check(type(body) is dict and set(body) == fields
               and body['profile'] == self.name and body['model'] == self.model
               and type(body['id']) is str and re.fullmatch('[a-f0-9]{32}', body['id']) and body['id'] != '0' * 32
               and type(body['limit']) is int and 1 <= body['limit'] <= MAX_SOURCES, DENIED)
 
         prompt, identity, turn_id = body['prompt'], session.identity_sha256, body['id']
-        check(type(prompt) is str and 3 <= len(prompt) <= 480 and prompt.strip() == prompt
-              and prompt.isprintable() and not _PRIVATE.search(prompt) and not protected(prompt),
-              'WEB_PROTECTED_VALUE')
+        if self.session_search:
+            tools.question(prompt, protected)
+        else:
+            check(type(prompt) is str and 3 <= len(prompt) <= 480 and prompt.strip() == prompt
+                  and prompt.isprintable() and not _PRIVATE.search(prompt) and not protected(prompt),
+                  'WEB_PROTECTED_VALUE')
         frame = TaskFrame.start(hashlib.sha256(identity.encode()).hexdigest(), turn_id, prompt,
                                 owner_constraints(prompt) | {'no_download', 'no_files', 'no_github_write'})
         expires = min(session.expires, time.monotonic() + TURN_SECONDS)
         if self.live_search:
             check(identity == self.session and self.approver is not None and prompt == self.ports.bound['question']
-                  and turn_id == self.ports.turn and body['limit'] == 2, live.DENY)
-            expires = min(session.expires, self.ports.until, time.monotonic() + 204)
-        native = PublicReadScope(frame, (), False, True, INDEX, expires, None, True)
+                  and turn_id == self.ports.turn and body['limit'] == (tools.MAX_PAGES if self.session_search else 2),
+                  live.DENY)
+            expires = min(session.expires, self.ports.until, time.monotonic() + (TURN_SECONDS if self.session_search else 204))
+        backend = self.intake.backend if self.session_search else INDEX
+        native = PublicReadScope(frame, (), False, True, backend, expires, None, True)
         check(native.permits_effect and permits_public_planning(prompt), DENIED)
-        limit = source_limit(prompt, body['limit'])
-        if self.intake is not None:
+        limit = body['limit'] if self.session_search else source_limit(prompt, body['limit'])
+        if self.session_search:
+            check(self.live_search and self.proposal.session == identity, scoped.DENIED)
+        elif self.intake is not None:
             scoped.safe_question(prompt, protected)
             check(self.live_search and self.proposal.session == identity and limit == 2, scoped.DENIED)
         else:
@@ -264,19 +308,30 @@ class OwnerSearchProfile(OwnerReadProfile):
                      automatic_retry=False, formal_live44='HELD', offline=not self.live_search)
         if self.live_search:
             with self.chat.lock:
-                self.ports.bind(self)
+                if not self.session_search:
+                    self.ports.bind(self)
                 self.host.core.require(self.approver, Capability.OWNER_APPROVAL, scope=self.host.ledger.scope)
                 self.current()
-                self.ports.used.set()
+                if self.session_search:
+                    check(self.ports.used.is_set(), recurring.HELD)
+                    claim.update(self.intake.evidence())
+                else:
+                    self.ports.used.set()
                 claim.update(authorization_sha256=self.ports.binding)
         try:
-            with self._operation(identity, turn_id, claim, cancel, expires) as (path, swap, progress):
+            with self._operation(identity, turn_id, claim, cancel, expires,
+                                 defer_claim=self.session_search) as (path, swap, progress):
                 mission = SearchMission(self, turn, native, cancel, protected, progress, claim, path, swap, limit)
                 try:
                     result = mission.agent.run_owner_search(mission)
                     with self.chat.lock:
                         mission.verify_chain()
-                        claim.update(state=result['state'], answer_sha256=digest(result), sources=len(result['sources']))
+                        claim.update(state='OBSERVED' if self.session_search else result['state'],
+                                     answer_sha256=digest(result), sources=len(result['sources']))
+                        if self.session_search:
+                            claim.update(outcome=result['state'], reason=result.get('reason'),
+                                         source_levels=[s['level'] for s in result['sources']],
+                                         cost_usd=result['cost_usd'], tool_calls=result['tool_calls'])
                         if mission.live:
                             mission.live.finalize()
                         else:
@@ -291,6 +346,8 @@ class OwnerSearchProfile(OwnerReadProfile):
                 finally:
                     if mission.live:
                         mission.live.require_credential = None
+                        if self.session_search:
+                            mission.live.provider.close_search(mission.live)
         finally:
             if self.live_search:
                 self.ports.finished.set()
@@ -314,6 +371,15 @@ class SearchMission:
         turn.owner_search = self
         self.natural = profile.intake is not None
         self.live = live.LiveTurn(self) if profile.live_search else None
+        if profile.session_search:
+            self.budget.turn_cap = min(self.budget.turn_cap, live.CAP)
+            self.capacity = profile.ports.bound['capacity']
+            self.messages, self.feedback, self.observations = [], [], []
+            self.offered, self.call_ids, self.dispatched = {}, set(), set()
+            self.tool = self.args = self.call = self.diagnostic = self.final_reason = None
+            self.repairs = 0
+            self.injection = False
+            self.claim.update(index=native.backend.host, capacity=self.capacity, brave_limit=profile.intake.quota)
         if self.natural:
             self.require_question()
             self.claim.update(subject_sha256=profile.subject_hash, question_schema=profile.ports.bound['schema'])
@@ -326,10 +392,18 @@ class SearchMission:
         check(profile.ports is ports and profile.live_search and profile.intake is not None
               and self.turn.session == ports.question.session and ports.question is profile.proposal
               and self.turn.turn == ports.question.turn and self.turn.goal == ports.question.text
-              and profile.subject_hash == digest(ports.bound) and self.limit == 2, scoped.HELD)
-        scoped.safe_question(self.turn.goal, self.protected)
+              and profile.subject_hash == digest(ports.bound)
+              and self.limit == (tools.MAX_PAGES if profile.session_search else 2), scoped.HELD)
+        if profile.session_search:
+            check(self.native.backend is profile.intake.backend and self.capacity == ports.bound['capacity'], scoped.HELD)
+            tools.question(self.turn.goal, self.protected)
+        else:
+            scoped.safe_question(self.turn.goal, self.protected)
 
     def persist(self):
+        if self.profile.session_search and not self.live.ports.issued.is_set():
+            check(not self.attempts and not self.budget.model, live.DENY)
+            return
         try:
             if self.live:
                 self.live.readback()
@@ -377,7 +451,18 @@ class SearchMission:
             return
 
         def verify(tx):
-            for review, attempt in zip(self.settled, self.attempts, strict=True):
+            if self.profile.session_search:
+                # Keep the journal's three-warrant bound. Verify every batch in this same READ transaction.
+                check(0 < len(self.settled) == len(self.attempts) <= self.capacity['total'],
+                      'READ_OBSERVATION_MISMATCH')
+                records = []
+                for start in range(0, len(self.settled), 3):
+                    warrants = [r.warrant for r in self.settled[start:start + 3]]
+                    snapshot, batch = host.journal._read_snapshot(tx, warrants)
+                    check(not snapshot['kill'] and snapshot['epoch'] == self.profile.epoch, 'READ_EPOCH_CHANGED')
+                    check(len(batch) == len(warrants), 'READ_OBSERVATION_MISMATCH')
+                    records.extend(batch)
+            for i, (review, attempt) in enumerate(zip(self.settled, self.attempts, strict=True)):
                 warrant = review.warrant
                 check(warrant.digest() == attempt['warrant_sha256']
                       and warrant.operation_hash == attempt['operation_sha256']
@@ -385,8 +470,11 @@ class SearchMission:
                       and ExecutionReceipt.seal(attempt) == attempt['receipt_sha256']
                       and self.agent.task.accepts(attempt) and host.ledger.clock() < warrant.expires_at,
                       'READ_OBSERVATION_MISMATCH')
-                host.ledger.require_active_in_transaction(tx, warrant, consumed=True)
-                _, state = host.journal._load(tx, warrant)
+                if self.profile.session_search:
+                    state = records[i]
+                else:
+                    host.ledger.require_active_in_transaction(tx, warrant, consumed=True)
+                    _, state = host.journal._load(tx, warrant)
                 check(state and state['resolution'] and state['outcome']['contract_type'] == 'Applied',
                       'READ_SETTLEMENT_REQUIRED')
                 if self.live:
@@ -488,6 +576,8 @@ class SearchMission:
         self.claim.update(query_sha256=digest(query))
 
     def filter_candidates(self, ranked):
+        if self.profile.session_search:
+            return tools.candidates(self, ranked)
         rows, seen = [], set()
         for row in ranked:
             try:
@@ -535,6 +625,8 @@ class SearchMission:
     def admit(self, tool, args, ordinal):
         self.check_current()
         check(ordinal == len(self.attempts) and self.review is None, DENIED)
+        if self.profile.session_search:
+            return tools.admit(self, tool, args, ordinal)
         if not ordinal:
             check(tool == 'web_search' and args == {'query': self.query} and self.query
                   and len(self.budget.model) == 1 and not self.index_claimed, DENIED)
@@ -547,6 +639,8 @@ class SearchMission:
 
     def review_fields(self, tool):
         ordinal = self.turn.ordinal
+        if self.profile.session_search:
+            return tools.review_fields(self, tool, ordinal)
         search = tool == 'web_search'
         fields = dict(lane=self.profile.name, method='GET', transport='OFFLINE_FIXTURE', route='offline-search',
                     ordinal=ordinal, limit=self.limit, redirects=0, formal_live44=False, model_calls=0,
@@ -562,9 +656,12 @@ class SearchMission:
         check(self.review is not None and cancel is self.cancel and deadline == self.deadline
               and self.query == query and not self.index_claimed
               and (self.profile.wire is None) == bool(self.live), DENIED)
-        self.turn.begin_io('web_search', {'query': query})
+        session = self.profile.session_search
+        tool = self.tool if session else 'web_search'
+        check(tool in ('web_search', 'zenodo_search'), DENIED)
+        self.turn.begin_io(tool, {'query': query})
         if self.live:
-            self.live.begin('index')
+            self.live.begin(tool if session else 'index')
         self.index_claimed = True
         return dict(offline_wire=self.profile.wire, request_admission=self.admit_index,
                     send_fence=self.profile.chat.lock)
@@ -572,12 +669,16 @@ class SearchMission:
     def admit_index(self, method, url):
         self.cancel.check(self.deadline)
         self.check_current()
-        check(self.index_claimed and method == 'GET' and url == INDEX.endpoint({'q': self.query})
-              and self.turn.ordinal == 1 and self.review is not None, DENIED)
+        session = self.profile.session_search
+        tool = self.tool if session else 'web_search'
+        endpoint = tools.endpoint(self) if session else INDEX.endpoint({'q': self.query})
+        check(self.index_claimed and method == 'GET' and url == endpoint
+              and self.turn.ordinal == (len(self.observations) + 1 if session else 1)
+              and self.review is not None, DENIED)
         view = json.loads(self.review.view)
-        check(view['arguments'] == {'query': self.query} and view['tool'] == 'web_search'
-              and view['epoch'] == self.profile.epoch and view['provider'] == INDEX.host
-              and self.review_fields('web_search').items() <= view.items(), DENIED)
+        check(view['arguments'] == {'query': self.query} and view['tool'] == tool
+              and view['epoch'] == self.profile.epoch and view['provider'] == tools.provider(self, tool)
+              and self.review_fields(tool).items() <= view.items(), DENIED)
         self.turn.verify_started(self.review)
         if self.live:
             self.live.guard()
@@ -588,7 +689,8 @@ class SearchMission:
             self.live.guard()
         check(grant.profile is self.profile and grant.review is self.review and grant.turn is self.turn
               and grant.cancel is self.cancel and grant.deadline == self.deadline
-              and self.turn.ordinal == len(self.pages) + 2 and len(self.pages) < len(self.selection)
+              and self.turn.ordinal == (len(self.observations) + 1 if self.profile.session_search else len(self.pages) + 2)
+              and len(self.pages) < len(self.selection)
               and self.selection[len(self.pages)]['url'] == grant.request.url
               and self.claim['selection_sha256'] == digest(self.selection)
               and self.review_fields('web_fetch').items() <= view.items(), DENIED)
@@ -601,7 +703,7 @@ class SearchMission:
         def render(cancel, deadline, protect):
             check(cancel is self.cancel and deadline == self.deadline, DENIED)
             if self.live:
-                self.live.begin('source' + str(len(self.pages) + 1))
+                self.live.begin('web_fetch' if self.profile.session_search else 'source' + str(len(self.pages) + 1))
             return self.profile.broker.render_owner(grant, protected=protect)
 
         self.agent.bound_document = scope, render
@@ -636,7 +738,7 @@ class SearchMission:
         governor = host.journal.governor
         check(not any(r['state'] == 'UNKNOWN' for r in state['reservations'].values()),
               'OWNER_READ_RECONCILIATION_REQUIRED')
-        provider = INDEX.host if tool == 'web_search' else 'owner-public-read'
+        provider = tools.provider(self, tool)
         circuit = state['circuits'].get(provider)
         if not circuit or circuit['state'] != 'OPEN':
             return
@@ -655,10 +757,13 @@ class SearchMission:
         self.check_current()
 
     def read(self, tool, args):
+        if self.profile.session_search and self.settled:
+            from runtime.mission.owner_session_risk import close_read
+            close_read(self)
         self.await_capacity(tool)
         self.progress('REVIEW_REQUIRED', tool)
         task = self.agent.task
-        with self.turn.release(task, tool, args, 1, INDEX, self.cancel, self.native.session_expires,
+        with self.turn.release(task, tool, args, 1, self.native.backend, self.cancel, self.native.session_expires,
                                self.budget) as review:
             self.review = review
             if not self.live:
@@ -668,14 +773,22 @@ class SearchMission:
                            ordinal=self.turn.ordinal, evidence_scope_id=task.evidence_scope_id,
                            effect_sha256=digest(review.binding()), review_sha256=review.warrant.approval_digest,
                            state='DISPATCH_INTENT', dispatch_state='DISPATCH_INTENT')
+            if self.profile.session_search:
+                attempt.update(provider=tools.provider(self, tool), invocation_id=self.budget.model[-1]['invocation_id'],
+                               proposal_sha256=digest(self.call.to_wire()), arguments_sha256=digest(args))
+                self.dispatched.add((tool, next(iter(args.values()))))
             self.attempts.append(attempt)
             self.persist()
-            if tool == 'web_search':
+            if tool in ('web_search', 'zenodo_search'):
                 proof = {}
-                result = public_web.search_pages(
-                    self.query, self.cancel, self.deadline, protected=self.protected, rank_only=True,
-                    expected_provider=INDEX, evidence=proof, owner_search=self)
-                self.admit_index('GET', INDEX.endpoint({'q': self.query}))
+                options = dict(protected=self.protected, rank_only=True, evidence=proof, owner_search=self)
+                if tool == 'zenodo_search':
+                    result = public_web.search_zenodo(self.query, self.cancel, self.deadline, **options)
+                else:
+                    result = public_web.search_pages(self.query, self.cancel, self.deadline,
+                                                     expected_provider=self.native.backend, **options)
+                self.admit_index('GET', tools.endpoint(self) if self.profile.session_search
+                                 else INDEX.endpoint({'q': self.query}))
                 check(set(proof) == {'response', 'endpoint'}, 'READ_PROOF_REQUIRED')
                 status = 'SEARCH_OBSERVED'
             else:
@@ -690,17 +803,19 @@ class SearchMission:
                                result_sha256=digest(result), proof_sha256=digest(proof))
                 receipt = attempt['receipt_sha256'] = ExecutionReceipt.seal(attempt)
                 self.cpl.observe(dict(result, receipt_sha256=receipt, outcome=1), attempt)
-                if tool == 'web_search':
-                    self.index_result = result
-                else:
+                if tool == 'web_fetch':
                     self.pages.append(result)
+                else:
+                    self.index_result = result
+                if self.profile.session_search:
+                    self.observations.append(result)
                 self.persist()
         self.review = None
         if self.live:
             # Preserve a completed read even if settlement ran out of time
             # or the page cannot support a claim. Don't dispatch another effect.
             self.cancel.check(self.deadline)
-            if tool == 'web_fetch':
+            if tool == 'web_fetch' and not self.profile.session_search:
                 check(result['excerpt'], 'OWNER_SEARCH_EVIDENCE_REQUIRED' if self.natural
                       else 'OWNER_SEARCH_DISTANCE_REQUIRED')
 

@@ -103,14 +103,19 @@ class ReadHost:
               and 'sha256:' + digest(operation) == review.warrant.operation_hash)
         row = tx.get(RecordKind.OPERATION, review.key)
         check(row is not None and row.payload == review.binding(), 'READ_REVIEW_MISSING')
-        state = self.journal.governor._load(tx)
+        if review.base is not None and 'owner_session_read_v2' in operation['payload']:
+            state, (prior,) = self.journal._read_snapshot(tx, (review.base,))
+        else:
+            state = self.journal.governor._load(tx)
+            if review.base is not None:
+                self.ledger.require_active_in_transaction(tx, review.base, consumed=True)
+                _, prior = self.journal._load(tx, review.base)
         check(not state['kill'] and state['epoch'] == review.warrant.lease_epoch > 0, 'READ_EPOCH_CHANGED')
         if review.base is not None:
             # Previously consumed READ is a constraint only, never reusable permission.
-            self.ledger.require_active_in_transaction(tx, review.base, consumed=True)
-            _, prior = self.journal._load(tx, review.base)
             check(prior and prior['resolution'] and prior['outcome']['contract_type'] == 'Applied',
                   'READ_BASE_INACTIVE')
+        return state
 
     def request(self, session, principal, method, body):
         with self.lock:
@@ -159,11 +164,12 @@ class ReadHost:
             with self.lock:
                 del self.pending[session]
 
-    def start(self, review):
+    def start(self, review, *, session_search=None):
         operation = json.loads(review.operation)
         def start(tx):
             return self.journal._start_in_transaction(
-                tx, review.warrant, operation, review.reservation, local_zero=True, read_producer=self, read_review=review)
+                tx, review.warrant, operation, review.reservation, local_zero=True, read_producer=self,
+                read_review=review, session_search=session_search)
         try:
             ack = self.journal._run(self.core.local_operator(Capability.COMMIT), Capability.COMMIT, start)
         except GovernorError as error:
@@ -175,9 +181,12 @@ class ReadHost:
         check(ack.get('local_step_now') is True, 'READ_START_UNKNOWN')
 
         def confirm(tx):
-            self._verify(tx, review)
+            snapshot = self._verify(tx, review)
             self.ledger.require_active_in_transaction(tx, review.warrant, consumed=True)
-            _, state = self.journal._load(tx, review.warrant)
+            if session_search is not None:
+                _, state = self.journal._verify_intent(tx, review.warrant, snapshot)
+            else:
+                _, state = self.journal._load(tx, review.warrant)
             check(state and state['operation'] == operation and state['resolution'] is None,
                   'READ_START_UNKNOWN')
         self.journal._run(self.core.local_operator(Capability.READ), Capability.READ, confirm)
@@ -190,6 +199,9 @@ class ReadHost:
             EvidenceRef('read-effect', 'receipt', 'sha256:' + receipt, 'v1'),
             EvidenceRef('read-proof', 'independent-readback', 'sha256:' + readback, 'v1'))
         def resolve(tx):
+            if 'owner_session_read_v2' in json.loads(review.operation)['payload']:
+                return self.journal.apply_resolution_in_transaction(
+                    tx, warrant, warrant.lease_epoch, resolution, read_review=review)
             self._verify(tx, review)
             return self.journal.apply_resolution_in_transaction(tx, warrant, warrant.lease_epoch, resolution)
         self.journal._run(self.core.local_operator(Capability.COMMIT), Capability.COMMIT, resolve)
@@ -366,6 +378,9 @@ class ReadTurn:
                        review=digest(view), arguments=digest(args), nonce=nonce, task=frame.task_id)
         if self.managed or owner_read or search is not None:
             payload['model_route'] = view['route']
+        if search is not None and search.profile.session_search:
+            from runtime.mission.owner_session_risk import WINDOW, binding
+            payload[WINDOW] = binding(view)
         operation = dict(operation_class='READ', target_fingerprint=fingerprint,
                          expected_target_revision=revision, payload=payload)
         ddr = DecisionDependencyRoot((EvidenceRef('owner-read','task','sha256:'+digest(view),'v1'),
@@ -430,7 +445,10 @@ class ReadTurn:
                         check(budget.brave_cap == view['brave_limit'])
                     cancel.check(deadline)
                     started = True
-                    host.start(review)
+                    if self.owner_search is not None and self.owner_search.profile.session_search:
+                        host.start(review, session_search=self.owner_search)
+                    else:
+                        host.start(review)
                     if brave:
                         budget.brave += 1
                         budget.persist()

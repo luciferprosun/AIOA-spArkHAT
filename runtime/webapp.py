@@ -639,15 +639,15 @@ class AOIAWebHandler(SimpleHTTPRequestHandler):
             try:
                 with failure_boundary('NATIVE_READBACK_FAILED', preserve=(NativeCaptureDenied,)):
                     capture = self._service().native_access.capture(Capability.READ, use=NativeAccessUse.READ)
-                    packet = self._service().meta_owner.readiness(capture)
+                    # Release READ before sending either response to the client.
+                    with capture:
+                        packet = self._service().meta_owner.readiness(capture)
             except NativeCaptureDenied as exc:
                 self._native_denied(exc.predicate)
             except (ValueError, RepairBoundaryError):
                 self._native_denied('READ_CAPTURE' if capture is None else 'READ_OBSERVATION')
             else:
                 self._write_json(200, packet)
-            finally:
-                if capture is not None:capture.close()
             return
         if parsed.path==NATIVE_SESSION_PATH and self._service().mobile_only:
             service = self._service()
